@@ -2,6 +2,18 @@
 
 All notable changes to **Conduit DM** are documented here.
 
+## [4.0.0-phase4] — 2026-12-19
+
+### Added
+- **Persistent Download Queue & Controls**: Added global Pause/Resume Queue (persisted across restarts), Retry All Failed, Clear Done, Queue Order default sort, and persistent `UP` / `DOWN` / `TOP` reordering in `ConduitDownloadEngine` and `DownloadsScreen`.
+- **Fair Age-Based Scheduling**: Added `FairQueueScheduler` with configurable aging steps (`0–60` min) boosting effective priority of waiting lower-priority tasks (capped at `+4`) to prevent starvation, surfaced with `BOOSTED` / `AGE-BOOSTED` indicators.
+- **Global & Per-Task Controls**: Added `globalMaxChunkRequests` (`2–32`) in-flight TDLib read limiter across concurrent files, explicit Unlimited Speed toggle, live per-task speed cap & chunk limit sliders in `DownloadDetailsSheet`, and dual current/average speed telemetry with ETA fallback.
+- **Categories & Optional SAF Copies**: Added `DownloadCategoryResolver` (`Video`, `Audio`, `Documents`, `Archives`, `Images`, `Other`) storing finalized and `.part` files inside app-scoped category subfolders, plus optional persistable `OpenDocumentTree` SAF copy hooks per category after finalization.
+- **Reliable Duplicate Detection**: Added `DuplicateDetector` checking `uniqueFileId`, optional local SHA-256 checksum, and conservative `totalBytes + mimeType` metadata (never matching identical filenames alone), defaulting to `DuplicatePolicy.WARN` with Skip / Download Anyway prompt.
+- **File Manager & `FileProvider` Integration**: Registered non-exported `androidx.core.content.FileProvider` (`res/xml/file_paths.xml`) and `FileActionsHelper` for external Open (`ACTION_VIEW`) & Share (`ACTION_SEND`) without broad storage permissions; added search, sort, category/partial filters, file details sheet (with local SHA-256), and safe orphaned `.part` cleanup protecting resumable tasks.
+- **Room Database v5 (`MIGRATION_4_5`)**: Added `averageBytesPerSecond`, `queueOrder`, `category`, `queuedAtMillis`, `startedAtMillis`, and `exportedSafUri` to `downloads`, backfilling `queueOrder = id` and `queuedAtMillis = createdAtMillis`.
+- **Tests**: Added `ConduitDownloadManagementTest` (9 tests) and `migration4To5_addsPhase4ManagementColumnsAndBackfillsOrder` in `ConduitDatabaseTest` (**45 / 45 tests passing**).
+
 ## [3.0.0-phase3] — 2026-12-19
 
 ### Added

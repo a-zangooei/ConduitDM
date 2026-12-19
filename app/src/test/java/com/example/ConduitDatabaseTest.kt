@@ -336,5 +336,93 @@ class ConduitDatabaseTest {
     }
     helper.close()
   }
+
+  @Test
+  fun migration4To5_addsPhase4ManagementColumnsAndBackfillsOrder() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val helper = FrameworkSQLiteOpenHelperFactory().create(
+      SupportSQLiteOpenHelper.Configuration.builder(context)
+        .name(null)
+        .callback(object : SupportSQLiteOpenHelper.Callback(4) {
+          override fun onCreate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+              """
+              CREATE TABLE IF NOT EXISTS `downloads` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `accountId` INTEGER,
+                `fileName` TEXT NOT NULL,
+                `mimeType` TEXT NOT NULL,
+                `sourceReference` TEXT NOT NULL,
+                `totalBytes` INTEGER NOT NULL,
+                `downloadedBytes` INTEGER NOT NULL,
+                `status` TEXT NOT NULL,
+                `priority` TEXT NOT NULL,
+                `chunkLimit` INTEGER NOT NULL,
+                `speedLimitKbps` INTEGER NOT NULL,
+                `retryCount` INTEGER NOT NULL,
+                `maxRetries` INTEGER NOT NULL,
+                `destinationRelativePath` TEXT NOT NULL,
+                `sha256Checksum` TEXT,
+                `failureReason` TEXT,
+                `createdAtMillis` INTEGER NOT NULL,
+                `updatedAtMillis` INTEGER NOT NULL,
+                `chatId` INTEGER,
+                `messageId` INTEGER,
+                `telegramFileId` INTEGER,
+                `remoteFileId` TEXT,
+                `uniqueFileId` TEXT,
+                `tempRelativePath` TEXT,
+                `bytesPerSecond` INTEGER NOT NULL DEFAULT 0,
+                `integrityNote` TEXT
+              )
+              """.trimIndent()
+            )
+            db.execSQL(
+              """
+              INSERT INTO `downloads` (
+                `id`, `fileName`, `mimeType`, `sourceReference`, `totalBytes`, `downloadedBytes`,
+                `status`, `priority`, `chunkLimit`, `speedLimitKbps`, `retryCount`, `maxRetries`,
+                `destinationRelativePath`, `createdAtMillis`, `updatedAtMillis`, `bytesPerSecond`
+              ) VALUES (
+                7, 'legacy.pdf', 'application/pdf', 't.me/test/7', 4096, 0,
+                'QUEUED', 'NORMAL', 2, 0, 0, 5,
+                'legacy.pdf', 1700000000000, 1700000000000, 0
+              )
+              """.trimIndent()
+            )
+          }
+
+          override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        })
+        .build()
+    )
+    val sqliteDb = helper.writableDatabase
+    ConduitDatabase.MIGRATION_4_5.migrate(sqliteDb)
+
+    val downloadCols = mutableSetOf<String>()
+    sqliteDb.query("PRAGMA table_info(`downloads`)").use { cursor ->
+      val idx = cursor.getColumnIndex("name")
+      while (cursor.moveToNext()) downloadCols += cursor.getString(idx)
+    }
+    listOf(
+      "averageBytesPerSecond",
+      "queueOrder",
+      "category",
+      "queuedAtMillis",
+      "startedAtMillis",
+      "exportedSafUri"
+    ).forEach { expected ->
+      assertTrue("Missing downloads column $expected after MIGRATION_4_5", expected in downloadCols)
+    }
+
+    sqliteDb.query("SELECT `queueOrder`, `queuedAtMillis`, `category` FROM `downloads` WHERE `id` = 7").use { cursor ->
+      assertTrue(cursor.moveToFirst())
+      assertEquals(7, cursor.getInt(0))
+      assertEquals(1700000000000L, cursor.getLong(1))
+      assertEquals("OTHER", cursor.getString(2))
+    }
+    helper.close()
+  }
 }
+
 

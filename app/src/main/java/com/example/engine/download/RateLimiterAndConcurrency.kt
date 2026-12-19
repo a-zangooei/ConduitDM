@@ -62,17 +62,23 @@ class DynamicConcurrencyController(
   private val maxCeiling: Int,
   private val minFloor: Int = 1
 ) {
-  private val ceiling = maxCeiling.coerceAtLeast(minFloor)
-  private val current = AtomicInteger(ceiling)
+  private val ceiling = AtomicInteger(maxCeiling.coerceAtLeast(minFloor))
+  private val current = AtomicInteger(maxCeiling.coerceAtLeast(minFloor))
   private val consecutiveSuccesses = AtomicInteger(0)
 
   val effectiveLimit: Int get() = current.get()
+
+  fun updateCeiling(newMax: Int) {
+    val safeMax = newMax.coerceAtLeast(minFloor)
+    ceiling.set(safeMax)
+    current.set(safeMax)
+  }
 
   fun onChunkSuccess() {
     val streak = consecutiveSuccesses.incrementAndGet()
     if (streak >= 4) {
       consecutiveSuccesses.set(0)
-      current.updateAndGet { prev -> (prev + 1).coerceAtMost(ceiling) }
+      current.updateAndGet { prev -> (prev + 1).coerceAtMost(ceiling.get()) }
     }
   }
 

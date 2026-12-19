@@ -74,7 +74,13 @@ data class DownloadTaskEntity(
   val uniqueFileId: String? = null,
   val tempRelativePath: String? = null,
   val bytesPerSecond: Long = 0L,
+  val averageBytesPerSecond: Long = 0L,
   val integrityNote: String? = null,
+  val queueOrder: Int = 0,
+  val category: String = "OTHER",
+  val queuedAtMillis: Long = 0L,
+  val startedAtMillis: Long? = null,
+  val exportedSafUri: String? = null,
   val createdAtMillis: Long,
   val updatedAtMillis: Long
 )

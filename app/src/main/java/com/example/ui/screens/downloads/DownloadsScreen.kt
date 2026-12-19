@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -29,10 +31,14 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.VerticalAlignTop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -61,10 +67,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.model.ChunkState
+import com.example.domain.model.DownloadCategory
 import com.example.domain.model.DownloadChunkModel
 import com.example.domain.model.DownloadPriority
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.DownloadTaskModel
+import com.example.domain.model.DuplicateMatch
+import com.example.domain.model.DuplicateMatchType
+import com.example.domain.model.EnqueueOutcome
+import com.example.domain.model.QueueReorderDirection
+import com.example.domain.model.ResolvedTelegramFile
 import com.example.domain.model.TransferMetrics
 import com.example.domain.util.Formatters
 import com.example.storage.ExportOutcome
@@ -88,10 +100,19 @@ private enum class QueueFilter(val label: String) {
 }
 
 private enum class QueueSort(val label: String) {
+  ORDER("Queue Order"),
   RECENT("Recent"),
   PRIORITY("Priority"),
   SIZE("Size")
 }
+
+private data class PendingDuplicateRequest(
+  val file: ResolvedTelegramFile,
+  val priority: DownloadPriority,
+  val chunks: Int,
+  val speedLimitKbps: Int,
+  val match: DuplicateMatch
+)
 
 @Composable
 fun DownloadsScreen(
@@ -102,17 +123,22 @@ fun DownloadsScreen(
   val context = LocalContext.current
   val tasks by viewModel.tasks.collectAsStateWithLifecycle()
   val settings by viewModel.settings.collectAsStateWithLifecycle()
+  val accounts by viewModel.accounts.collectAsStateWithLifecycle()
   val liveMetrics by viewModel.liveMetrics.collectAsStateWithLifecycle()
+  val isQueuePaused by viewModel.isQueuePaused.collectAsStateWithLifecycle()
   val activeAccount by viewModel.activeAuthorizedAccount.collectAsStateWithLifecycle()
   val resolveLinkState by viewModel.resolveLinkState.collectAsStateWithLifecycle()
   val savedMediaState by viewModel.savedMediaState.collectAsStateWithLifecycle()
 
   var selectedFilter by remember { mutableStateOf(QueueFilter.ALL) }
-  var selectedSort by remember { mutableStateOf(QueueSort.RECENT) }
+  var selectedCategory by remember { mutableStateOf<DownloadCategory?>(null) }
+  var selectedSort by remember { mutableStateOf(QueueSort.ORDER) }
   var searchQuery by remember { mutableStateOf("") }
   var showAddDialog by remember { mutableStateOf(false) }
   var pendingDelete by remember { mutableStateOf<DownloadTaskModel?>(null) }
   var pendingSafExport by remember { mutableStateOf<DownloadTaskModel?>(null) }
+  var selectedDetailsTaskId by remember { mutableStateOf<Long?>(null) }
+  var pendingDuplicate by remember { mutableStateOf<PendingDuplicateRequest?>(null) }
 
   val createDocumentLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("*/*")
@@ -133,11 +159,14 @@ fun DownloadsScreen(
   val activeCount = remember(tasks) {
     tasks.count { it.status == DownloadStatus.ACTIVE || it.status == DownloadStatus.PREPARING || it.status == DownloadStatus.VERIFYING }
   }
-  val pausedCount = remember(tasks) {
-    tasks.count { it.status == DownloadStatus.PAUSED && it.hasTelegramSource }
+  val failedCount = remember(tasks) {
+    tasks.count { it.status == DownloadStatus.FAILED }
+  }
+  val doneCount = remember(tasks) {
+    tasks.count { it.status == DownloadStatus.COMPLETED || it.status == DownloadStatus.CANCELLED }
   }
 
-  val filtered = remember(tasks, selectedFilter, selectedSort, searchQuery) {
+  val filtered = remember(tasks, selectedFilter, selectedCategory, selectedSort, searchQuery) {
     tasks
       .filter { task ->
         val matchesFilter = when (selectedFilter) {
@@ -148,15 +177,18 @@ fun DownloadsScreen(
           QueueFilter.COMPLETED -> task.status == DownloadStatus.COMPLETED
           QueueFilter.FAILED -> task.status == DownloadStatus.FAILED || task.status == DownloadStatus.CANCELLED
         }
+        val matchesCategory = selectedCategory == null || task.category == selectedCategory
         val matchesQuery = searchQuery.isBlank() ||
           task.fileName.contains(searchQuery, ignoreCase = true) ||
-          task.sourceReference.contains(searchQuery, ignoreCase = true)
-        matchesFilter && matchesQuery
+          task.sourceReference.contains(searchQuery, ignoreCase = true) ||
+          task.category.label.contains(searchQuery, ignoreCase = true)
+        matchesFilter && matchesCategory && matchesQuery
       }
       .let { list ->
         when (selectedSort) {
+          QueueSort.ORDER -> list.sortedWith(compareBy<DownloadTaskModel> { it.queueOrder }.thenByDescending { it.updatedAtMillis })
           QueueSort.RECENT -> list.sortedByDescending { it.updatedAtMillis }
-          QueueSort.PRIORITY -> list.sortedByDescending { it.priority.weight }
+          QueueSort.PRIORITY -> list.sortedWith(compareByDescending<DownloadTaskModel> { it.priority.weight }.thenBy { it.queueOrder })
           QueueSort.SIZE -> list.sortedByDescending { it.totalBytes }
         }
       }
@@ -181,48 +213,77 @@ fun DownloadsScreen(
       verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
       item {
-        val bannerMessage = if (activeCount > 0) {
-          "$activeCount active transfer${if (activeCount == 1) "" else "s"} at ${Formatters.formatBytesPerSecond(aggregateSpeed)} · Aligned TDLib chunks with Room recovery."
-        } else {
-          "Paste a t.me message link or pick from Saved Messages. Downloads write aligned chunks safely to app storage with local SHA-256 verification."
+        val bannerMessage = when {
+          isQueuePaused -> "Queue is paused. New tasks stay queued until you tap Resume Queue. Global cap: ${settings.globalMaxChunkRequests} chunk req · ${Formatters.formatSpeedKbps(settings.globalSpeedLimitKbps)}."
+          activeCount > 0 -> "$activeCount active transfer${if (activeCount == 1) "" else "s"} at ${Formatters.formatBytesPerSecond(aggregateSpeed)} · Global cap: ${settings.globalMaxChunkRequests} chunk req · ${Formatters.formatSpeedKbps(settings.globalSpeedLimitKbps)}."
+          else -> "Fair age-boosted queue with persistent order, category subfolders, duplicate guard, and live per-task limits."
         }
         PhaseNoticeBanner(
-          badge = "PHASE 3 · TDLIB CHUNKS",
+          badge = if (isQueuePaused) "QUEUE PAUSED" else "PHASE 4 · QUEUE MANAGER",
           message = bannerMessage
         )
       }
 
-      if (activeCount > 0 || pausedCount > 0) {
-        item {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            if (activeCount > 0) {
+      // Real queue controls bar
+      item {
+        LazyRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          item {
+            if (isQueuePaused) {
               TextButton(
                 onClick = {
-                  viewModel.pauseAll()
-                  onMessage("Pausing active downloads")
+                  viewModel.resumeQueue()
+                  onMessage("Queue resumed")
                 },
-                modifier = Modifier.testTag("downloads_pause_all_button")
-              ) {
-                Icon(Icons.Filled.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Pause All")
-              }
-            }
-            if (pausedCount > 0) {
-              TextButton(
-                onClick = {
-                  viewModel.resumeAll()
-                  onMessage("Resuming paused downloads")
-                },
-                modifier = Modifier.testTag("downloads_resume_all_button")
+                modifier = Modifier.testTag("downloads_resume_queue_button")
               ) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Resume All")
+                Text("Resume Queue")
+              }
+            } else {
+              TextButton(
+                onClick = {
+                  viewModel.pauseQueue()
+                  onMessage("Queue paused — preserving saved chunks")
+                },
+                modifier = Modifier.testTag("downloads_pause_queue_button")
+              ) {
+                Icon(Icons.Filled.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Pause Queue")
+              }
+            }
+          }
+          if (failedCount > 0) {
+            item {
+              TextButton(
+                onClick = {
+                  viewModel.retryAllFailed()
+                  onMessage("Re-queued $failedCount failed task${if (failedCount == 1) "" else "s"}")
+                },
+                modifier = Modifier.testTag("downloads_retry_failed_button")
+              ) {
+                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Retry Failed ($failedCount)")
+              }
+            }
+          }
+          if (doneCount > 0) {
+            item {
+              TextButton(
+                onClick = {
+                  viewModel.clearFinished()
+                  onMessage("Cleared finished records")
+                },
+                modifier = Modifier.testTag("downloads_clear_done_button")
+              ) {
+                Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Clear Done ($doneCount)")
               }
             }
           }
@@ -236,7 +297,7 @@ fun DownloadsScreen(
           modifier = Modifier
             .fillMaxWidth()
             .testTag("downloads_search_input"),
-          placeholder = { Text("Search queued files or references") },
+          placeholder = { Text("Search queued files, sources, or categories") },
           leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
           trailingIcon = {
             if (searchQuery.isNotEmpty()) {
@@ -250,40 +311,51 @@ fun DownloadsScreen(
         )
       }
 
+      // Status filter chips
       item {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           items(QueueFilter.entries) { filter ->
             FilterChip(
               selected = selectedFilter == filter,
               onClick = { selectedFilter = filter },
-              label = { Text(filter.label) }
+              label = { Text(filter.label) },
+              modifier = Modifier.testTag("downloads_filter_${filter.name.lowercase()}")
             )
           }
         }
       }
 
+      // Category filter chips
       item {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            QueueSort.entries.forEach { sort ->
-              FilterChip(
-                selected = selectedSort == sort,
-                onClick = { selectedSort = sort },
-                label = { Text(sort.label) }
-              )
-            }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          item {
+            FilterChip(
+              selected = selectedCategory == null,
+              onClick = { selectedCategory = null },
+              label = { Text("All Types") }
+            )
           }
-          if (tasks.any { it.status == DownloadStatus.COMPLETED || it.status == DownloadStatus.CANCELLED }) {
-            TextButton(onClick = {
-              viewModel.clearFinished()
-              onMessage("Cleared finished records")
-            }) {
-              Text("Clear done")
-            }
+          items(DownloadCategory.entries) { category ->
+            FilterChip(
+              selected = selectedCategory == category,
+              onClick = { selectedCategory = if (selectedCategory == category) null else category },
+              label = { Text(category.label) },
+              modifier = Modifier.testTag("downloads_cat_${category.name.lowercase()}")
+            )
+          }
+        }
+      }
+
+      // Sort chips
+      item {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          items(QueueSort.entries) { sort ->
+            FilterChip(
+              selected = selectedSort == sort,
+              onClick = { selectedSort = sort },
+              label = { Text(sort.label) },
+              modifier = Modifier.testTag("downloads_sort_${sort.name.lowercase()}")
+            )
           }
         }
       }
@@ -296,7 +368,7 @@ fun DownloadsScreen(
             description = if (tasks.isEmpty()) {
               "Add a Telegram message link or pick a file from Saved Messages to start chunked, resumable transfers."
             } else {
-              "Try switching filters or clearing your search query."
+              "Try switching status/category filters or clearing your search query."
             },
             actionLabel = if (tasks.isEmpty()) "Add Download" else null,
             actionTestTag = "downloads_empty_add_button",
@@ -311,6 +383,10 @@ fun DownloadsScreen(
             task = task,
             metrics = metrics,
             chunks = chunks,
+            onOpenDetails = { selectedDetailsTaskId = task.id },
+            onMoveTop = { viewModel.moveTask(task.id, QueueReorderDirection.TOP) },
+            onMoveUp = { viewModel.moveTask(task.id, QueueReorderDirection.UP) },
+            onMoveDown = { viewModel.moveTask(task.id, QueueReorderDirection.DOWN) },
             onPause = { viewModel.setStatus(task, DownloadStatus.PAUSED) },
             onResume = { viewModel.setStatus(task, DownloadStatus.QUEUED) },
             onCancel = { viewModel.setStatus(task, DownloadStatus.CANCELLED) },
@@ -349,11 +425,23 @@ fun DownloadsScreen(
       onClearLinkPreview = viewModel::clearLinkPreview,
       onLoadSavedMedia = { viewModel.loadSavedMedia() },
       onQueueResolvedFile = { file, priority, chunks, speed ->
-        viewModel.enqueueResolvedFile(file, priority, chunks, speed) { result ->
-          result.onSuccess {
-            showAddDialog = false
-            viewModel.clearLinkPreview()
-            onMessage("Queued '${file.fileName}' for download")
+        viewModel.enqueueResolvedFileWithCheck(file, priority, chunks, speed) { result ->
+          result.onSuccess { outcome ->
+            when (outcome) {
+              is EnqueueOutcome.Enqueued -> {
+                showAddDialog = false
+                viewModel.clearLinkPreview()
+                onMessage("Queued '${file.fileName}' for download")
+              }
+              is EnqueueOutcome.SkippedDuplicate -> {
+                showAddDialog = false
+                viewModel.clearLinkPreview()
+                onMessage("Skipped duplicate '${file.fileName}' (${outcome.match.matchType.label})")
+              }
+              is EnqueueOutcome.DuplicateFound -> {
+                pendingDuplicate = PendingDuplicateRequest(file, priority, chunks, speed, outcome.match)
+              }
+            }
           }.onFailure { err ->
             onMessage(err.message ?: "Failed to queue download")
           }
@@ -376,6 +464,96 @@ fun DownloadsScreen(
     )
   }
 
+  pendingDuplicate?.let { req ->
+    val match = req.match
+    AlertDialog(
+      onDismissRequest = { pendingDuplicate = null },
+      title = { Text("Possible Duplicate Detected") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "'${req.file.fileName}' matches an existing task: '${match.existingTask.fileName}'.",
+            style = MaterialTheme.typography.bodyMedium
+          )
+          StatusPill(
+            text = match.matchType.label.uppercase(),
+            tone = if (match.matchType != DuplicateMatchType.SIZE_AND_MIME) PillTone.WARNING else PillTone.NEUTRAL
+          )
+          Text(
+            text = match.detail,
+            style = MaterialTheme.typography.bodySmall,
+            color = ConduitThemeExtras.colors.mutedText
+          )
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = {
+            pendingDuplicate = null
+            showAddDialog = false
+            viewModel.clearLinkPreview()
+            onMessage("Skipped duplicate '${req.file.fileName}'")
+          },
+          modifier = Modifier.testTag("duplicate_skip_button")
+        ) {
+          Text("Skip")
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            val captured = req
+            pendingDuplicate = null
+            viewModel.enqueueResolvedFileWithCheck(
+              file = captured.file,
+              priority = captured.priority,
+              chunkLimit = captured.chunks,
+              speedLimitKbps = captured.speedLimitKbps,
+              allowDuplicate = true
+            ) { result ->
+              result.onSuccess {
+                showAddDialog = false
+                viewModel.clearLinkPreview()
+                onMessage("Queued '${captured.file.fileName}' anyway")
+              }.onFailure { err ->
+                onMessage(err.message ?: "Failed to queue download")
+              }
+            }
+          },
+          modifier = Modifier.testTag("duplicate_keep_button")
+        ) {
+          Text("Download Anyway")
+        }
+      }
+    )
+  }
+
+  selectedDetailsTaskId?.let { taskId ->
+    val task = tasks.firstOrNull { it.id == taskId }
+    if (task == null) {
+      selectedDetailsTaskId = null
+    } else {
+      val chunks by viewModel.chunksForTask(task.id).collectAsStateWithLifecycle(initialValue = emptyList())
+      val account = accounts.firstOrNull { it.id == task.accountId }
+      DownloadDetailsSheet(
+        task = task,
+        metrics = liveMetrics[task.id],
+        chunks = chunks,
+        account = account,
+        maxChunkCeiling = settings.globalMaxChunkRequests.coerceAtLeast(1),
+        onApplySpeedLimit = { limitKbps ->
+          viewModel.updateTaskSpeedLimit(task.id, limitKbps)
+          onMessage("Updated speed cap to ${Formatters.formatSpeedKbps(limitKbps)}")
+        },
+        onApplyChunkLimit = { chunkLimit ->
+          viewModel.updateTaskChunkLimit(task.id, chunkLimit)
+          onMessage("Updated per-task chunks to $chunkLimit")
+        },
+        onDismiss = { selectedDetailsTaskId = null }
+      )
+    }
+  }
+
   pendingDelete?.let { task ->
     ConfirmActionDialog(
       title = "Remove task from queue?",
@@ -396,6 +574,10 @@ private fun DownloadTaskCard(
   task: DownloadTaskModel,
   metrics: TransferMetrics?,
   chunks: List<DownloadChunkModel>,
+  onOpenDetails: () -> Unit,
+  onMoveTop: () -> Unit,
+  onMoveUp: () -> Unit,
+  onMoveDown: () -> Unit,
   onPause: () -> Unit,
   onResume: () -> Unit,
   onCancel: () -> Unit,
@@ -415,6 +597,7 @@ private fun DownloadTaskCard(
   }
 
   val speedBytesPerSec = metrics?.bytesPerSecond ?: task.bytesPerSecond
+  val avgBytesPerSec = metrics?.averageBytesPerSecond ?: task.averageBytesPerSecond
   val chunkStates = remember(metrics, chunks) {
     when {
       metrics != null && metrics.chunkStates.isNotEmpty() -> metrics.chunkStates
@@ -434,12 +617,14 @@ private fun DownloadTaskCard(
   val chunksTotal = remember(metrics, chunks) {
     metrics?.chunksTotal ?: chunks.size
   }
+  val canReorder = task.status == DownloadStatus.QUEUED || task.status == DownloadStatus.PAUSED
 
   TelemetryCard {
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .clickable { expanded = !expanded },
+        .clickable { onOpenDetails() }
+        .testTag("task_card_${task.id}"),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.Top
     ) {
@@ -451,6 +636,24 @@ private fun DownloadTaskCard(
           maxLines = 2,
           overflow = TextOverflow.Ellipsis
         )
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          StatusPill(text = task.category.label.uppercase(), tone = PillTone.NEUTRAL)
+          Text(
+            text = "#${task.queueOrder}",
+            style = MonoDataStyle,
+            color = semantic.mutedText
+          )
+          if (metrics?.isAgeBoosted == true) {
+            StatusPill(text = "BOOSTED", tone = PillTone.WARNING)
+          }
+          if (!task.hasTelegramSource) {
+            StatusPill(text = "NOTE ONLY", tone = PillTone.NEUTRAL)
+          }
+        }
         if (task.sourceReference.isNotBlank()) {
           Spacer(modifier = Modifier.height(2.dp))
           Text(
@@ -463,13 +666,7 @@ private fun DownloadTaskCard(
         }
       }
       Spacer(modifier = Modifier.width(8.dp))
-      Column(horizontalAlignment = Alignment.End) {
-        StatusPill(text = task.status.label.uppercase(), tone = tone)
-        if (!task.hasTelegramSource) {
-          Spacer(Modifier.height(4.dp))
-          StatusPill(text = "NOTE ONLY", tone = PillTone.NEUTRAL)
-        }
-      }
+      StatusPill(text = task.status.label.uppercase(), tone = tone)
     }
 
     Spacer(modifier = Modifier.height(10.dp))
@@ -506,13 +703,15 @@ private fun DownloadTaskCard(
         color = semantic.mutedText
       )
       Text(
-        text = if (task.status == DownloadStatus.ACTIVE && speedBytesPerSec > 0L) {
-          "${Formatters.formatBytesPerSecond(speedBytesPerSec)} · ETA ${Formatters.formatEta(metrics?.etaSeconds)}"
+        text = if (task.status == DownloadStatus.ACTIVE && (speedBytesPerSec > 0L || avgBytesPerSec > 0L)) {
+          "${Formatters.formatBytesPerSecond(speedBytesPerSec)} (avg ${Formatters.formatBytesPerSecond(avgBytesPerSec)}) · ETA ${Formatters.formatEta(metrics?.etaSeconds)}"
         } else {
           "${task.chunkLimit} ch · ${Formatters.formatSpeedKbps(task.speedLimitKbps)}"
         },
         style = MaterialTheme.typography.labelSmall,
-        color = if (task.status == DownloadStatus.ACTIVE) MaterialTheme.colorScheme.primary else semantic.mutedText
+        color = if (task.status == DownloadStatus.ACTIVE) MaterialTheme.colorScheme.primary else semantic.mutedText,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
       )
     }
 
@@ -569,7 +768,7 @@ private fun DownloadTaskCard(
             )
           } else {
             Text(
-              text = "MIME: ${task.mimeType}",
+              text = "MIME: ${task.mimeType} · Folder: ${task.category.folderName}",
               style = MaterialTheme.typography.bodySmall,
               color = semantic.mutedText
             )
@@ -584,12 +783,19 @@ private fun DownloadTaskCard(
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically
     ) {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         FilterChip(
           selected = task.priority == DownloadPriority.HIGH || task.priority == DownloadPriority.CRITICAL,
           onClick = onCyclePriority,
-          label = { Text("Priority: ${task.priority.label}") }
+          label = { Text(task.priority.label) },
+          modifier = Modifier.testTag("task_priority_${task.id}")
         )
+        IconButton(
+          onClick = onOpenDetails,
+          modifier = Modifier.testTag("task_details_${task.id}")
+        ) {
+          Icon(Icons.Filled.Info, contentDescription = "Download details")
+        }
         IconButton(
           onClick = { expanded = !expanded },
           modifier = Modifier.testTag("task_expand_${task.id}")
@@ -600,7 +806,7 @@ private fun DownloadTaskCard(
           )
         }
       }
-      Row {
+      Row(verticalAlignment = Alignment.CenterVertically) {
         when (task.status) {
           DownloadStatus.QUEUED, DownloadStatus.PREPARING, DownloadStatus.ACTIVE -> {
             IconButton(
@@ -647,6 +853,39 @@ private fun DownloadTaskCard(
             contentDescription = "Delete task",
             tint = semantic.danger
           )
+        }
+      }
+    }
+
+    if (canReorder) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text(
+          text = "Order",
+          style = MaterialTheme.typography.labelSmall,
+          color = semantic.mutedText,
+          modifier = Modifier.padding(end = 4.dp)
+        )
+        IconButton(
+          onClick = onMoveTop,
+          modifier = Modifier.testTag("task_move_top_${task.id}")
+        ) {
+          Icon(Icons.Filled.VerticalAlignTop, contentDescription = "Move to top of queue")
+        }
+        IconButton(
+          onClick = onMoveUp,
+          modifier = Modifier.testTag("task_move_up_${task.id}")
+        ) {
+          Icon(Icons.Filled.ArrowUpward, contentDescription = "Move up in queue")
+        }
+        IconButton(
+          onClick = onMoveDown,
+          modifier = Modifier.testTag("task_move_down_${task.id}")
+        ) {
+          Icon(Icons.Filled.ArrowDownward, contentDescription = "Move down in queue")
         }
       }
     }

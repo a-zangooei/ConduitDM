@@ -23,11 +23,13 @@ import com.example.domain.model.AccountAuthState
 import com.example.domain.model.ApiCredentialProfile
 import com.example.domain.model.AppSettings
 import com.example.domain.model.DailyStatModel
+import com.example.domain.model.DownloadCategory
 import com.example.domain.model.DownloadChunkModel
 import com.example.domain.model.DownloadHistoryModel
 import com.example.domain.model.DownloadPriority
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.DownloadTaskModel
+import com.example.domain.model.DuplicatePolicy
 import com.example.domain.model.LogEntryModel
 import com.example.domain.model.LogSeverity
 import com.example.domain.model.LogTag
@@ -184,8 +186,18 @@ class DownloadRepository(private val downloadDao: DownloadDao) : DownloadReposit
   override suspend fun getPendingOrActiveTasks(): List<DownloadTaskModel> =
     downloadDao.getPendingOrActiveTasks().map { it.toDomain() }
 
+  override suspend fun getFailedTasks(): List<DownloadTaskModel> =
+    downloadDao.getFailedTasks().map { it.toDomain() }
+
+  override suspend fun getMaxQueueOrder(): Int = downloadDao.getMaxQueueOrder()
+
   override suspend fun saveTask(task: DownloadTaskModel): Long {
     val now = System.currentTimeMillis()
+    val assignedOrder = if (task.id == 0L && task.queueOrder == 0) {
+      downloadDao.getMaxQueueOrder() + 1
+    } else {
+      task.queueOrder
+    }
     val entity = DownloadTaskEntity(
       id = task.id,
       accountId = task.accountId,
@@ -210,7 +222,13 @@ class DownloadRepository(private val downloadDao: DownloadDao) : DownloadReposit
       uniqueFileId = task.uniqueFileId,
       tempRelativePath = task.tempRelativePath,
       bytesPerSecond = task.bytesPerSecond,
+      averageBytesPerSecond = task.averageBytesPerSecond,
       integrityNote = task.integrityNote,
+      queueOrder = assignedOrder,
+      category = task.category.name,
+      queuedAtMillis = if (task.queuedAtMillis <= 0L) now else task.queuedAtMillis,
+      startedAtMillis = task.startedAtMillis,
+      exportedSafUri = task.exportedSafUri,
       createdAtMillis = if (task.id == 0L) now else task.createdAtMillis,
       updatedAtMillis = now
     )
@@ -221,8 +239,21 @@ class DownloadRepository(private val downloadDao: DownloadDao) : DownloadReposit
     }
   }
 
-  override suspend fun updateProgress(id: Long, downloadedBytes: Long, bytesPerSecond: Long) =
-    downloadDao.updateProgress(id, downloadedBytes, bytesPerSecond, System.currentTimeMillis())
+  override suspend fun updateProgress(
+    id: Long,
+    downloadedBytes: Long,
+    bytesPerSecond: Long,
+    averageBytesPerSecond: Long
+  ) = downloadDao.updateProgress(
+    id,
+    downloadedBytes,
+    bytesPerSecond,
+    averageBytesPerSecond,
+    System.currentTimeMillis()
+  )
+
+  override suspend fun markStartedAt(id: Long, startedAtMillis: Long) =
+    downloadDao.markStartedAt(id, startedAtMillis)
 
   override suspend fun updateTelegramFileId(id: Long, fileId: Int) =
     downloadDao.updateTelegramFileId(id, fileId, System.currentTimeMillis())
@@ -250,6 +281,21 @@ class DownloadRepository(private val downloadDao: DownloadDao) : DownloadReposit
 
   override suspend fun updatePriority(id: Long, priority: DownloadPriority) =
     downloadDao.updatePriority(id, priority.name, System.currentTimeMillis())
+
+  override suspend fun updateQueueOrder(id: Long, queueOrder: Int) =
+    downloadDao.updateQueueOrder(id, queueOrder, System.currentTimeMillis())
+
+  override suspend fun swapQueueOrder(idA: Long, orderA: Int, idB: Long, orderB: Int) =
+    downloadDao.swapQueueOrder(idA, orderA, idB, orderB, System.currentTimeMillis())
+
+  override suspend fun updateSpeedLimit(id: Long, speedLimitKbps: Int) =
+    downloadDao.updateSpeedLimit(id, speedLimitKbps.coerceAtLeast(0), System.currentTimeMillis())
+
+  override suspend fun updateChunkLimit(id: Long, chunkLimit: Int) =
+    downloadDao.updateChunkLimit(id, chunkLimit.coerceIn(1, 16), System.currentTimeMillis())
+
+  override suspend fun updateExportedSafUri(id: Long, safUri: String?) =
+    downloadDao.updateExportedSafUri(id, safUri, System.currentTimeMillis())
 
   override suspend fun retryTask(id: Long) =
     downloadDao.incrementRetry(id, DownloadStatus.QUEUED.name, System.currentTimeMillis())
@@ -315,7 +361,13 @@ class DownloadRepository(private val downloadDao: DownloadDao) : DownloadReposit
     uniqueFileId = uniqueFileId,
     tempRelativePath = tempRelativePath,
     bytesPerSecond = bytesPerSecond,
+    averageBytesPerSecond = averageBytesPerSecond,
     integrityNote = integrityNote,
+    queueOrder = queueOrder,
+    category = enumOrDefault(category, DownloadCategory.OTHER),
+    queuedAtMillis = if (queuedAtMillis <= 0L) createdAtMillis else queuedAtMillis,
+    startedAtMillis = startedAtMillis,
+    exportedSafUri = exportedSafUri,
     createdAtMillis = createdAtMillis,
     updatedAtMillis = updatedAtMillis
   )
@@ -557,36 +609,53 @@ class StatsRepository(private val statsDao: StatsDao) : StatsRepositoryContract 
 class SettingsRepository(private val settingsDao: SettingsDao) : SettingsRepositoryContract {
   override val settings: Flow<AppSettings> = settingsDao.observeAll().map { rows ->
     val map = rows.associate { it.key to it.value }
+    val safUris = DownloadCategory.entries.mapNotNull { cat ->
+      map["$KEY_SAF_PREFIX${cat.name}"]?.takeIf { it.isNotBlank() }?.let { cat to it }
+    }.toMap()
     AppSettings(
       themeMode = map[KEY_THEME_MODE]?.let { enumOrDefault(it, ThemeMode.DARK) } ?: ThemeMode.DARK,
       dynamicColor = map[KEY_DYNAMIC_COLOR]?.toBooleanStrictOrNull() ?: false,
       maxConcurrentDownloads = map[KEY_MAX_CONCURRENT]?.toIntOrNull()?.coerceIn(1, 8) ?: 3,
       defaultChunkCeiling = map[KEY_CHUNK_CEILING]?.toIntOrNull()?.coerceIn(1, 16) ?: 4,
+      globalMaxChunkRequests = map[KEY_GLOBAL_MAX_REQUESTS]?.toIntOrNull()?.coerceIn(2, 32) ?: 8,
       globalSpeedLimitKbps = map[KEY_GLOBAL_SPEED_KBPS]?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
       retryMaxAttempts = map[KEY_RETRY_ATTEMPTS]?.toIntOrNull()?.coerceIn(0, 20) ?: 5,
       retryBackoffMode = map[KEY_RETRY_BACKOFF]?.let { enumOrDefault(it, RetryBackoffMode.EXPONENTIAL) }
         ?: RetryBackoffMode.EXPONENTIAL,
       logRetentionLimit = map[KEY_LOG_RETENTION]?.toIntOrNull()?.coerceIn(100, 2000) ?: 500,
       autoFailoverProxy = map[KEY_AUTO_FAILOVER]?.toBooleanStrictOrNull() ?: true,
-      requireWifiDefault = map[KEY_REQUIRE_WIFI]?.toBooleanStrictOrNull() ?: false
+      requireWifiDefault = map[KEY_REQUIRE_WIFI]?.toBooleanStrictOrNull() ?: false,
+      duplicatePolicy = map[KEY_DUPLICATE_POLICY]?.let { enumOrDefault(it, DuplicatePolicy.WARN) }
+        ?: DuplicatePolicy.WARN,
+      duplicateUseContentHash = map[KEY_DUPLICATE_HASH]?.toBooleanStrictOrNull() ?: true,
+      priorityAgingMinutes = map[KEY_PRIORITY_AGING_MIN]?.toIntOrNull()?.coerceIn(0, 180) ?: 15,
+      queuePaused = map[KEY_QUEUE_PAUSED]?.toBooleanStrictOrNull() ?: false,
+      categorySafTreeUris = safUris
     )
   }
 
   override suspend fun update(settings: AppSettings) {
-    settingsDao.putAll(
-      listOf(
-        AppSettingEntity(KEY_THEME_MODE, settings.themeMode.name),
-        AppSettingEntity(KEY_DYNAMIC_COLOR, settings.dynamicColor.toString()),
-        AppSettingEntity(KEY_MAX_CONCURRENT, settings.maxConcurrentDownloads.toString()),
-        AppSettingEntity(KEY_CHUNK_CEILING, settings.defaultChunkCeiling.toString()),
-        AppSettingEntity(KEY_GLOBAL_SPEED_KBPS, settings.globalSpeedLimitKbps.toString()),
-        AppSettingEntity(KEY_RETRY_ATTEMPTS, settings.retryMaxAttempts.toString()),
-        AppSettingEntity(KEY_RETRY_BACKOFF, settings.retryBackoffMode.name),
-        AppSettingEntity(KEY_LOG_RETENTION, settings.logRetentionLimit.toString()),
-        AppSettingEntity(KEY_AUTO_FAILOVER, settings.autoFailoverProxy.toString()),
-        AppSettingEntity(KEY_REQUIRE_WIFI, settings.requireWifiDefault.toString())
-      )
+    val entries = mutableListOf(
+      AppSettingEntity(KEY_THEME_MODE, settings.themeMode.name),
+      AppSettingEntity(KEY_DYNAMIC_COLOR, settings.dynamicColor.toString()),
+      AppSettingEntity(KEY_MAX_CONCURRENT, settings.maxConcurrentDownloads.toString()),
+      AppSettingEntity(KEY_CHUNK_CEILING, settings.defaultChunkCeiling.toString()),
+      AppSettingEntity(KEY_GLOBAL_MAX_REQUESTS, settings.globalMaxChunkRequests.toString()),
+      AppSettingEntity(KEY_GLOBAL_SPEED_KBPS, settings.globalSpeedLimitKbps.toString()),
+      AppSettingEntity(KEY_RETRY_ATTEMPTS, settings.retryMaxAttempts.toString()),
+      AppSettingEntity(KEY_RETRY_BACKOFF, settings.retryBackoffMode.name),
+      AppSettingEntity(KEY_LOG_RETENTION, settings.logRetentionLimit.toString()),
+      AppSettingEntity(KEY_AUTO_FAILOVER, settings.autoFailoverProxy.toString()),
+      AppSettingEntity(KEY_REQUIRE_WIFI, settings.requireWifiDefault.toString()),
+      AppSettingEntity(KEY_DUPLICATE_POLICY, settings.duplicatePolicy.name),
+      AppSettingEntity(KEY_DUPLICATE_HASH, settings.duplicateUseContentHash.toString()),
+      AppSettingEntity(KEY_PRIORITY_AGING_MIN, settings.priorityAgingMinutes.toString()),
+      AppSettingEntity(KEY_QUEUE_PAUSED, settings.queuePaused.toString())
     )
+    DownloadCategory.entries.forEach { cat ->
+      entries.add(AppSettingEntity("$KEY_SAF_PREFIX${cat.name}", settings.categorySafTreeUris[cat].orEmpty()))
+    }
+    settingsDao.putAll(entries)
   }
 
   companion object {
@@ -594,11 +663,17 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
     private const val KEY_MAX_CONCURRENT = "max_concurrent"
     private const val KEY_CHUNK_CEILING = "chunk_ceiling"
+    private const val KEY_GLOBAL_MAX_REQUESTS = "global_max_requests"
     private const val KEY_GLOBAL_SPEED_KBPS = "global_speed_kbps"
     private const val KEY_RETRY_ATTEMPTS = "retry_attempts"
     private const val KEY_RETRY_BACKOFF = "retry_backoff"
     private const val KEY_LOG_RETENTION = "log_retention"
     private const val KEY_AUTO_FAILOVER = "auto_failover"
     private const val KEY_REQUIRE_WIFI = "require_wifi"
+    private const val KEY_DUPLICATE_POLICY = "duplicate_policy"
+    private const val KEY_DUPLICATE_HASH = "duplicate_use_hash"
+    private const val KEY_PRIORITY_AGING_MIN = "priority_aging_minutes"
+    private const val KEY_QUEUE_PAUSED = "queue_paused"
+    private const val KEY_SAF_PREFIX = "saf_tree_"
   }
 }

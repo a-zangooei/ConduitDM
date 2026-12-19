@@ -63,11 +63,14 @@ data class SavedMediaItem(
 data class TransferMetrics(
   val taskId: Long,
   val bytesPerSecond: Long = 0L,
+  val averageBytesPerSecond: Long = 0L,
   val etaSeconds: Long? = null,
   val activeChunkWorkers: Int = 0,
   val chunksCompleted: Int = 0,
   val chunksTotal: Int = 0,
   val effectiveConcurrency: Int = 1,
+  val effectivePriorityScore: Int = 0,
+  val isAgeBoosted: Boolean = false,
   val chunkStates: List<ChunkState> = emptyList(),
   val updatedAtMillis: Long = System.currentTimeMillis()
 )

@@ -10,10 +10,13 @@ import com.example.domain.contracts.SecretCipher
 import com.example.domain.model.AccountAuthState
 import com.example.domain.model.ApiCredentialProfile
 import com.example.domain.model.AppSettings
+import com.example.domain.model.DownloadCategory
 import com.example.domain.model.DownloadChunkModel
 import com.example.domain.model.DownloadPriority
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.DownloadTaskModel
+import com.example.domain.model.DuplicatePolicy
+import com.example.domain.model.EnqueueOutcome
 import com.example.domain.model.LogEntryModel
 import com.example.domain.model.LogTag
 import com.example.domain.model.ManagedFileInfo
@@ -23,6 +26,7 @@ import com.example.domain.model.ProxyCategory
 import com.example.domain.model.ProxyHealthStatus
 import com.example.domain.model.ProxyProfileModel
 import com.example.domain.model.ProxyProtocol
+import com.example.domain.model.QueueReorderDirection
 import com.example.domain.model.ResolvedTelegramFile
 import com.example.domain.model.SavedMediaItem
 import com.example.domain.model.ScheduleRuleModel
@@ -31,17 +35,20 @@ import com.example.domain.model.TelegramAccountModel
 import com.example.domain.model.TelegramAccountSessionSnapshot
 import com.example.domain.model.TransferMetrics
 import com.example.domain.util.CredentialValidator
+import com.example.domain.util.DuplicateDetector
 import com.example.domain.util.Formatters
 import com.example.domain.util.PathConfinement
 import com.example.domain.util.ProxyUriParser
 import com.example.storage.DownloadsExporter
 import com.example.storage.ExportOutcome
+import com.example.storage.FileActionsHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -87,6 +94,7 @@ class DashboardViewModel(private val container: AppContainer) : ViewModel() {
   val downloadEngineReadiness = container.downloadEngine.readiness
   val downloadLiveMetrics: StateFlow<Map<Long, TransferMetrics>> = container.downloadEngine.liveMetrics
   val hasActiveDownloads: StateFlow<Boolean> = container.downloadEngine.hasActiveDownloads
+  val isQueuePaused: StateFlow<Boolean> = container.downloadEngine.isQueuePaused
   val tunnelEngineReadiness = container.tunnelEngine.readiness
 
   val accounts = container.accountRepository.accounts
@@ -145,6 +153,7 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
 
   val liveMetrics: StateFlow<Map<Long, TransferMetrics>> = container.downloadEngine.liveMetrics
   val hasActiveDownloads: StateFlow<Boolean> = container.downloadEngine.hasActiveDownloads
+  val isQueuePaused: StateFlow<Boolean> = container.downloadEngine.isQueuePaused
 
   val activeAuthorizedAccount: StateFlow<TelegramAccountModel?> = container.accountRepository.accounts
     .map { list ->
@@ -213,6 +222,80 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
           )
         }
     }
+  }
+
+  fun enqueueResolvedFileWithCheck(
+    file: ResolvedTelegramFile,
+    priority: DownloadPriority,
+    chunkLimit: Int,
+    speedLimitKbps: Int,
+    allowDuplicate: Boolean = false,
+    onResult: (Result<EnqueueOutcome>) -> Unit
+  ) {
+    viewModelScope.launch {
+      val s = settings.value
+      if (!allowDuplicate && s.duplicatePolicy != DuplicatePolicy.OFF && s.duplicatePolicy != DuplicatePolicy.ALLOW_WITH_SUFFIX) {
+        val existing = tasks.value
+        val match = DuplicateDetector.findMatch(
+          candidate = file,
+          existingTasks = existing,
+          useContentHash = s.duplicateUseContentHash
+        )
+        if (match != null) {
+          when (s.duplicatePolicy) {
+            DuplicatePolicy.AUTO_SKIP -> {
+              container.logger.info(
+                LogTag.DOWNLOAD,
+                "Auto-skipped duplicate '${file.fileName}' (${match.matchType.label})."
+              )
+              onResult(Result.success(EnqueueOutcome.SkippedDuplicate(match)))
+              return@launch
+            }
+            DuplicatePolicy.WARN -> {
+              onResult(Result.success(EnqueueOutcome.DuplicateFound(match)))
+              return@launch
+            }
+            else -> Unit
+          }
+        }
+      }
+
+      val result = container.downloadEngine.enqueueResolvedFile(
+        file = file,
+        priority = priority,
+        chunkLimit = chunkLimit.coerceIn(1, 16),
+        speedLimitKbps = speedLimitKbps.coerceAtLeast(0)
+      )
+      onResult(result.map { EnqueueOutcome.Enqueued(it) })
+    }
+  }
+
+  fun startQueue() {
+    viewModelScope.launch { container.downloadEngine.startQueue() }
+  }
+
+  fun pauseQueue() {
+    viewModelScope.launch { container.downloadEngine.pauseQueue() }
+  }
+
+  fun resumeQueue() {
+    viewModelScope.launch { container.downloadEngine.resumeQueue() }
+  }
+
+  fun retryAllFailed() {
+    viewModelScope.launch { container.downloadEngine.retryAllFailed() }
+  }
+
+  fun moveTask(taskId: Long, direction: QueueReorderDirection) {
+    viewModelScope.launch { container.downloadEngine.moveTask(taskId, direction) }
+  }
+
+  fun updateTaskSpeedLimit(taskId: Long, speedLimitKbps: Int) {
+    viewModelScope.launch { container.downloadEngine.updateTaskSpeedLimit(taskId, speedLimitKbps) }
+  }
+
+  fun updateTaskChunkLimit(taskId: Long, chunkLimit: Int) {
+    viewModelScope.launch { container.downloadEngine.updateTaskChunkLimit(taskId, chunkLimit) }
   }
 
   fun enqueueResolvedFile(
@@ -796,8 +879,59 @@ class FileManagerViewModel(private val container: AppContainer) : ViewModel() {
     viewModelScope.launch {
       _isRefreshing.value = true
       _storage.value = container.storageMonitor.readSnapshot()
-      _files.value = container.storageMonitor.listManagedFiles()
+      val rawFiles = container.storageMonitor.listManagedFiles()
+      val hashesByPath = runCatching {
+        container.downloadRepository.tasks.first()
+          .filter { !it.sha256Checksum.isNullOrBlank() && it.destinationRelativePath.isNotBlank() }
+          .associate { it.destinationRelativePath.replace('\\', '/') to it.sha256Checksum }
+      }.getOrDefault(emptyMap())
+      _files.value = rawFiles.map { info ->
+        info.copy(sha256Checksum = hashesByPath[info.relativePath])
+      }
       _isRefreshing.value = false
+    }
+  }
+
+  fun openFile(context: Context, file: ManagedFileInfo, onResult: (Result<Unit>) -> Unit) {
+    val resolved = PathConfinement.resolveSafeChild(container.storageMonitor.downloadRoot, file.relativePath)
+    val diskFile = resolved.getOrNull()
+    if (diskFile == null) {
+      onResult(Result.failure(IllegalStateException("Unsafe or invalid file path.")))
+      return
+    }
+    onResult(FileActionsHelper.openFile(context, diskFile))
+  }
+
+  fun shareFile(context: Context, file: ManagedFileInfo, onResult: (Result<Unit>) -> Unit) {
+    val resolved = PathConfinement.resolveSafeChild(container.storageMonitor.downloadRoot, file.relativePath)
+    val diskFile = resolved.getOrNull()
+    if (diskFile == null) {
+      onResult(Result.failure(IllegalStateException("Unsafe or invalid file path.")))
+      return
+    }
+    onResult(FileActionsHelper.shareFile(context, diskFile))
+  }
+
+  fun cleanOrphanedPartFiles(onResult: (Int) -> Unit) {
+    viewModelScope.launch {
+      val protected = runCatching {
+        container.downloadRepository.tasks.first()
+          .filter {
+            it.status == DownloadStatus.QUEUED ||
+              it.status == DownloadStatus.PREPARING ||
+              it.status == DownloadStatus.ACTIVE ||
+              it.status == DownloadStatus.VERIFYING ||
+              it.status == DownloadStatus.PAUSED
+          }
+          .mapNotNull { it.tempRelativePath?.takeIf { p -> p.isNotBlank() } }
+          .toSet()
+      }.getOrDefault(emptySet())
+      val removed = container.storageMonitor.deleteOrphanedPartialFiles(protected)
+      if (removed > 0) {
+        container.logger.info(LogTag.STORAGE, "Cleaned $removed orphaned .part temporary file(s).")
+      }
+      refresh()
+      onResult(removed)
     }
   }
 
@@ -926,6 +1060,15 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
       val updated = transform(settings.value)
       container.settingsRepository.update(updated)
       container.cachedLogRetention = updated.logRetentionLimit
+      container.downloadEngine.applySettingsNow()
+    }
+  }
+
+  fun setCategorySafTreeUri(category: DownloadCategory, treeUri: String?) {
+    updateSettings { current ->
+      val next = current.categorySafTreeUris.toMutableMap()
+      if (treeUri.isNullOrBlank()) next.remove(category) else next[category] = treeUri
+      current.copy(categorySafTreeUris = next)
     }
   }
 

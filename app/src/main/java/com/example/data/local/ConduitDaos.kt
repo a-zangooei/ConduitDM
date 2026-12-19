@@ -92,11 +92,14 @@ interface AccountDao {
 
 @Dao
 interface DownloadDao {
-  @Query("SELECT * FROM downloads ORDER BY updatedAtMillis DESC")
+  @Query("SELECT * FROM downloads ORDER BY queueOrder ASC, updatedAtMillis DESC")
   fun observeAll(): Flow<List<DownloadTaskEntity>>
 
   @Query("SELECT * FROM downloads WHERE id = :id LIMIT 1")
   suspend fun getById(id: Long): DownloadTaskEntity?
+
+  @Query("SELECT COALESCE(MAX(queueOrder), 0) FROM downloads")
+  suspend fun getMaxQueueOrder(): Int
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(entity: DownloadTaskEntity): Long
@@ -104,11 +107,23 @@ interface DownloadDao {
   @Update
   suspend fun update(entity: DownloadTaskEntity)
 
-  @Query("SELECT * FROM downloads WHERE status IN ('QUEUED', 'PREPARING', 'ACTIVE', 'VERIFYING') ORDER BY updatedAtMillis ASC")
+  @Query("SELECT * FROM downloads WHERE status IN ('QUEUED', 'PREPARING', 'ACTIVE', 'VERIFYING') ORDER BY queueOrder ASC, queuedAtMillis ASC, id ASC")
   suspend fun getPendingOrActiveTasks(): List<DownloadTaskEntity>
 
-  @Query("UPDATE downloads SET downloadedBytes = :downloadedBytes, bytesPerSecond = :bytesPerSecond, updatedAtMillis = :updatedAt WHERE id = :id")
-  suspend fun updateProgress(id: Long, downloadedBytes: Long, bytesPerSecond: Long, updatedAt: Long)
+  @Query("SELECT * FROM downloads WHERE status = 'FAILED' ORDER BY queueOrder ASC, id ASC")
+  suspend fun getFailedTasks(): List<DownloadTaskEntity>
+
+  @Query("UPDATE downloads SET downloadedBytes = :downloadedBytes, bytesPerSecond = :bytesPerSecond, averageBytesPerSecond = :averageBytesPerSecond, updatedAtMillis = :updatedAt WHERE id = :id")
+  suspend fun updateProgress(
+    id: Long,
+    downloadedBytes: Long,
+    bytesPerSecond: Long,
+    averageBytesPerSecond: Long,
+    updatedAt: Long
+  )
+
+  @Query("UPDATE downloads SET startedAtMillis = COALESCE(startedAtMillis, :startedAt), updatedAtMillis = :startedAt WHERE id = :id")
+  suspend fun markStartedAt(id: Long, startedAt: Long)
 
   @Query("UPDATE downloads SET telegramFileId = :fileId, updatedAtMillis = :updatedAt WHERE id = :id")
   suspend fun updateTelegramFileId(id: Long, fileId: Int, updatedAt: Long)
@@ -146,6 +161,24 @@ interface DownloadDao {
 
   @Query("UPDATE downloads SET priority = :priority, updatedAtMillis = :updatedAt WHERE id = :id")
   suspend fun updatePriority(id: Long, priority: String, updatedAt: Long)
+
+  @Query("UPDATE downloads SET queueOrder = :queueOrder, updatedAtMillis = :updatedAt WHERE id = :id")
+  suspend fun updateQueueOrder(id: Long, queueOrder: Int, updatedAt: Long)
+
+  @Transaction
+  suspend fun swapQueueOrder(idA: Long, orderA: Int, idB: Long, orderB: Int, updatedAt: Long) {
+    updateQueueOrder(idA, orderB, updatedAt)
+    updateQueueOrder(idB, orderA, updatedAt)
+  }
+
+  @Query("UPDATE downloads SET speedLimitKbps = :speedLimitKbps, updatedAtMillis = :updatedAt WHERE id = :id")
+  suspend fun updateSpeedLimit(id: Long, speedLimitKbps: Int, updatedAt: Long)
+
+  @Query("UPDATE downloads SET chunkLimit = :chunkLimit, updatedAtMillis = :updatedAt WHERE id = :id")
+  suspend fun updateChunkLimit(id: Long, chunkLimit: Int, updatedAt: Long)
+
+  @Query("UPDATE downloads SET exportedSafUri = :safUri, updatedAtMillis = :updatedAt WHERE id = :id")
+  suspend fun updateExportedSafUri(id: Long, safUri: String?, updatedAt: Long)
 
   @Query("UPDATE downloads SET retryCount = retryCount + 1, status = :status, bytesPerSecond = 0, updatedAtMillis = :updatedAt, failureReason = NULL WHERE id = :id")
   suspend fun incrementRetry(id: Long, status: String, updatedAt: Long)

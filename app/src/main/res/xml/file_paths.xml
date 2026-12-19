@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path
+        name="conduit_external_downloads"
+        path="Download/ConduitDM/" />
+    <files-path
+        name="conduit_internal_downloads"
+        path="downloads/ConduitDM/" />
+</paths>

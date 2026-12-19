@@ -119,7 +119,10 @@ data class ManagedFileInfo(
   val relativePath: String,
   val sizeBytes: Long,
   val lastModifiedMillis: Long,
-  val extension: String
+  val extension: String,
+  val category: DownloadCategory = DownloadCategory.OTHER,
+  val isPartial: Boolean = false,
+  val sha256Checksum: String? = null
 )
 
 data class AppSettings(
@@ -127,12 +130,18 @@ data class AppSettings(
   val dynamicColor: Boolean = false,
   val maxConcurrentDownloads: Int = 3,
   val defaultChunkCeiling: Int = 4,
+  val globalMaxChunkRequests: Int = 8,
   val globalSpeedLimitKbps: Int = 0, // 0 = unlimited
   val retryMaxAttempts: Int = 5,
   val retryBackoffMode: RetryBackoffMode = RetryBackoffMode.EXPONENTIAL,
   val logRetentionLimit: Int = 500,
   val autoFailoverProxy: Boolean = true,
-  val requireWifiDefault: Boolean = false
+  val requireWifiDefault: Boolean = false,
+  val duplicatePolicy: DuplicatePolicy = DuplicatePolicy.WARN,
+  val duplicateUseContentHash: Boolean = true,
+  val priorityAgingMinutes: Int = 15,
+  val queuePaused: Boolean = false,
+  val categorySafTreeUris: Map<DownloadCategory, String> = emptyMap()
 )
 
 data class ApiCredentialProfile(
@@ -187,7 +196,13 @@ data class DownloadTaskModel(
   val uniqueFileId: String? = null,
   val tempRelativePath: String? = null,
   val bytesPerSecond: Long = 0L,
+  val averageBytesPerSecond: Long = 0L,
   val integrityNote: String? = null,
+  val queueOrder: Int = 0,
+  val category: DownloadCategory = DownloadCategory.OTHER,
+  val queuedAtMillis: Long = System.currentTimeMillis(),
+  val startedAtMillis: Long? = null,
+  val exportedSafUri: String? = null,
   val createdAtMillis: Long = System.currentTimeMillis(),
   val updatedAtMillis: Long = System.currentTimeMillis()
 ) {

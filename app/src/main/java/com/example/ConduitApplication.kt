@@ -102,6 +102,12 @@ class AppContainer(application: Application) {
     statsRepository = statsRepository,
     settingsRepository = settingsRepository,
     logger = logger,
+    onPostFinalizeCategoryCopy = { task, finalizedFile, treeUri ->
+      if (treeUri.isNullOrBlank()) null
+      else com.example.storage.FileActionsHelper
+        .copyToSafTree(appContext, finalizedFile, treeUri, task.mimeType)
+        .getOrNull()
+    },
     onActiveStateChanged = { isActive ->
       if (isActive) {
         DownloadForegroundService.startSafely(appContext)

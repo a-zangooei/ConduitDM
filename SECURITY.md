@@ -1,6 +1,6 @@
 # Security Policy & Architecture — Conduit DM
 
-## Protections Implemented (Phase 1 – Phase 3)
+## Protections Implemented (Phase 1 – Phase 4)
 
 1. **Android Keystore Credential & Session Key Encryption**
    - Telegram API Hashes, MTProto secrets, proxy passwords, and tunnel URIs are encrypted via `CredentialVault` using `AndroidKeyStore` and `AES/GCM/NoPadding` (256-bit key, random per-value IV, 128-bit GCM auth tag).
@@ -23,9 +23,12 @@
    - Active downloads write strictly to temporary `.part` files using positional `FileChannel.write(buf, offset)` calls. Only after zero-gap/overlap chunk verification, exact byte-size validation, and streaming local SHA-256 (`128 KiB` buffer) succeed is the file atomically renamed to its final path.
    - **Honest Integrity Disclosure:** Telegram does not provide a trustworthy source SHA-256 checksum for downloaded files. Conduit DM computes and stores a **local SHA-256** and explicitly labels it as `"Size & range verified · Local SHA-256 (no source hash provided by Telegram)"`.
 
-6. **Zero-Permission Export & Least-Privilege Permissions**
-   - Exporting completed downloads to public storage uses `MediaStore.Downloads` (`Downloads/ConduitDM/`, `IS_PENDING` atomic publish) on API 29+ and returns a Storage Access Framework (`ActivityResultContracts.CreateDocument`) fallback on API 26–28.
-   - Zero broad storage permissions (`READ_EXTERNAL_STORAGE`, `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `MANAGE_EXTERNAL_STORAGE`) are requested.
+6. **FileProvider Sharing, Zero-Permission Export & Least-Privilege Permissions**
+   - Opening and sharing downloaded files with external apps uses a non-exported `androidx.core.content.FileProvider` (`${applicationId}.fileprovider`, `grantUriPermissions="true"`) scoped strictly to `Download/ConduitDM/` and `downloads/ConduitDM/` (`res/xml/file_paths.xml`).
+   - Exporting completed downloads to public storage uses `MediaStore.Downloads` (`Downloads/ConduitDM/`, `IS_PENDING` atomic publish) on API 29+ and returns a Storage Access Framework (`ActivityResultContracts.CreateDocument`) fallback on API 26–28. Optional custom category copies use persistable `OpenDocumentTree` URIs with streaming `128 KiB` writes and failure cleanup.
+   - Zero broad storage permissions (`READ_EXTERNAL_STORAGE`, `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `MANAGE_EXTERNAL_STORAGE`) are requested — verified automatically by `ConduitDownloadManagementTest.manifest_declaresFileProviderAndZeroBroadStoragePermissions`.
+   - Duplicate detection never treats identical filenames alone as proof of duplication (`uniqueFileId` → optional local SHA-256 → specific MIME + exact size explicitly marked *not content-verified*).
+   - Orphaned `.part` cleanup protects all temporary files referenced by queued, active, preparing, verifying, or paused tasks.
    - Permissions requested: `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS`.
 
 7. **Android 14/15+ Foreground Service Compliance**

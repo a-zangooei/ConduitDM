@@ -6,6 +6,7 @@ import android.os.StatFs
 import com.example.domain.contracts.StorageProvider
 import com.example.domain.model.ManagedFileInfo
 import com.example.domain.model.StorageSnapshot
+import com.example.domain.util.DownloadCategoryResolver
 import com.example.domain.util.PathConfinement
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -13,7 +14,7 @@ import java.io.File
 
 /**
  * Manages Conduit DM's app-scoped download directory without requesting broad storage permissions.
- * Reports real StatFs capacity and directory entries on Dispatchers.IO.
+ * Reports real StatFs capacity, category classification, and path-confined file operations.
  */
 class StorageMonitor(context: Context) : StorageProvider {
   private val appContext = context.applicationContext
@@ -46,13 +47,21 @@ class StorageMonitor(context: Context) : StorageProvider {
     root.walkTopDown()
       .filter { it.isFile }
       .map { file ->
-        val relative = file.canonicalPath.removePrefix(rootPrefix)
+        val relative = file.canonicalPath.removePrefix(rootPrefix).replace('\\', '/')
+        val ext = file.extension.lowercase()
+        val isPartial = ext == "part"
+        val effectiveName = if (isPartial) file.name.removeSuffix(".part") else file.name
+        val category = DownloadCategoryResolver.resolveFromRelativePath(
+          if (isPartial) relative.removeSuffix(".part") else relative
+        )
         ManagedFileInfo(
           name = file.name,
           relativePath = relative,
           sizeBytes = file.length(),
           lastModifiedMillis = file.lastModified(),
-          extension = file.extension.lowercase()
+          extension = if (isPartial) effectiveName.substringAfterLast('.', "part").lowercase() else ext,
+          category = category,
+          isPartial = isPartial
         )
       }
       .sortedByDescending { it.lastModifiedMillis }
@@ -68,5 +77,25 @@ class StorageMonitor(context: Context) : StorageProvider {
         throw IllegalStateException("Unable to delete file.")
       }
     }
+  }
+
+  /**
+   * Deletes only orphaned `.part` temporary files whose relative path is NOT referenced
+   * by any active, preparing, verifying, queued, or paused download task.
+   */
+  suspend fun deleteOrphanedPartialFiles(protectedTempPaths: Set<String>): Int = withContext(Dispatchers.IO) {
+    val root = downloadRoot
+    val rootPrefix = root.canonicalPath.trimEnd(File.separatorChar) + File.separatorChar
+    val normalizedProtected = protectedTempPaths.map { it.replace('\\', '/') }.toSet()
+    var removed = 0
+    root.walkTopDown()
+      .filter { it.isFile && it.extension.equals("part", ignoreCase = true) }
+      .forEach { file ->
+        val relative = file.canonicalPath.removePrefix(rootPrefix).replace('\\', '/')
+        if (relative !in normalizedProtected) {
+          if (file.delete()) removed++
+        }
+      }
+    removed
   }
 }

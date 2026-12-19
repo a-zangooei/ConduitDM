@@ -82,6 +82,7 @@ fun DashboardScreen(
   val activeConnection = activeAccount?.let { telegramSessions[it.id]?.connectionState ?: it.lastConnectionState }
   val downloads by viewModel.downloads.collectAsStateWithLifecycle()
   val liveMetrics by viewModel.downloadLiveMetrics.collectAsStateWithLifecycle()
+  val isQueuePaused by viewModel.isQueuePaused.collectAsStateWithLifecycle()
   val proxies by viewModel.proxies.collectAsStateWithLifecycle()
   val schedules by viewModel.schedules.collectAsStateWithLifecycle()
 
@@ -135,7 +136,7 @@ fun DashboardScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
               StatusPill(
-                text = "PHASE 3 · DOWNLOADS",
+                text = "PHASE 4 · MANAGER",
                 tone = PillTone.PRIMARY,
                 showDot = true
               )
@@ -164,7 +165,7 @@ fun DashboardScreen(
           )
           Spacer(modifier = Modifier.height(4.dp))
           Text(
-            text = "TDLib multi-account auth, aligned chunk downloading with positional writes, Room DB v4 recovery, local SHA-256 verification, and zero-permission Downloads export are active.",
+            text = "Fair age-boosted queue, live speed and concurrency limits, category subfolders with optional SAF copies, duplicate guard, FileProvider open/share, and Room DB v5 recovery are active.",
             style = MaterialTheme.typography.bodyMedium,
             color = semantic.mutedText
           )
@@ -200,12 +201,13 @@ fun DashboardScreen(
           MetricTile(
             label = "Queue",
             value = "$queuedCount",
-            subtitle = if (activeDownloads > 0 && aggregateSpeedBps > 0L) {
-              "$activeDownloads active · ${Formatters.formatBytesPerSecond(aggregateSpeedBps)}"
-            } else {
-              "$pausedCount paused · $completedCount done"
+            subtitle = when {
+              isQueuePaused -> "Queue paused · $completedCount done"
+              activeDownloads > 0 && aggregateSpeedBps > 0L -> "$activeDownloads active · ${Formatters.formatBytesPerSecond(aggregateSpeedBps)}"
+              else -> "$pausedCount paused · $completedCount done"
             },
             icon = Icons.Filled.Download,
+            accent = if (isQueuePaused) semantic.warning else MaterialTheme.colorScheme.primary,
             modifier = Modifier.weight(1f)
           )
           MetricTile(

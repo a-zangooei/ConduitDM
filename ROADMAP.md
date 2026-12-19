@@ -21,13 +21,20 @@
 - Added `DownloadForegroundService` (`dataSync`), `DownloadRecoveryWorker` (`WorkManager`), and zero-permission `DownloadsExporter` (`MediaStore.Downloads` API 29+ / SAF API 26–28).
 - Upgraded Room DB to **v4** (`MIGRATION_3_4`), built `AddTelegramDownloadDialog` (`t.me` Link | Saved Messages), `ChunkProgressStrip`, live speed/ETA UI, and offline test/benchmark suite (**35 / 35 passing**).
 
-## Phase 4 — Embedded Tunnel Engine (`sing-box`) & Routing (Pending — Not Started)
+## Phase 4 — Advanced Download Management (Completed)
+- Built full management layer on top of the Phase 3 engine without rewriting it: persistent queue pause/resume/reorder (`UP`/`DOWN`/`TOP`), Retry Failed, Clear Done, and Room **v5** (`MIGRATION_4_5`).
+- Added age-boosted `FairQueueScheduler` preventing low-priority starvation, global concurrent chunk request cap (`2–32`), explicit Unlimited Speed toggle, dual current/average speed telemetry, and live per-task speed/chunk editing in `DownloadDetailsSheet`.
+- Added 6 file categories (`Video`, `Audio`, `Documents`, `Archives`, `Images`, `Other`) with app-scoped subfolders and optional persistable SAF copy folders (`OpenDocumentTree`).
+- Added `DuplicateDetector` (`uniqueFileId` → optional local SHA-256 → conservative size+MIME; never filename alone) with default Warn & Prompt (`Skip` / `Download Anyway`).
+- Registered non-exported `FileProvider` for Open/Share, added File Manager search/filter/details and safe orphaned `.part` cleanup (**45 / 45 tests passing**).
+
+## Phase 5 — Embedded Tunnel Engine (`sing-box`) & Routing (Pending — Not Started)
 - **Decision Gate:** Review **GNU GPLv3** compliance and ~20–40+ MB `libbox.aar` binary impact before writing code.
 - Integrate `libbox.aar` with Android `VpnService` (TUN interface routing strictly for Conduit DM or user-selected scope).
 - Apply Telegram proxy routing (`MTProto`, `SOCKS5`, `HTTP`, `HTTPS`) with automatic failover inside active TDLib sessions.
 - Enable full tunnel configuration import & live testing for VLESS, VMess, Shadowsocks, Trojan, Hysteria2, TUIC, and WireGuard.
 
-## Phase 5 — Production Hardening & Release Testing (Planned)
+## Phase 6 — Production Hardening & Release Testing (Planned)
 - Room `exportSchema = true` snapshot verification.
 - R8/ProGuard shrinking rules validation for TDLib JNI bindings and full release APK/AAB split builds.
 - Live multi-GB transfer, Doze/battery stress, and physical-device QA.

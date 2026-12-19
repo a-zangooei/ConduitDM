@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     DailyStatEntity::class,
     AppSettingEntity::class
   ],
-  version = 4,
+  version = 5,
   exportSchema = false
 )
 abstract class ConduitDatabase : RoomDatabase() {
@@ -88,6 +88,19 @@ abstract class ConduitDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_4_5 = object : Migration(4, 5) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `averageBytesPerSecond` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `queueOrder` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `category` TEXT NOT NULL DEFAULT 'OTHER'")
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `queuedAtMillis` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `startedAtMillis` INTEGER")
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `exportedSafUri` TEXT")
+        db.execSQL("UPDATE `downloads` SET `queuedAtMillis` = `createdAtMillis` WHERE `queuedAtMillis` = 0")
+        db.execSQL("UPDATE `downloads` SET `queueOrder` = `id` WHERE `queueOrder` = 0")
+      }
+    }
+
     @Volatile
     private var instance: ConduitDatabase? = null
 
@@ -98,7 +111,7 @@ abstract class ConduitDatabase : RoomDatabase() {
           ConduitDatabase::class.java,
           DB_NAME
         )
-          .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+          .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
           .build()
           .also { instance = it }
       }

@@ -40,6 +40,7 @@ interface DownloadEngine {
   val readiness: StateFlow<EngineReadiness>
   val liveMetrics: StateFlow<Map<Long, com.example.domain.model.TransferMetrics>>
   val hasActiveDownloads: StateFlow<Boolean>
+  val isQueuePaused: StateFlow<Boolean>
 
   suspend fun enqueueResolvedFile(
     file: com.example.domain.model.ResolvedTelegramFile,
@@ -52,8 +53,16 @@ interface DownloadEngine {
   suspend fun pauseTask(taskId: Long): Result<Unit>
   suspend fun resumeTask(taskId: Long): Result<Unit>
   suspend fun cancelTask(taskId: Long): Result<Unit>
+  suspend fun startQueue()
+  suspend fun pauseQueue()
+  suspend fun resumeQueue()
   suspend fun pauseAll()
   suspend fun resumeAll()
+  suspend fun retryAllFailed()
+  suspend fun moveTask(taskId: Long, direction: com.example.domain.model.QueueReorderDirection)
+  suspend fun updateTaskSpeedLimit(taskId: Long, speedLimitKbps: Int)
+  suspend fun updateTaskChunkLimit(taskId: Long, chunkLimit: Int)
+  suspend fun applySettingsNow()
   suspend fun reconcileAfterRestart()
   suspend fun shutdown()
 }

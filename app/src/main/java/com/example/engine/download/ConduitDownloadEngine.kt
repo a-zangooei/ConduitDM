@@ -12,6 +12,7 @@ import com.example.domain.model.DownloadTaskModel
 import com.example.domain.model.EngineReadiness
 import com.example.domain.model.IntegrityVerificationResult
 import com.example.domain.model.LogTag
+import com.example.domain.model.QueueReorderDirection
 import com.example.domain.model.ResolvedTelegramFile
 import com.example.domain.model.TransferMetrics
 import com.example.domain.repository.DownloadHistoryRepositoryContract
@@ -19,6 +20,8 @@ import com.example.domain.repository.DownloadRepositoryContract
 import com.example.domain.repository.SettingsRepositoryContract
 import com.example.domain.repository.StatsRepositoryContract
 import com.example.domain.util.ChunkPlanner
+import com.example.domain.util.DownloadCategoryResolver
+import com.example.domain.util.FairQueueScheduler
 import com.example.domain.util.PathConfinement
 import com.example.monitoring.ConduitLogger
 import kotlinx.coroutines.CancellationException
@@ -53,6 +56,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -71,21 +75,28 @@ class ConduitDownloadEngine(
   private val logger: ConduitLogger? = null,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val storageSafetyHeadroomBytes: Long = 16L * 1024L * 1024L,
+  private val nowMillisProvider: () -> Long = { System.currentTimeMillis() },
+  private val onPostFinalizeCategoryCopy: (suspend (DownloadTaskModel, File, String?) -> String?)? = null,
   private val onActiveStateChanged: ((Boolean) -> Unit)? = null
 ) : DownloadEngine {
 
   private val engineScope = CoroutineScope(SupervisorJob() + ioDispatcher)
   private val schedulerMutex = Mutex()
+  private val globalRequestMutex = Mutex()
+  private val globalActiveRequests = AtomicInteger(0)
+  private val globalMaxRequests = AtomicInteger(8)
   private val activeJobs = ConcurrentHashMap<Long, Job>()
+  private val taskRateLimiters = ConcurrentHashMap<Long, TokenBucketRateLimiter>()
+  private val taskConcurrencyControllers = ConcurrentHashMap<Long, DynamicConcurrencyController>()
   private val globalRateLimiter = TokenBucketRateLimiter(0L)
   private val maxChunkRetries = 3
 
   private val _readiness = MutableStateFlow(
     EngineReadiness(
       name = "Download Orchestrator (TDLib Chunks)",
-      phaseLabel = "Phase 3 Active",
+      phaseLabel = "Phase 4 Active",
       isOperational = true,
-      summary = "Aligned offset/limit TDLib chunk engine with positional FileChannel writes, Room recovery, token-bucket throttling, and local SHA-256 verification.",
+      summary = "Aligned offset/limit TDLib chunk engine with fair age-boosted queue, global request & speed limits, category folders, and local SHA-256 verification.",
       licenseNote = "Internal Conduit DM engine (TDLib Boost 1.0)"
     )
   )
@@ -97,6 +108,9 @@ class ConduitDownloadEngine(
   private val _hasActiveDownloads = MutableStateFlow(false)
   override val hasActiveDownloads: StateFlow<Boolean> = _hasActiveDownloads.asStateFlow()
 
+  private val _isQueuePaused = MutableStateFlow(false)
+  override val isQueuePaused: StateFlow<Boolean> = _isQueuePaused.asStateFlow()
+
   override suspend fun enqueueResolvedFile(
     file: ResolvedTelegramFile,
     priority: DownloadPriority,
@@ -106,9 +120,13 @@ class ConduitDownloadEngine(
     runCatching {
       val settings = currentSettings()
       val root = downloadRootProvider().apply { mkdirs() }
+      val category = DownloadCategoryResolver.resolve(file.mimeType, file.fileName)
+      val categoryDir = File(root, category.folderName).apply { mkdirs() }
       val safeFinalName = ChunkPlanner.sanitizeFileName(file.fileName)
-      val uniqueTarget = ChunkPlanner.resolveUniqueFile(root, safeFinalName)
-      val tempName = "${uniqueTarget.name}.part"
+      val uniqueTarget = ChunkPlanner.resolveUniqueFile(categoryDir, safeFinalName)
+      val finalRelativePath = "${category.folderName}/${uniqueTarget.name}"
+      val tempRelativePath = "$finalRelativePath.part"
+      val now = nowMillisProvider()
 
       val taskId = downloadRepository.saveTask(
         DownloadTaskModel(
@@ -123,13 +141,17 @@ class ConduitDownloadEngine(
           chunkLimit = chunkLimit.coerceIn(1, settings.defaultChunkCeiling.coerceAtLeast(1)),
           speedLimitKbps = speedLimitKbps.coerceAtLeast(0),
           maxRetries = settings.retryMaxAttempts,
-          destinationRelativePath = uniqueTarget.name,
+          destinationRelativePath = finalRelativePath,
           chatId = file.chatId,
           messageId = file.messageId,
           telegramFileId = file.telegramFileId,
           remoteFileId = file.remoteFileId,
           uniqueFileId = file.uniqueFileId,
-          tempRelativePath = tempName
+          tempRelativePath = tempRelativePath,
+          category = category,
+          queuedAtMillis = now,
+          createdAtMillis = now,
+          updatedAtMillis = now
         )
       )
 
@@ -140,7 +162,7 @@ class ConduitDownloadEngine(
 
       logger?.info(
         LogTag.DOWNLOAD,
-        "Enqueued '${uniqueTarget.name}' (${file.totalBytes} B, ch=${chunkLimit}, priority=${priority.label})."
+        "Enqueued '${uniqueTarget.name}' [${category.label}] (${file.totalBytes} B, ch=${chunkLimit}, priority=${priority.label})."
       )
       dispatchPendingTasks()
       taskId
@@ -210,6 +232,34 @@ class ConduitDownloadEngine(
     Result.success(Unit)
   }
 
+  override suspend fun startQueue() {
+    resumeQueue()
+  }
+
+  override suspend fun pauseQueue() {
+    withContext(ioDispatcher) {
+      _isQueuePaused.value = true
+      val settings = currentSettings()
+      if (!settings.queuePaused) {
+        settingsRepository.update(settings.copy(queuePaused = true))
+      }
+      pauseAll()
+      logger?.info(LogTag.DOWNLOAD, "Queue paused globally.")
+    }
+  }
+
+  override suspend fun resumeQueue() {
+    withContext(ioDispatcher) {
+      _isQueuePaused.value = false
+      val settings = currentSettings()
+      if (settings.queuePaused) {
+        settingsRepository.update(settings.copy(queuePaused = false))
+      }
+      resumeAll()
+      logger?.info(LogTag.DOWNLOAD, "Queue resumed.")
+    }
+  }
+
   override suspend fun pauseAll() = withContext(ioDispatcher) {
     val pending = downloadRepository.getPendingOrActiveTasks()
     pending.forEach { task ->
@@ -233,7 +283,76 @@ class ConduitDownloadEngine(
     dispatchPendingTasks()
   }
 
+  override suspend fun retryAllFailed() = withContext(ioDispatcher) {
+    val failed = downloadRepository.getFailedTasks()
+    failed.forEach { task ->
+      if (task.hasTelegramSource) {
+        downloadRepository.retryTask(task.id)
+      }
+    }
+    if (failed.isNotEmpty()) {
+      logger?.info(LogTag.DOWNLOAD, "Re-queued ${failed.count { it.hasTelegramSource }} failed download(s).")
+      dispatchPendingTasks()
+    }
+  }
+
+  override suspend fun moveTask(taskId: Long, direction: QueueReorderDirection) {
+    withContext(ioDispatcher) {
+      val all = downloadRepository.tasks.first()
+        .sortedWith(compareBy<DownloadTaskModel> { it.queueOrder }.thenBy { it.createdAtMillis }.thenBy { it.id })
+      val idx = all.indexOfFirst { it.id == taskId }
+      if (idx < 0) return@withContext
+
+      // Ensure distinct contiguous queue orders before swapping
+      val reindexed = all.toMutableList()
+      val target = reindexed.removeAt(idx)
+      val newIdx = when (direction) {
+        QueueReorderDirection.UP -> (idx - 1).coerceAtLeast(0)
+        QueueReorderDirection.DOWN -> (idx + 1).coerceAtMost(reindexed.size)
+        QueueReorderDirection.TOP -> 0
+      }
+      reindexed.add(newIdx, target)
+      reindexed.forEachIndexed { pos, item ->
+        val desired = pos + 1
+        if (item.queueOrder != desired) {
+          downloadRepository.updateQueueOrder(item.id, desired)
+        }
+      }
+      logger?.info(LogTag.DOWNLOAD, "Moved '${target.fileName}' ${direction.name.lowercase(Locale.US)} in queue.")
+    }
+  }
+
+  override suspend fun updateTaskSpeedLimit(taskId: Long, speedLimitKbps: Int) {
+    withContext(ioDispatcher) {
+      val safeKbps = speedLimitKbps.coerceAtLeast(0)
+      downloadRepository.updateSpeedLimit(taskId, safeKbps)
+      taskRateLimiters[taskId]?.updateLimitBytesPerSecond(safeKbps * 1024L)
+    }
+  }
+
+  override suspend fun updateTaskChunkLimit(taskId: Long, chunkLimit: Int) {
+    withContext(ioDispatcher) {
+      val settings = currentSettings()
+      val ceiling = settings.globalMaxChunkRequests.coerceIn(1, 16)
+      val safeLimit = chunkLimit.coerceIn(1, ceiling)
+      downloadRepository.updateChunkLimit(taskId, safeLimit)
+      taskConcurrencyControllers[taskId]?.updateCeiling(safeLimit)
+    }
+  }
+
+  override suspend fun applySettingsNow() = withContext(ioDispatcher) {
+    val settings = currentSettings()
+    _isQueuePaused.value = settings.queuePaused
+    globalRateLimiter.updateLimitBytesPerSecond(settings.globalSpeedLimitKbps * 1024L)
+    globalMaxRequests.set(settings.globalMaxChunkRequests.coerceIn(2, 32))
+    dispatchPendingTasks()
+  }
+
   override suspend fun reconcileAfterRestart() = withContext(ioDispatcher) {
+    val settings = currentSettings()
+    _isQueuePaused.value = settings.queuePaused
+    globalRateLimiter.updateLimitBytesPerSecond(settings.globalSpeedLimitKbps * 1024L)
+    globalMaxRequests.set(settings.globalMaxChunkRequests.coerceIn(2, 32))
     val orphaned = downloadRepository.getPendingOrActiveTasks()
     var count = 0
     for (task in orphaned) {
@@ -255,6 +374,8 @@ class ConduitDownloadEngine(
   override suspend fun shutdown() {
     val running = activeJobs.values.toList()
     activeJobs.clear()
+    taskRateLimiters.clear()
+    taskConcurrencyControllers.clear()
     running.forEach { it.cancel() }
     engineScope.cancel()
     refreshActiveFlag()
@@ -263,18 +384,19 @@ class ConduitDownloadEngine(
   private suspend fun dispatchPendingTasks() {
     schedulerMutex.withLock {
       val settings = currentSettings()
+      _isQueuePaused.value = settings.queuePaused
       globalRateLimiter.updateLimitBytesPerSecond(settings.globalSpeedLimitKbps * 1024L)
+      globalMaxRequests.set(settings.globalMaxChunkRequests.coerceIn(2, 32))
+      if (settings.queuePaused) return
 
       val maxConcurrent = settings.maxConcurrentDownloads.coerceIn(1, 8)
       val slotsAvailable = maxConcurrent - activeJobs.size
       if (slotsAvailable <= 0) return
 
-      val candidates = downloadRepository.getPendingOrActiveTasks()
+      val now = nowMillisProvider()
+      val queued = downloadRepository.getPendingOrActiveTasks()
         .filter { it.hasTelegramSource && it.status == DownloadStatus.QUEUED && !activeJobs.containsKey(it.id) }
-        .sortedWith(
-          compareByDescending<DownloadTaskModel> { it.priority.weight }
-            .thenBy { it.createdAtMillis }
-        )
+      val candidates = FairQueueScheduler.sortForDispatch(queued, now, settings.priorityAgingMinutes)
         .take(slotsAvailable)
 
       for (task in candidates) {
@@ -284,6 +406,8 @@ class ConduitDownloadEngine(
         activeJobs[task.id] = job
         job.invokeOnCompletion {
           activeJobs.remove(task.id)
+          taskRateLimiters.remove(task.id)
+          taskConcurrencyControllers.remove(task.id)
           refreshActiveFlag()
           engineScope.launch { dispatchPendingTasks() }
         }
@@ -352,13 +476,18 @@ class ConduitDownloadEngine(
       val raf = RandomAccessFile(partFile, "rw")
       val chunkStates = MutableStateFlow(chunks.map { if (it.isComplete) ChunkState.COMPLETED else ChunkState.PENDING })
       val totalWritten = AtomicLong(alreadyWritten)
+      val sessionWritten = AtomicLong(0L)
       val lastFlushMillis = AtomicLong(System.currentTimeMillis())
       val speedWindowStartMillis = AtomicLong(System.currentTimeMillis())
       val speedWindowBytes = AtomicLong(0L)
-      val taskRateLimiter = TokenBucketRateLimiter(task.speedLimitKbps * 1024L)
+      val taskRateLimiter = TokenBucketRateLimiter(task.speedLimitKbps * 1024L).also {
+        taskRateLimiters[taskId] = it
+      }
       val concurrencyCtrl = DynamicConcurrencyController(
-        maxCeiling = task.chunkLimit.coerceIn(1, settings.defaultChunkCeiling.coerceAtLeast(1))
-      )
+        maxCeiling = task.chunkLimit.coerceIn(1, settings.globalMaxChunkRequests.coerceIn(1, 16))
+      ).also {
+        taskConcurrencyControllers[taskId] = it
+      }
       val activeWorkers = AtomicLong(0L)
       val dbChunkMutex = Mutex()
       val tdlibPriority = when (task.priority) {
@@ -367,12 +496,16 @@ class ConduitDownloadEngine(
         DownloadPriority.NORMAL -> 16
         DownloadPriority.LOW -> 8
       }
+      val agingNow = nowMillisProvider()
+      val effectiveScore = FairQueueScheduler.effectiveScore(task, agingNow, settings.priorityAgingMinutes)
+      val ageBoosted = FairQueueScheduler.isAgeBoosted(task, agingNow, settings.priorityAgingMinutes)
 
       try {
+        downloadRepository.markStartedAt(taskId, startMillis)
         downloadRepository.updateStatus(taskId, DownloadStatus.ACTIVE, null)
         publishMetrics(
-          taskId, task.totalBytes, totalWritten.get(), 0L, 0,
-          chunkStates.value, concurrencyCtrl.effectiveLimit
+          taskId, task.totalBytes, totalWritten.get(), 0L, 0L, 0,
+          chunkStates.value, concurrencyCtrl.effectiveLimit, effectiveScore, ageBoosted
         )
 
         val incomplete = ChunkPlanner.findIncomplete(chunks)
@@ -388,6 +521,7 @@ class ConduitDownloadEngine(
                     ensureActive()
                     delay(40L)
                   }
+                  acquireGlobalRequestSlot()
                   activeWorkers.incrementAndGet()
                   updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.ACTIVE)
                   try {
@@ -404,20 +538,24 @@ class ConduitDownloadEngine(
                       dbChunkMutex = dbChunkMutex,
                       onBytesWritten = { delta ->
                         val writtenNow = totalWritten.addAndGet(delta)
+                        val sessionBytes = sessionWritten.addAndGet(delta)
                         val windowed = speedWindowBytes.addAndGet(delta)
                         val now = System.currentTimeMillis()
                         val elapsedFlush = now - lastFlushMillis.get()
                         if (elapsedFlush >= 350L && lastFlushMillis.compareAndSet(lastFlushMillis.get(), now)) {
                           val windowElapsed = (now - speedWindowStartMillis.get()).coerceAtLeast(1L)
-                          val bps = (windowed * 1000L) / windowElapsed
+                          val currentBps = (windowed * 1000L) / windowElapsed
+                          val avgElapsed = (now - startMillis).coerceAtLeast(1L)
+                          val avgBps = (sessionBytes * 1000L) / avgElapsed
                           if (windowElapsed >= 2000L) {
                             speedWindowStartMillis.set(now)
                             speedWindowBytes.set(0L)
                           }
-                          downloadRepository.updateProgress(taskId, writtenNow, bps)
+                          downloadRepository.updateProgress(taskId, writtenNow, currentBps, avgBps)
                           publishMetrics(
-                            taskId, task.totalBytes, writtenNow, bps,
-                            activeWorkers.get().toInt(), chunkStates.value, concurrencyCtrl.effectiveLimit
+                            taskId, task.totalBytes, writtenNow, currentBps, avgBps,
+                            activeWorkers.get().toInt(), chunkStates.value,
+                            concurrencyCtrl.effectiveLimit, effectiveScore, ageBoosted
                           )
                         }
                       },
@@ -429,10 +567,13 @@ class ConduitDownloadEngine(
                     )
                     updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.COMPLETED)
                     concurrencyCtrl.onChunkSuccess()
+                    val avgElapsed = (System.currentTimeMillis() - startMillis).coerceAtLeast(1L)
+                    val avgBps = (sessionWritten.get() * 1000L) / avgElapsed
                     publishMetrics(
                       taskId, task.totalBytes, totalWritten.get(),
-                      _liveMetrics.value[taskId]?.bytesPerSecond ?: 0L,
-                      activeWorkers.get().toInt(), chunkStates.value, concurrencyCtrl.effectiveLimit
+                      _liveMetrics.value[taskId]?.bytesPerSecond ?: avgBps, avgBps,
+                      activeWorkers.get().toInt(), chunkStates.value,
+                      concurrencyCtrl.effectiveLimit, effectiveScore, ageBoosted
                     )
                   } catch (ce: CancellationException) {
                     updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.PENDING)
@@ -442,6 +583,7 @@ class ConduitDownloadEngine(
                     throw e
                   } finally {
                     activeWorkers.decrementAndGet()
+                    releaseGlobalRequestSlot()
                   }
                 }
               }
@@ -459,6 +601,8 @@ class ConduitDownloadEngine(
       val finalChunks = downloadRepository.getChunksForTask(taskId)
       when (val check = FileFinalizer.verifyAndFinalize(partFile, finalFile, task.totalBytes, finalChunks)) {
         is IntegrityVerificationResult.Verified -> {
+          val finalDuration = (System.currentTimeMillis() - startMillis).coerceAtLeast(1L)
+          val finalAvgBps = (sessionWritten.get() * 1000L) / finalDuration
           downloadRepository.markCompleted(
             id = taskId,
             finalBytes = check.finalSizeBytes,
@@ -466,6 +610,21 @@ class ConduitDownloadEngine(
             sha256 = check.localSha256Hex,
             integrityNote = check.note
           )
+          downloadRepository.updateProgress(taskId, check.finalSizeBytes, 0L, finalAvgBps)
+
+          val configuredTreeUri = currentSettings().categorySafTreeUris[task.category]
+          val copyHook = onPostFinalizeCategoryCopy
+          if (!configuredTreeUri.isNullOrBlank() && copyHook != null) {
+            runCatching {
+              val copiedUri = copyHook(task, finalFile, configuredTreeUri)
+              if (!copiedUri.isNullOrBlank()) {
+                downloadRepository.updateExportedSafUri(taskId, copiedUri)
+              }
+            }.onFailure { err ->
+              logger?.warn(LogTag.STORAGE, "Optional SAF category copy skipped for '${finalFile.name}': ${err.message}")
+            }
+          }
+
           historyRepository.record(
             DownloadHistoryModel(
               taskId = taskId,
@@ -474,7 +633,7 @@ class ConduitDownloadEngine(
               finalStatus = DownloadStatus.COMPLETED,
               destinationRelativePath = finalRel,
               sha256Checksum = check.localSha256Hex,
-              durationMillis = (System.currentTimeMillis() - startMillis).coerceAtLeast(1L)
+              durationMillis = finalDuration
             )
           )
           recordDailyStat(bytesDelta = check.finalSizeBytes, completedDelta = 1, failedDelta = 0)
@@ -663,26 +822,53 @@ class ConduitDownloadEngine(
     }
   }
 
+  private suspend fun acquireGlobalRequestSlot() {
+    while (true) {
+      currentCoroutineContext().ensureActive()
+      val granted = globalRequestMutex.withLock {
+        if (globalActiveRequests.get() < globalMaxRequests.get().coerceAtLeast(1)) {
+          globalActiveRequests.incrementAndGet()
+          true
+        } else {
+          false
+        }
+      }
+      if (granted) return
+      delay(15L)
+    }
+  }
+
+  private fun releaseGlobalRequestSlot() {
+    globalActiveRequests.updateAndGet { (it - 1).coerceAtLeast(0) }
+  }
+
   private fun publishMetrics(
     taskId: Long,
     totalBytes: Long,
     writtenBytes: Long,
     bytesPerSecond: Long,
+    averageBytesPerSecond: Long,
     activeWorkers: Int,
     states: List<ChunkState>,
-    effectiveConcurrency: Int
+    effectiveConcurrency: Int,
+    effectivePriorityScore: Int,
+    isAgeBoosted: Boolean
   ) {
     val remaining = (totalBytes - writtenBytes).coerceAtLeast(0L)
-    val eta = if (bytesPerSecond > 0L) remaining / bytesPerSecond else null
+    val speedForEta = if (bytesPerSecond > 0L) bytesPerSecond else averageBytesPerSecond
+    val eta = if (speedForEta > 0L) remaining / speedForEta else null
     _liveMetrics.update { map ->
       map + (taskId to TransferMetrics(
         taskId = taskId,
         bytesPerSecond = bytesPerSecond,
+        averageBytesPerSecond = averageBytesPerSecond,
         etaSeconds = eta,
         activeChunkWorkers = activeWorkers,
         chunksCompleted = states.count { it == ChunkState.COMPLETED },
         chunksTotal = states.size,
         effectiveConcurrency = effectiveConcurrency,
+        effectivePriorityScore = effectivePriorityScore,
+        isAgeBoosted = isAgeBoosted,
         chunkStates = states
       ))
     }

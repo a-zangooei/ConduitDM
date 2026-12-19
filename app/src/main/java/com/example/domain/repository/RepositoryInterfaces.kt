@@ -45,8 +45,16 @@ interface DownloadRepositoryContract {
   val tasks: Flow<List<DownloadTaskModel>>
   suspend fun getById(id: Long): DownloadTaskModel?
   suspend fun getPendingOrActiveTasks(): List<DownloadTaskModel>
+  suspend fun getFailedTasks(): List<DownloadTaskModel>
+  suspend fun getMaxQueueOrder(): Int
   suspend fun saveTask(task: DownloadTaskModel): Long
-  suspend fun updateProgress(id: Long, downloadedBytes: Long, bytesPerSecond: Long)
+  suspend fun updateProgress(
+    id: Long,
+    downloadedBytes: Long,
+    bytesPerSecond: Long,
+    averageBytesPerSecond: Long = 0L
+  )
+  suspend fun markStartedAt(id: Long, startedAtMillis: Long)
   suspend fun updateTelegramFileId(id: Long, fileId: Int)
   suspend fun updateFilePreparation(id: Long, totalBytes: Long, tempRelativePath: String?)
   suspend fun markCompleted(
@@ -58,6 +66,11 @@ interface DownloadRepositoryContract {
   )
   suspend fun updateStatus(id: Long, status: DownloadStatus, reason: String? = null)
   suspend fun updatePriority(id: Long, priority: DownloadPriority)
+  suspend fun updateQueueOrder(id: Long, queueOrder: Int)
+  suspend fun swapQueueOrder(idA: Long, orderA: Int, idB: Long, orderB: Int)
+  suspend fun updateSpeedLimit(id: Long, speedLimitKbps: Int)
+  suspend fun updateChunkLimit(id: Long, chunkLimit: Int)
+  suspend fun updateExportedSafUri(id: Long, safUri: String?)
   suspend fun retryTask(id: Long)
   suspend fun deleteTask(id: Long)
   suspend fun clearFinished()
