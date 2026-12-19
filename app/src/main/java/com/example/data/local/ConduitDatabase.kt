@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     DailyStatEntity::class,
     AppSettingEntity::class
   ],
-  version = 3,
+  version = 4,
   exportSchema = false
 )
 abstract class ConduitDatabase : RoomDatabase() {
@@ -71,6 +71,23 @@ abstract class ConduitDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_3_4 = object : Migration(3, 4) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `chatId` INTEGER")
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `messageId` INTEGER")
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `telegramFileId` INTEGER")
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `remoteFileId` TEXT")
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `uniqueFileId` TEXT")
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `tempRelativePath` TEXT")
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `bytesPerSecond` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `integrityNote` TEXT")
+
+        db.execSQL("ALTER TABLE `download_chunks` ADD COLUMN `retryCount` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `download_chunks` ADD COLUMN `lastError` TEXT")
+        db.execSQL("ALTER TABLE `download_chunks` ADD COLUMN `updatedAtMillis` INTEGER NOT NULL DEFAULT 0")
+      }
+    }
+
     @Volatile
     private var instance: ConduitDatabase? = null
 
@@ -81,7 +98,7 @@ abstract class ConduitDatabase : RoomDatabase() {
           ConduitDatabase::class.java,
           DB_NAME
         )
-          .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+          .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
           .build()
           .also { instance = it }
       }

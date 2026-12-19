@@ -1,5 +1,7 @@
 package com.example.ui.screens.files
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Refresh
@@ -34,12 +37,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.model.ManagedFileInfo
 import com.example.domain.util.Formatters
+import com.example.storage.ExportOutcome
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.PillTone
@@ -61,10 +66,25 @@ fun FileManagerScreen(
   onMessage: (String) -> Unit,
   modifier: Modifier = Modifier
 ) {
+  val context = LocalContext.current
   val storage by viewModel.storage.collectAsStateWithLifecycle()
   val files by viewModel.files.collectAsStateWithLifecycle()
   var sort by remember { mutableStateOf(FileSort.DATE) }
   var pendingDelete by remember { mutableStateOf<ManagedFileInfo?>(null) }
+  var pendingSafExport by remember { mutableStateOf<ManagedFileInfo?>(null) }
+
+  val createDocumentLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("*/*")
+  ) { uri ->
+    val target = pendingSafExport
+    pendingSafExport = null
+    if (uri != null && target != null) {
+      viewModel.copyFileToUri(context, target, uri) { result ->
+        result.onSuccess { onMessage(it) }
+          .onFailure { onMessage(it.message ?: "Export failed") }
+      }
+    }
+  }
 
   val sortedFiles = remember(files, sort) {
     when (sort) {
@@ -133,7 +153,7 @@ fun FileManagerScreen(
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-          "Uses app-scoped storage only — zero broad READ_MEDIA_* or MANAGE_EXTERNAL_STORAGE permissions requested.",
+          "Uses app-scoped storage and zero-permission MediaStore export to Downloads/ConduitDM/.",
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )
@@ -157,13 +177,14 @@ fun FileManagerScreen(
         EmptyStatePanel(
           icon = Icons.Filled.Folder,
           title = "Directory is empty",
-          description = "Files downloaded into Conduit DM's managed scoped folder will appear here with sizes, timestamps, and safe delete controls.",
+          description = "Files downloaded into Conduit DM's managed scoped folder will appear here with export and delete controls.",
           actionLabel = "Refresh",
           onAction = { viewModel.refresh() }
         )
       }
     } else {
       items(sortedFiles, key = { it.relativePath }) { file ->
+        val isPartial = file.extension == "part"
         TelemetryCard {
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -172,22 +193,50 @@ fun FileManagerScreen(
             Icon(
               imageVector = Icons.Filled.InsertDriveFile,
               contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
+              tint = if (isPartial) semantic.warning else MaterialTheme.colorScheme.primary,
               modifier = Modifier.size(22.dp)
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = file.name,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-              )
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+              ) {
+                Text(
+                  text = file.name,
+                  style = MaterialTheme.typography.titleSmall,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f, fill = false)
+                )
+                if (isPartial) {
+                  StatusPill(text = "PARTIAL", tone = PillTone.WARNING)
+                }
+              }
               Text(
                 text = "${Formatters.formatBytes(file.sizeBytes)} · ${Formatters.formatDateTime(file.lastModifiedMillis)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = semantic.mutedText
               )
+            }
+            if (!isPartial) {
+              IconButton(
+                onClick = {
+                  viewModel.exportFile(context, file) { outcome ->
+                    when (outcome) {
+                      is ExportOutcome.Exported -> onMessage("Exported to ${outcome.displayPath}")
+                      ExportOutcome.RequiresDocumentPicker -> {
+                        pendingSafExport = file
+                        createDocumentLauncher.launch(file.name)
+                      }
+                      is ExportOutcome.Failed -> onMessage(outcome.reason)
+                    }
+                  }
+                },
+                modifier = Modifier.testTag("file_export_${file.name}")
+              ) {
+                Icon(Icons.Filled.FileUpload, contentDescription = "Export file to Downloads")
+              }
             }
             IconButton(onClick = { pendingDelete = file }) {
               Icon(Icons.Filled.Delete, contentDescription = "Delete file", tint = semantic.danger)

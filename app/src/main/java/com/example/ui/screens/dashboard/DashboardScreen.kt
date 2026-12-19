@@ -81,13 +81,16 @@ fun DashboardScreen(
   val activeAccount = accounts.firstOrNull { it.isActive } ?: accounts.firstOrNull()
   val activeConnection = activeAccount?.let { telegramSessions[it.id]?.connectionState ?: it.lastConnectionState }
   val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+  val liveMetrics by viewModel.downloadLiveMetrics.collectAsStateWithLifecycle()
   val proxies by viewModel.proxies.collectAsStateWithLifecycle()
   val schedules by viewModel.schedules.collectAsStateWithLifecycle()
 
   val semantic = ConduitThemeExtras.colors
+  val activeDownloads = downloads.count { it.status == DownloadStatus.ACTIVE || it.status == DownloadStatus.PREPARING }
   val queuedCount = downloads.count { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.ACTIVE }
   val pausedCount = downloads.count { it.status == DownloadStatus.PAUSED }
   val completedCount = downloads.count { it.status == DownloadStatus.COMPLETED }
+  val aggregateSpeedBps = liveMetrics.values.sumOf { it.bytesPerSecond }
   val reachableProxies = proxies.count { it.healthStatus == ProxyHealthStatus.REACHABLE }
   val tgProxies = proxies.count { it.category == ProxyCategory.TELEGRAM_PROXY }
   val activeScheduleNow = schedules.any {
@@ -132,7 +135,7 @@ fun DashboardScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
               StatusPill(
-                text = "PHASE 2 · TDLIB",
+                text = "PHASE 3 · DOWNLOADS",
                 tone = PillTone.PRIMARY,
                 showDot = true
               )
@@ -161,7 +164,7 @@ fun DashboardScreen(
           )
           Spacer(modifier = Modifier.height(4.dp))
           Text(
-            text = "TDLib multi-account authentication, Keystore-wrapped session encryption, Room queue persistence, real storage telemetry, and TCP proxy probing are active. No mock transfers are simulated.",
+            text = "TDLib multi-account auth, aligned chunk downloading with positional writes, Room DB v4 recovery, local SHA-256 verification, and zero-permission Downloads export are active.",
             style = MaterialTheme.typography.bodyMedium,
             color = semantic.mutedText
           )
@@ -197,7 +200,11 @@ fun DashboardScreen(
           MetricTile(
             label = "Queue",
             value = "$queuedCount",
-            subtitle = "$pausedCount paused · $completedCount done",
+            subtitle = if (activeDownloads > 0 && aggregateSpeedBps > 0L) {
+              "$activeDownloads active · ${Formatters.formatBytesPerSecond(aggregateSpeedBps)}"
+            } else {
+              "$pausedCount paused · $completedCount done"
+            },
             icon = Icons.Filled.Download,
             modifier = Modifier.weight(1f)
           )

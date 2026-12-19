@@ -104,13 +104,50 @@ interface DownloadDao {
   @Update
   suspend fun update(entity: DownloadTaskEntity)
 
-  @Query("UPDATE downloads SET status = :status, updatedAtMillis = :updatedAt, failureReason = :reason WHERE id = :id")
+  @Query("SELECT * FROM downloads WHERE status IN ('QUEUED', 'PREPARING', 'ACTIVE', 'VERIFYING') ORDER BY updatedAtMillis ASC")
+  suspend fun getPendingOrActiveTasks(): List<DownloadTaskEntity>
+
+  @Query("UPDATE downloads SET downloadedBytes = :downloadedBytes, bytesPerSecond = :bytesPerSecond, updatedAtMillis = :updatedAt WHERE id = :id")
+  suspend fun updateProgress(id: Long, downloadedBytes: Long, bytesPerSecond: Long, updatedAt: Long)
+
+  @Query("UPDATE downloads SET telegramFileId = :fileId, updatedAtMillis = :updatedAt WHERE id = :id")
+  suspend fun updateTelegramFileId(id: Long, fileId: Int, updatedAt: Long)
+
+  @Query("UPDATE downloads SET totalBytes = :totalBytes, tempRelativePath = :tempPath, updatedAtMillis = :updatedAt WHERE id = :id")
+  suspend fun updateFilePreparation(id: Long, totalBytes: Long, tempPath: String?, updatedAt: Long)
+
+  @Query(
+    """
+    UPDATE downloads
+    SET status = 'COMPLETED',
+        downloadedBytes = :finalBytes,
+        totalBytes = :finalBytes,
+        bytesPerSecond = 0,
+        destinationRelativePath = :finalRelativePath,
+        tempRelativePath = NULL,
+        sha256Checksum = :sha256,
+        integrityNote = :integrityNote,
+        failureReason = NULL,
+        updatedAtMillis = :updatedAt
+    WHERE id = :id
+    """
+  )
+  suspend fun markCompleted(
+    id: Long,
+    finalBytes: Long,
+    finalRelativePath: String,
+    sha256: String,
+    integrityNote: String,
+    updatedAt: Long
+  )
+
+  @Query("UPDATE downloads SET status = :status, bytesPerSecond = 0, updatedAtMillis = :updatedAt, failureReason = :reason WHERE id = :id")
   suspend fun updateStatus(id: Long, status: String, updatedAt: Long, reason: String? = null)
 
   @Query("UPDATE downloads SET priority = :priority, updatedAtMillis = :updatedAt WHERE id = :id")
   suspend fun updatePriority(id: Long, priority: String, updatedAt: Long)
 
-  @Query("UPDATE downloads SET retryCount = retryCount + 1, status = :status, updatedAtMillis = :updatedAt, failureReason = NULL WHERE id = :id")
+  @Query("UPDATE downloads SET retryCount = retryCount + 1, status = :status, bytesPerSecond = 0, updatedAtMillis = :updatedAt, failureReason = NULL WHERE id = :id")
   suspend fun incrementRetry(id: Long, status: String, updatedAt: Long)
 
   @Query("DELETE FROM downloads WHERE id = :id")
@@ -122,8 +159,41 @@ interface DownloadDao {
   @Query("SELECT * FROM download_chunks WHERE taskId = :taskId ORDER BY chunkIndex ASC")
   fun observeChunksForTask(taskId: Long): Flow<List<DownloadChunkEntity>>
 
+  @Query("SELECT * FROM download_chunks WHERE taskId = :taskId ORDER BY chunkIndex ASC")
+  suspend fun getChunksForTask(taskId: Long): List<DownloadChunkEntity>
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertChunk(chunk: DownloadChunkEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertChunks(chunks: List<DownloadChunkEntity>)
+
+  @Query("DELETE FROM download_chunks WHERE taskId = :taskId")
+  suspend fun deleteChunksForTask(taskId: Long)
+
+  @Query(
+    """
+    UPDATE download_chunks
+    SET writtenBytes = :writtenBytes,
+        isComplete = :isComplete,
+        checksumVerified = :verified,
+        lastError = :error,
+        updatedAtMillis = :updatedAt
+    WHERE taskId = :taskId AND chunkIndex = :chunkIndex
+    """
+  )
+  suspend fun updateChunkProgress(
+    taskId: Long,
+    chunkIndex: Int,
+    writtenBytes: Long,
+    isComplete: Boolean,
+    verified: Boolean,
+    error: String?,
+    updatedAt: Long
+  )
+
+  @Query("UPDATE download_chunks SET retryCount = retryCount + 1, lastError = :error, updatedAtMillis = :updatedAt WHERE taskId = :taskId AND chunkIndex = :chunkIndex")
+  suspend fun incrementChunkRetry(taskId: Long, chunkIndex: Int, error: String?, updatedAt: Long)
 }
 
 @Dao

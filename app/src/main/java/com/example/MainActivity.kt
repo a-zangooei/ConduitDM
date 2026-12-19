@@ -217,7 +217,7 @@ private fun ConduitAppShell(factory: ConduitViewModelFactory) {
             },
             actions = {
               StatusPill(
-                text = "P2",
+                text = "P3",
                 tone = PillTone.PRIMARY,
                 modifier = Modifier.padding(end = 12.dp)
               )

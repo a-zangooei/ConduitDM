@@ -6,6 +6,7 @@ import com.example.data.local.ApiProfileDao
 import com.example.data.local.ApiProfileEntity
 import com.example.data.local.AppSettingEntity
 import com.example.data.local.DailyStatEntity
+import com.example.data.local.DownloadChunkEntity
 import com.example.data.local.DownloadDao
 import com.example.data.local.DownloadHistoryDao
 import com.example.data.local.DownloadHistoryEntity
@@ -22,6 +23,7 @@ import com.example.domain.model.AccountAuthState
 import com.example.domain.model.ApiCredentialProfile
 import com.example.domain.model.AppSettings
 import com.example.domain.model.DailyStatModel
+import com.example.domain.model.DownloadChunkModel
 import com.example.domain.model.DownloadHistoryModel
 import com.example.domain.model.DownloadPriority
 import com.example.domain.model.DownloadStatus
@@ -179,6 +181,9 @@ class DownloadRepository(private val downloadDao: DownloadDao) : DownloadReposit
 
   override suspend fun getById(id: Long): DownloadTaskModel? = downloadDao.getById(id)?.toDomain()
 
+  override suspend fun getPendingOrActiveTasks(): List<DownloadTaskModel> =
+    downloadDao.getPendingOrActiveTasks().map { it.toDomain() }
+
   override suspend fun saveTask(task: DownloadTaskModel): Long {
     val now = System.currentTimeMillis()
     val entity = DownloadTaskEntity(
@@ -198,6 +203,14 @@ class DownloadRepository(private val downloadDao: DownloadDao) : DownloadReposit
       destinationRelativePath = task.destinationRelativePath,
       sha256Checksum = task.sha256Checksum,
       failureReason = task.failureReason,
+      chatId = task.chatId,
+      messageId = task.messageId,
+      telegramFileId = task.telegramFileId,
+      remoteFileId = task.remoteFileId,
+      uniqueFileId = task.uniqueFileId,
+      tempRelativePath = task.tempRelativePath,
+      bytesPerSecond = task.bytesPerSecond,
+      integrityNote = task.integrityNote,
       createdAtMillis = if (task.id == 0L) now else task.createdAtMillis,
       updatedAtMillis = now
     )
@@ -207,6 +220,30 @@ class DownloadRepository(private val downloadDao: DownloadDao) : DownloadReposit
       task.id
     }
   }
+
+  override suspend fun updateProgress(id: Long, downloadedBytes: Long, bytesPerSecond: Long) =
+    downloadDao.updateProgress(id, downloadedBytes, bytesPerSecond, System.currentTimeMillis())
+
+  override suspend fun updateTelegramFileId(id: Long, fileId: Int) =
+    downloadDao.updateTelegramFileId(id, fileId, System.currentTimeMillis())
+
+  override suspend fun updateFilePreparation(id: Long, totalBytes: Long, tempRelativePath: String?) =
+    downloadDao.updateFilePreparation(id, totalBytes, tempRelativePath, System.currentTimeMillis())
+
+  override suspend fun markCompleted(
+    id: Long,
+    finalBytes: Long,
+    finalRelativePath: String,
+    sha256: String,
+    integrityNote: String
+  ) = downloadDao.markCompleted(
+    id = id,
+    finalBytes = finalBytes,
+    finalRelativePath = finalRelativePath,
+    sha256 = sha256,
+    integrityNote = integrityNote,
+    updatedAt = System.currentTimeMillis()
+  )
 
   override suspend fun updateStatus(id: Long, status: DownloadStatus, reason: String?) =
     downloadDao.updateStatus(id, status.name, System.currentTimeMillis(), reason)
@@ -220,6 +257,39 @@ class DownloadRepository(private val downloadDao: DownloadDao) : DownloadReposit
   override suspend fun deleteTask(id: Long) = downloadDao.deleteById(id)
 
   override suspend fun clearFinished() = downloadDao.clearFinished()
+
+  override fun observeChunksForTask(taskId: Long): Flow<List<DownloadChunkModel>> =
+    downloadDao.observeChunksForTask(taskId).map { list -> list.map { it.toDomain() } }
+
+  override suspend fun getChunksForTask(taskId: Long): List<DownloadChunkModel> =
+    downloadDao.getChunksForTask(taskId).map { it.toDomain() }
+
+  override suspend fun replaceChunksForTask(taskId: Long, chunks: List<DownloadChunkModel>) {
+    downloadDao.deleteChunksForTask(taskId)
+    if (chunks.isNotEmpty()) {
+      downloadDao.insertChunks(chunks.map { it.toEntity() })
+    }
+  }
+
+  override suspend fun updateChunkProgress(
+    taskId: Long,
+    chunkIndex: Int,
+    writtenBytes: Long,
+    isComplete: Boolean,
+    verified: Boolean,
+    error: String?
+  ) = downloadDao.updateChunkProgress(
+    taskId = taskId,
+    chunkIndex = chunkIndex,
+    writtenBytes = writtenBytes,
+    isComplete = isComplete,
+    verified = verified,
+    error = error,
+    updatedAt = System.currentTimeMillis()
+  )
+
+  override suspend fun incrementChunkRetry(taskId: Long, chunkIndex: Int, error: String?) =
+    downloadDao.incrementChunkRetry(taskId, chunkIndex, error, System.currentTimeMillis())
 
   private fun DownloadTaskEntity.toDomain() = DownloadTaskModel(
     id = id,
@@ -238,8 +308,42 @@ class DownloadRepository(private val downloadDao: DownloadDao) : DownloadReposit
     destinationRelativePath = destinationRelativePath,
     sha256Checksum = sha256Checksum,
     failureReason = failureReason,
+    chatId = chatId,
+    messageId = messageId,
+    telegramFileId = telegramFileId,
+    remoteFileId = remoteFileId,
+    uniqueFileId = uniqueFileId,
+    tempRelativePath = tempRelativePath,
+    bytesPerSecond = bytesPerSecond,
+    integrityNote = integrityNote,
     createdAtMillis = createdAtMillis,
     updatedAtMillis = updatedAtMillis
+  )
+
+  private fun DownloadChunkEntity.toDomain() = DownloadChunkModel(
+    taskId = taskId,
+    chunkIndex = chunkIndex,
+    startOffset = startOffset,
+    endOffset = endOffset,
+    writtenBytes = writtenBytes,
+    isComplete = isComplete,
+    checksumVerified = checksumVerified,
+    retryCount = retryCount,
+    lastError = lastError,
+    updatedAtMillis = updatedAtMillis
+  )
+
+  private fun DownloadChunkModel.toEntity() = DownloadChunkEntity(
+    taskId = taskId,
+    chunkIndex = chunkIndex,
+    startOffset = startOffset,
+    endOffset = endOffset,
+    writtenBytes = writtenBytes,
+    isComplete = isComplete,
+    checksumVerified = checksumVerified,
+    retryCount = retryCount,
+    lastError = lastError,
+    updatedAtMillis = if (updatedAtMillis == 0L) System.currentTimeMillis() else updatedAtMillis
   )
 }
 

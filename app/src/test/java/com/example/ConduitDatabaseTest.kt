@@ -252,5 +252,89 @@ class ConduitDatabaseTest {
     }
     helper.close()
   }
+
+  @Test
+  fun migration3To4_addsPhase3DownloadAndChunkColumns() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val helper = FrameworkSQLiteOpenHelperFactory().create(
+      SupportSQLiteOpenHelper.Configuration.builder(context)
+        .name(null)
+        .callback(object : SupportSQLiteOpenHelper.Callback(3) {
+          override fun onCreate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+              """
+              CREATE TABLE IF NOT EXISTS `downloads` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `accountId` INTEGER,
+                `fileName` TEXT NOT NULL,
+                `mimeType` TEXT NOT NULL,
+                `sourceReference` TEXT NOT NULL,
+                `totalBytes` INTEGER NOT NULL,
+                `downloadedBytes` INTEGER NOT NULL,
+                `status` TEXT NOT NULL,
+                `priority` TEXT NOT NULL,
+                `chunkLimit` INTEGER NOT NULL,
+                `speedLimitKbps` INTEGER NOT NULL,
+                `retryCount` INTEGER NOT NULL,
+                `maxRetries` INTEGER NOT NULL,
+                `destinationRelativePath` TEXT NOT NULL,
+                `sha256Checksum` TEXT,
+                `failureReason` TEXT,
+                `createdAtMillis` INTEGER NOT NULL,
+                `updatedAtMillis` INTEGER NOT NULL
+              )
+              """.trimIndent()
+            )
+            db.execSQL(
+              """
+              CREATE TABLE IF NOT EXISTS `download_chunks` (
+                `taskId` INTEGER NOT NULL,
+                `chunkIndex` INTEGER NOT NULL,
+                `startOffset` INTEGER NOT NULL,
+                `endOffset` INTEGER NOT NULL,
+                `writtenBytes` INTEGER NOT NULL,
+                `isComplete` INTEGER NOT NULL,
+                `checksumVerified` INTEGER NOT NULL,
+                PRIMARY KEY(`taskId`, `chunkIndex`)
+              )
+              """.trimIndent()
+            )
+          }
+
+          override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        })
+        .build()
+    )
+    val sqliteDb = helper.writableDatabase
+    ConduitDatabase.MIGRATION_3_4.migrate(sqliteDb)
+
+    val downloadCols = mutableSetOf<String>()
+    sqliteDb.query("PRAGMA table_info(`downloads`)").use { cursor ->
+      val idx = cursor.getColumnIndex("name")
+      while (cursor.moveToNext()) downloadCols += cursor.getString(idx)
+    }
+    listOf(
+      "chatId",
+      "messageId",
+      "telegramFileId",
+      "remoteFileId",
+      "uniqueFileId",
+      "tempRelativePath",
+      "bytesPerSecond",
+      "integrityNote"
+    ).forEach { expected ->
+      assertTrue("Missing downloads column $expected after MIGRATION_3_4", expected in downloadCols)
+    }
+
+    val chunkCols = mutableSetOf<String>()
+    sqliteDb.query("PRAGMA table_info(`download_chunks`)").use { cursor ->
+      val idx = cursor.getColumnIndex("name")
+      while (cursor.moveToNext()) chunkCols += cursor.getString(idx)
+    }
+    listOf("retryCount", "lastError", "updatedAtMillis").forEach { expected ->
+      assertTrue("Missing download_chunks column $expected after MIGRATION_3_4", expected in chunkCols)
+    }
+    helper.close()
+  }
 }
 

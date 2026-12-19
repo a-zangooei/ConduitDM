@@ -1,17 +1,20 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
-import com.example.domain.model.ApiCredentialProfile
+import com.example.domain.contracts.SecretCipher
 import com.example.domain.model.AccountAuthState
+import com.example.domain.model.ApiCredentialProfile
 import com.example.domain.model.AppSettings
+import com.example.domain.model.DownloadChunkModel
 import com.example.domain.model.DownloadPriority
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.DownloadTaskModel
 import com.example.domain.model.LogEntryModel
-import com.example.domain.model.LogSeverity
 import com.example.domain.model.LogTag
 import com.example.domain.model.ManagedFileInfo
 import com.example.domain.model.NetworkSnapshot
@@ -20,14 +23,21 @@ import com.example.domain.model.ProxyCategory
 import com.example.domain.model.ProxyHealthStatus
 import com.example.domain.model.ProxyProfileModel
 import com.example.domain.model.ProxyProtocol
+import com.example.domain.model.ResolvedTelegramFile
+import com.example.domain.model.SavedMediaItem
 import com.example.domain.model.ScheduleRuleModel
 import com.example.domain.model.StorageSnapshot
 import com.example.domain.model.TelegramAccountModel
 import com.example.domain.model.TelegramAccountSessionSnapshot
-import com.example.domain.contracts.SecretCipher
+import com.example.domain.model.TransferMetrics
 import com.example.domain.util.CredentialValidator
 import com.example.domain.util.Formatters
+import com.example.domain.util.PathConfinement
 import com.example.domain.util.ProxyUriParser
+import com.example.storage.DownloadsExporter
+import com.example.storage.ExportOutcome
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +45,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.FileInputStream
 
 class ConduitViewModelFactory(private val container: AppContainer) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
@@ -73,6 +85,8 @@ class DashboardViewModel(private val container: AppContainer) : ViewModel() {
   val telegramEngineReadiness = container.telegramEngine.readiness
   val telegramSessions: StateFlow<Map<Long, TelegramAccountSessionSnapshot>> = container.telegramEngine.sessions
   val downloadEngineReadiness = container.downloadEngine.readiness
+  val downloadLiveMetrics: StateFlow<Map<Long, TransferMetrics>> = container.downloadEngine.liveMetrics
+  val hasActiveDownloads: StateFlow<Boolean> = container.downloadEngine.hasActiveDownloads
   val tunnelEngineReadiness = container.tunnelEngine.readiness
 
   val accounts = container.accountRepository.accounts
@@ -105,6 +119,20 @@ class DashboardViewModel(private val container: AppContainer) : ViewModel() {
   }
 }
 
+sealed interface LinkResolveState {
+  data object Idle : LinkResolveState
+  data object Loading : LinkResolveState
+  data class Resolved(val file: ResolvedTelegramFile) : LinkResolveState
+  data class Error(val message: String) : LinkResolveState
+}
+
+sealed interface SavedMediaState {
+  data object Idle : SavedMediaState
+  data object Loading : SavedMediaState
+  data class Loaded(val items: List<SavedMediaItem>) : SavedMediaState
+  data class Error(val message: String) : SavedMediaState
+}
+
 class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
   val tasks: StateFlow<List<DownloadTaskModel>> = container.downloadRepository.tasks
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -114,6 +142,96 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
 
   val accounts: StateFlow<List<TelegramAccountModel>> = container.accountRepository.accounts
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val liveMetrics: StateFlow<Map<Long, TransferMetrics>> = container.downloadEngine.liveMetrics
+  val hasActiveDownloads: StateFlow<Boolean> = container.downloadEngine.hasActiveDownloads
+
+  val activeAuthorizedAccount: StateFlow<TelegramAccountModel?> = container.accountRepository.accounts
+    .map { list ->
+      list.firstOrNull { it.isActive && it.authState == AccountAuthState.AUTHORIZED }
+        ?: list.firstOrNull { it.authState == AccountAuthState.AUTHORIZED }
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+  private val _resolveLinkState = MutableStateFlow<LinkResolveState>(LinkResolveState.Idle)
+  val resolveLinkState: StateFlow<LinkResolveState> = _resolveLinkState.asStateFlow()
+
+  private val _savedMediaState = MutableStateFlow<SavedMediaState>(SavedMediaState.Idle)
+  val savedMediaState: StateFlow<SavedMediaState> = _savedMediaState.asStateFlow()
+
+  fun chunksForTask(taskId: Long): Flow<List<DownloadChunkModel>> =
+    container.downloadRepository.observeChunksForTask(taskId)
+
+  fun clearLinkPreview() {
+    _resolveLinkState.value = LinkResolveState.Idle
+  }
+
+  fun resolveMessageLink(link: String) {
+    val clean = link.trim()
+    if (clean.isEmpty()) {
+      _resolveLinkState.value = LinkResolveState.Error("Paste a valid Telegram message link (https://t.me/...).")
+      return
+    }
+    val account = activeAuthorizedAccount.value
+    if (account == null) {
+      _resolveLinkState.value = LinkResolveState.Error("Sign in to a Telegram account in Accounts before resolving links.")
+      return
+    }
+    _resolveLinkState.value = LinkResolveState.Loading
+    viewModelScope.launch {
+      container.telegramFileGateway.resolveMessageLink(account.id, clean)
+        .onSuccess { file ->
+          _resolveLinkState.value = LinkResolveState.Resolved(file)
+          container.logger.info(
+            LogTag.DOWNLOAD,
+            "Resolved Telegram file '${file.fileName}' (${Formatters.formatBytes(file.totalBytes)})."
+          )
+        }
+        .onFailure { err ->
+          _resolveLinkState.value = LinkResolveState.Error(
+            err.message ?: "Unable to resolve Telegram message link."
+          )
+        }
+    }
+  }
+
+  fun loadSavedMedia(fromMessageId: Long = 0L) {
+    val account = activeAuthorizedAccount.value
+    if (account == null) {
+      _savedMediaState.value = SavedMediaState.Error("Sign in to a Telegram account in Accounts to browse Saved Messages.")
+      return
+    }
+    _savedMediaState.value = SavedMediaState.Loading
+    viewModelScope.launch {
+      container.telegramFileGateway.listSavedMedia(account.id, fromMessageId = fromMessageId, limit = 30)
+        .onSuccess { items ->
+          _savedMediaState.value = SavedMediaState.Loaded(items)
+        }
+        .onFailure { err ->
+          _savedMediaState.value = SavedMediaState.Error(
+            err.message ?: "Unable to load Saved Messages media."
+          )
+        }
+    }
+  }
+
+  fun enqueueResolvedFile(
+    file: ResolvedTelegramFile,
+    priority: DownloadPriority,
+    chunkLimit: Int,
+    speedLimitKbps: Int,
+    onResult: (Result<Long>) -> Unit
+  ) {
+    viewModelScope.launch {
+      val result = container.downloadEngine.enqueueResolvedFile(
+        file = file,
+        priority = priority,
+        chunkLimit = chunkLimit.coerceIn(1, 16),
+        speedLimitKbps = speedLimitKbps.coerceAtLeast(0)
+      )
+      onResult(result)
+    }
+  }
 
   fun addQueuedTask(
     fileName: String,
@@ -154,7 +272,7 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
       container.downloadEngine.enqueueTask(id)
       container.logger.info(
         LogTag.DOWNLOAD,
-        "Queued task '$cleanName' (priority=${priority.label}, chunks=$chunkLimit). Transfer starts after download engine integration."
+        "Saved manual queue note '$cleanName' (priority=${priority.label}, chunks=$chunkLimit)."
       )
       onResult(Result.success(Unit))
     }
@@ -162,14 +280,27 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
 
   fun setStatus(task: DownloadTaskModel, status: DownloadStatus) {
     viewModelScope.launch {
-      container.downloadRepository.updateStatus(task.id, status)
       when (status) {
         DownloadStatus.PAUSED -> container.downloadEngine.pauseTask(task.id)
         DownloadStatus.QUEUED -> container.downloadEngine.resumeTask(task.id)
         DownloadStatus.CANCELLED -> container.downloadEngine.cancelTask(task.id)
-        else -> Unit
+        else -> container.downloadRepository.updateStatus(task.id, status)
       }
       container.logger.info(LogTag.DOWNLOAD, "Task '${task.fileName}' set to ${status.label}.")
+    }
+  }
+
+  fun pauseAll() {
+    viewModelScope.launch {
+      container.downloadEngine.pauseAll()
+      container.logger.info(LogTag.DOWNLOAD, "Paused all active and queued downloads.")
+    }
+  }
+
+  fun resumeAll() {
+    viewModelScope.launch {
+      container.downloadEngine.resumeAll()
+      container.logger.info(LogTag.DOWNLOAD, "Resumed paused downloads.")
     }
   }
 
@@ -183,12 +314,61 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
   fun retry(task: DownloadTaskModel) {
     viewModelScope.launch {
       container.downloadRepository.retryTask(task.id)
+      if (task.hasTelegramSource) {
+        container.downloadEngine.resumeTask(task.id)
+      }
       container.logger.info(LogTag.DOWNLOAD, "Re-queued '${task.fileName}' (retry #${task.retryCount + 1}).")
+    }
+  }
+
+  fun exportCompletedTask(
+    context: Context,
+    task: DownloadTaskModel,
+    onResult: (ExportOutcome) -> Unit
+  ) {
+    viewModelScope.launch {
+      val resolved = PathConfinement.resolveSafeChild(
+        container.storageMonitor.downloadRoot,
+        task.destinationRelativePath
+      )
+      val file = resolved.getOrNull()
+      if (file == null || !file.exists()) {
+        onResult(ExportOutcome.Failed("Finalized file not found in app storage."))
+        return@launch
+      }
+      val outcome = DownloadsExporter.exportToPublicDownloads(context, file, task.mimeType)
+      onResult(outcome)
+    }
+  }
+
+  fun copyTaskToUri(
+    context: Context,
+    task: DownloadTaskModel,
+    destinationUri: Uri,
+    onResult: (Result<String>) -> Unit
+  ) {
+    viewModelScope.launch {
+      val outcome = withContext(Dispatchers.IO) {
+        runCatching {
+          val file = PathConfinement.resolveSafeChild(
+            container.storageMonitor.downloadRoot,
+            task.destinationRelativePath
+          ).getOrThrow()
+          context.contentResolver.openOutputStream(destinationUri)?.use { out ->
+            FileInputStream(file).use { input -> input.copyTo(out) }
+          } ?: error("Could not open selected destination.")
+          "Exported '${file.name}'"
+        }
+      }
+      onResult(outcome)
     }
   }
 
   fun delete(task: DownloadTaskModel) {
     viewModelScope.launch {
+      if (task.status == DownloadStatus.ACTIVE || task.status == DownloadStatus.PREPARING) {
+        container.downloadEngine.cancelTask(task.id)
+      }
       container.downloadRepository.deleteTask(task.id)
       container.logger.info(LogTag.DOWNLOAD, "Removed task '${task.fileName}' from queue.")
     }
@@ -618,6 +798,49 @@ class FileManagerViewModel(private val container: AppContainer) : ViewModel() {
       _storage.value = container.storageMonitor.readSnapshot()
       _files.value = container.storageMonitor.listManagedFiles()
       _isRefreshing.value = false
+    }
+  }
+
+  fun exportFile(
+    context: Context,
+    file: ManagedFileInfo,
+    onResult: (ExportOutcome) -> Unit
+  ) {
+    viewModelScope.launch {
+      val target = PathConfinement.resolveSafeChild(container.storageMonitor.downloadRoot, file.relativePath)
+      val diskFile = target.getOrNull()
+      if (diskFile == null || !diskFile.exists()) {
+        onResult(ExportOutcome.Failed("File no longer exists on disk."))
+        return@launch
+      }
+      val outcome = DownloadsExporter.exportToPublicDownloads(context, diskFile)
+      if (outcome is ExportOutcome.Exported) {
+        container.logger.info(LogTag.STORAGE, "Exported '${file.name}' to ${outcome.displayPath}.")
+      }
+      onResult(outcome)
+    }
+  }
+
+  fun copyFileToUri(
+    context: Context,
+    file: ManagedFileInfo,
+    destinationUri: Uri,
+    onResult: (Result<String>) -> Unit
+  ) {
+    viewModelScope.launch {
+      val outcome = withContext(Dispatchers.IO) {
+        runCatching {
+          val diskFile = PathConfinement.resolveSafeChild(
+            container.storageMonitor.downloadRoot,
+            file.relativePath
+          ).getOrThrow()
+          context.contentResolver.openOutputStream(destinationUri)?.use { out ->
+            FileInputStream(diskFile).use { input -> input.copyTo(out) }
+          } ?: error("Could not open selected destination.")
+          "Exported '${diskFile.name}'"
+        }
+      }
+      onResult(outcome)
     }
   }
 

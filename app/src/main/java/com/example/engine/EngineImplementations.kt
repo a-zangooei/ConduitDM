@@ -1,6 +1,5 @@
 package com.example.engine
 
-import com.example.domain.engine.DownloadEngine
 import com.example.domain.engine.ProxyEngine
 import com.example.domain.engine.TunnelEngine
 import com.example.domain.model.EngineReadiness
@@ -23,7 +22,7 @@ class TcpProxyProbe : ProxyEngine {
   override suspend fun testProxy(proxy: ProxyProfileModel, timeoutMs: Int): ProbeResult {
     if (proxy.category == ProxyCategory.TUNNEL) {
       return ProbeResult.PendingEngine(
-        "Embedded tunnel (${proxy.protocol.label}) requires sing-box integration (Phase 3)."
+        "Embedded tunnel (${proxy.protocol.label}) requires sing-box integration (Phase 4)."
       )
     }
 
@@ -42,27 +41,6 @@ class TcpProxyProbe : ProxyEngine {
       }
     }
   }
-}
-
-/**
- * Download orchestrator remains queue-only in Phase 2 (full download engine is a later phase).
- */
-class Phase1DownloadEngine : DownloadEngine {
-  private val _readiness = MutableStateFlow(
-    EngineReadiness(
-      name = "Download Orchestrator",
-      phaseLabel = "Queue Ready",
-      isOperational = false,
-      summary = "Persistent queue, priority, retry metadata, and chunk schema are ready. Full parallel download pipeline is deferred to the Download Engine phase.",
-      licenseNote = "Internal Conduit DM module"
-    )
-  )
-  override val readiness: StateFlow<EngineReadiness> = _readiness.asStateFlow()
-
-  override suspend fun enqueueTask(taskId: Long): Result<Unit> = Result.success(Unit)
-  override suspend fun pauseTask(taskId: Long): Result<Unit> = Result.success(Unit)
-  override suspend fun resumeTask(taskId: Long): Result<Unit> = Result.success(Unit)
-  override suspend fun cancelTask(taskId: Long): Result<Unit> = Result.success(Unit)
 }
 
 /**

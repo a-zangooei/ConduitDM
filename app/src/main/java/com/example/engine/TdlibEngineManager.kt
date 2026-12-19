@@ -7,10 +7,13 @@ import com.example.domain.model.AuthErrorInfo
 import com.example.domain.model.AuthFailureKind
 import com.example.domain.model.EngineReadiness
 import com.example.domain.model.LogTag
+import com.example.domain.model.ResolvedTelegramFile
+import com.example.domain.model.SavedMediaItem
 import com.example.domain.model.TelegramAccountSessionSnapshot
 import com.example.domain.model.TelegramAuthStep
 import com.example.domain.model.TelegramConnectionState
 import com.example.domain.repository.AccountRepositoryContract
+import com.example.engine.download.TelegramFileGateway
 import com.example.monitoring.ConduitLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +38,7 @@ class TdlibEngineManager(
   private val secretCipher: SecretCipher,
   private val logger: ConduitLogger? = null,
   private val transportFactory: ((onEvent: (TelegramSessionEvent) -> Unit) -> TelegramSessionTransport)? = null
-) : TelegramEngine {
+) : TelegramEngine, TelegramFileGateway {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val keyManager = SessionKeyManager(secretCipher)
@@ -341,6 +344,61 @@ class TdlibEngineManager(
     transports.clear()
     pendingParams.clear()
     active.forEach { runCatching { it.close() } }
+  }
+
+  override suspend fun resolveMessageLink(accountId: Long, link: String): Result<ResolvedTelegramFile> {
+    val transport = transports[accountId]
+      ?: return Result.failure(IllegalStateException("Sign in and connect this Telegram account first."))
+    return transport.resolveMessageLink(accountId, link)
+  }
+
+  override suspend fun listSavedMedia(
+    accountId: Long,
+    fromMessageId: Long,
+    limit: Int
+  ): Result<List<SavedMediaItem>> {
+    val transport = transports[accountId]
+      ?: return Result.failure(IllegalStateException("Sign in and connect this Telegram account first."))
+    return transport.listSavedMedia(accountId, fromMessageId, limit)
+  }
+
+  override suspend fun resolveRemoteFile(accountId: Long, remoteFileId: String): Result<Int> {
+    val transport = transports[accountId]
+      ?: return Result.failure(IllegalStateException("Telegram account #$accountId is not connected."))
+    return transport.resolveRemoteFile(remoteFileId)
+  }
+
+  override suspend fun downloadRange(
+    accountId: Long,
+    fileId: Int,
+    priority: Int,
+    offset: Long,
+    limit: Long
+  ): Result<Unit> {
+    val transport = transports[accountId]
+      ?: return Result.failure(IllegalStateException("Telegram account #$accountId is disconnected."))
+    return transport.downloadRange(fileId, priority, offset, limit)
+  }
+
+  override suspend fun readRangePart(
+    accountId: Long,
+    fileId: Int,
+    offset: Long,
+    count: Int
+  ): Result<ByteArray> {
+    val transport = transports[accountId]
+      ?: return Result.failure(IllegalStateException("Telegram account #$accountId is disconnected."))
+    return transport.readRangePart(fileId, offset, count)
+  }
+
+  override suspend fun cancelFileDownload(accountId: Long, fileId: Int): Result<Unit> {
+    val transport = transports[accountId] ?: return Result.success(Unit)
+    return transport.cancelFileDownload(fileId)
+  }
+
+  override suspend fun deleteCachedFile(accountId: Long, fileId: Int): Result<Unit> {
+    val transport = transports[accountId] ?: return Result.success(Unit)
+    return transport.deleteCachedFile(fileId)
   }
 
   private fun reportTransportFailure(accountId: Long, error: Throwable) {

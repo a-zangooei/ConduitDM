@@ -44,12 +44,36 @@ interface AccountRepositoryContract {
 interface DownloadRepositoryContract {
   val tasks: Flow<List<DownloadTaskModel>>
   suspend fun getById(id: Long): DownloadTaskModel?
+  suspend fun getPendingOrActiveTasks(): List<DownloadTaskModel>
   suspend fun saveTask(task: DownloadTaskModel): Long
+  suspend fun updateProgress(id: Long, downloadedBytes: Long, bytesPerSecond: Long)
+  suspend fun updateTelegramFileId(id: Long, fileId: Int)
+  suspend fun updateFilePreparation(id: Long, totalBytes: Long, tempRelativePath: String?)
+  suspend fun markCompleted(
+    id: Long,
+    finalBytes: Long,
+    finalRelativePath: String,
+    sha256: String,
+    integrityNote: String
+  )
   suspend fun updateStatus(id: Long, status: DownloadStatus, reason: String? = null)
   suspend fun updatePriority(id: Long, priority: DownloadPriority)
   suspend fun retryTask(id: Long)
   suspend fun deleteTask(id: Long)
   suspend fun clearFinished()
+
+  fun observeChunksForTask(taskId: Long): Flow<List<com.example.domain.model.DownloadChunkModel>>
+  suspend fun getChunksForTask(taskId: Long): List<com.example.domain.model.DownloadChunkModel>
+  suspend fun replaceChunksForTask(taskId: Long, chunks: List<com.example.domain.model.DownloadChunkModel>)
+  suspend fun updateChunkProgress(
+    taskId: Long,
+    chunkIndex: Int,
+    writtenBytes: Long,
+    isComplete: Boolean,
+    verified: Boolean,
+    error: String? = null
+  )
+  suspend fun incrementChunkRetry(taskId: Long, chunkIndex: Int, error: String?)
 }
 
 interface DownloadHistoryRepositoryContract {

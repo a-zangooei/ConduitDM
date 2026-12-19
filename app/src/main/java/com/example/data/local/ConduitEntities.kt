@@ -67,6 +67,14 @@ data class DownloadTaskEntity(
   val destinationRelativePath: String,
   val sha256Checksum: String?,
   val failureReason: String?,
+  val chatId: Long? = null,
+  val messageId: Long? = null,
+  val telegramFileId: Int? = null,
+  val remoteFileId: String? = null,
+  val uniqueFileId: String? = null,
+  val tempRelativePath: String? = null,
+  val bytesPerSecond: Long = 0L,
+  val integrityNote: String? = null,
   val createdAtMillis: Long,
   val updatedAtMillis: Long
 )
@@ -90,7 +98,10 @@ data class DownloadChunkEntity(
   val endOffset: Long,
   val writtenBytes: Long,
   val isComplete: Boolean,
-  val checksumVerified: Boolean
+  val checksumVerified: Boolean,
+  val retryCount: Int = 0,
+  val lastError: String? = null,
+  val updatedAtMillis: Long = 0L
 )
 
 @Entity(

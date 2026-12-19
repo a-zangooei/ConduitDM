@@ -27,13 +27,16 @@ import com.example.domain.repository.ProxyRepositoryContract
 import com.example.domain.repository.ScheduleRepositoryContract
 import com.example.domain.repository.SettingsRepositoryContract
 import com.example.domain.repository.StatsRepositoryContract
-import com.example.engine.Phase1DownloadEngine
 import com.example.engine.Phase1TunnelEngine
 import com.example.engine.TcpProxyProbe
 import com.example.engine.TdlibEngineManager
+import com.example.engine.download.ConduitDownloadEngine
+import com.example.engine.download.TelegramFileGateway
 import com.example.monitoring.ConduitLogger
 import com.example.monitoring.NetworkMonitor
 import com.example.security.CredentialVault
+import com.example.service.DownloadForegroundService
+import com.example.service.DownloadRecoveryWorker
 import com.example.storage.StorageMonitor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +45,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 class AppContainer(application: Application) {
+  private val appContext = application.applicationContext
   val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   val config: AppConfig = AppConfig()
   val database: ConduitDatabase = ConduitDatabase.getInstance(application)
@@ -64,7 +68,7 @@ class AppContainer(application: Application) {
     SettingsRepository(database.settingsDao())
 
   val credentialVault: SecretCipher = CredentialVault()
-  val storageMonitor: StorageProvider = StorageMonitor(application)
+  val storageMonitor = StorageMonitor(application)
   val networkMonitor = NetworkMonitor(application)
 
   @Volatile
@@ -77,13 +81,36 @@ class AppContainer(application: Application) {
 
   val telegramSessionRootDir: File = File(application.noBackupFilesDir, "tdlib").apply { mkdirs() }
 
-  val telegramEngine: TelegramEngine = TdlibEngineManager(
+  private val tdlibManager = TdlibEngineManager(
     sessionRootDir = telegramSessionRootDir,
     accountRepository = accountRepository,
     secretCipher = credentialVault,
     logger = logger
   )
-  val downloadEngine: DownloadEngine = Phase1DownloadEngine()
+
+  val telegramEngine: TelegramEngine = tdlibManager
+  val telegramFileGateway: TelegramFileGateway = tdlibManager
+
+  val downloadEngine: DownloadEngine = ConduitDownloadEngine(
+    downloadRootProvider = { storageMonitor.downloadRoot },
+    availableBytesProvider = {
+      runCatching { android.os.StatFs(storageMonitor.downloadRoot.absolutePath).availableBytes }.getOrDefault(0L)
+    },
+    gateway = telegramFileGateway,
+    downloadRepository = downloadRepository,
+    historyRepository = downloadHistoryRepository,
+    statsRepository = statsRepository,
+    settingsRepository = settingsRepository,
+    logger = logger,
+    onActiveStateChanged = { isActive ->
+      if (isActive) {
+        DownloadForegroundService.startSafely(appContext)
+      } else {
+        DownloadForegroundService.stopSafely(appContext)
+      }
+    }
+  )
+
   val proxyEngine: ProxyEngine = TcpProxyProbe()
   val tunnelEngine: TunnelEngine = Phase1TunnelEngine()
 
@@ -94,9 +121,20 @@ class AppContainer(application: Application) {
     }
   }
 
+  fun reconcileDownloadsAsync() {
+    appScope.launch {
+      runCatching { downloadEngine.reconcileAfterRestart() }
+        .onFailure { logger.warn(LogTag.DOWNLOAD, "Download reconcile skipped: ${it.javaClass.simpleName}") }
+      DownloadRecoveryWorker.enqueue(appContext)
+    }
+  }
+
   fun release() {
     networkMonitor.close()
-    appScope.launch { runCatching { telegramEngine.shutdown() } }
+    appScope.launch {
+      runCatching { downloadEngine.shutdown() }
+      runCatching { telegramEngine.shutdown() }
+    }
   }
 }
 
@@ -109,9 +147,10 @@ class ConduitApplication : Application() {
     container = AppContainer(this)
     container.logger.info(
       LogTag.ENGINE,
-      "Conduit DM Phase 2 initialized (TDLib 1.8.72, DB v3, Keystore-wrapped session keys, sing-box Phase 3 pending)."
+      "Conduit DM Phase 3 initialized (TDLib 1.8.72, DB v4, chunk download engine active, sing-box Phase 4 pending)."
     )
     container.restoreSessionsAsync()
+    container.reconcileDownloadsAsync()
   }
 
   override fun onTerminate() {
@@ -119,3 +158,4 @@ class ConduitApplication : Application() {
     super.onTerminate()
   }
 }
+

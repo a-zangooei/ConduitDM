@@ -194,6 +194,29 @@ interface TelegramSessionTransport {
   suspend fun reconnectNetwork(): Result<Unit>
   suspend fun logOut(): Result<Unit>
   suspend fun close()
+
+  // Phase 3 file transfer hooks (default unsupported so auth-only test fakes stay minimal)
+  suspend fun resolveMessageLink(accountId: Long, link: String): Result<com.example.domain.model.ResolvedTelegramFile> =
+    Result.failure(UnsupportedOperationException("Link resolution not supported by this transport."))
+
+  suspend fun listSavedMedia(
+    accountId: Long,
+    fromMessageId: Long,
+    limit: Int
+  ): Result<List<com.example.domain.model.SavedMediaItem>> =
+    Result.failure(UnsupportedOperationException("Saved Messages browsing not supported by this transport."))
+
+  suspend fun resolveRemoteFile(remoteFileId: String): Result<Int> =
+    Result.failure(UnsupportedOperationException("Remote file lookup not supported by this transport."))
+
+  suspend fun downloadRange(fileId: Int, priority: Int, offset: Long, limit: Long): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Range download not supported by this transport."))
+
+  suspend fun readRangePart(fileId: Int, offset: Long, count: Int): Result<ByteArray> =
+    Result.failure(UnsupportedOperationException("Range read not supported by this transport."))
+
+  suspend fun cancelFileDownload(fileId: Int): Result<Unit> = Result.success(Unit)
+  suspend fun deleteCachedFile(fileId: Int): Result<Unit> = Result.success(Unit)
 }
 
 internal fun parseTdlibError(code: Int, message: String?): AuthErrorInfo =

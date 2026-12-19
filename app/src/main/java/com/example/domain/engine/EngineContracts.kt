@@ -34,15 +34,28 @@ interface TelegramEngine {
 }
 
 /**
- * Contract for orchestrated file download execution.
- * Full download engine is deferred past Phase 2.
+ * Contract for orchestrated, persistent, chunk-based Telegram file downloads.
  */
 interface DownloadEngine {
   val readiness: StateFlow<EngineReadiness>
+  val liveMetrics: StateFlow<Map<Long, com.example.domain.model.TransferMetrics>>
+  val hasActiveDownloads: StateFlow<Boolean>
+
+  suspend fun enqueueResolvedFile(
+    file: com.example.domain.model.ResolvedTelegramFile,
+    priority: com.example.domain.model.DownloadPriority,
+    chunkLimit: Int,
+    speedLimitKbps: Int
+  ): Result<Long>
+
   suspend fun enqueueTask(taskId: Long): Result<Unit>
   suspend fun pauseTask(taskId: Long): Result<Unit>
   suspend fun resumeTask(taskId: Long): Result<Unit>
   suspend fun cancelTask(taskId: Long): Result<Unit>
+  suspend fun pauseAll()
+  suspend fun resumeAll()
+  suspend fun reconcileAfterRestart()
+  suspend fun shutdown()
 }
 
 /**

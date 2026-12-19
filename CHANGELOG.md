@@ -2,6 +2,19 @@
 
 All notable changes to **Conduit DM** are documented here.
 
+## [3.0.0-phase3] — 2026-12-19
+
+### Added
+- Standalone, UI-independent **`ConduitDownloadEngine`** coordinating priority dispatch, global file concurrency (`Semaphore`), per-file dynamic chunk concurrency (`DynamicConcurrencyController`), token-bucket speed throttling (`TokenBucketRateLimiter`), `StatFs` storage headroom guards, retry backoff (`FIXED` / `LINEAR` / `EXPONENTIAL`), and throttled `350 ms` Room/`StateFlow` progress flushes.
+- **`ChunkPlanner`** enforcing MTProto 4 KiB alignment, adaptive chunk sizing (`256 KiB` / `512 KiB` / `1 MiB`+, capped at `<= 1024` SQLite rows for multi-GB files), gap/overlap verification, safe filename sanitization, and collision avoidance.
+- Real TDLib `1.8.72` **`TelegramFileGateway`** implementation in `TdlibRealTransport` & `TdlibEngineManager` (`GetMessageLinkInfo`, `CreatePrivateChat` + `GetChatHistory` for Saved Messages, `GetRemoteFile`, synchronous `DownloadFile`, `ReadFilePart(fileId, offset, count: Long) -> TdApi.Data`, `CancelDownloadFile`, `DeleteFile`).
+- Positional `FileChannel` writes into temporary `.part` files and **`FileFinalizer`** performing zero-gap verification, exact byte-size validation, streaming `128 KiB` **local SHA-256** (explicitly labeled as local, since Telegram does not provide a source hash), and atomic `.part` → final rename.
+- **`DownloadForegroundService`** (`foregroundServiceType="dataSync"`) with live aggregate progress/speed notification and `Pause All` action, plus **`DownloadRecoveryWorker`** (`androidx.work:work-runtime-ktx:2.10.0`) with network/storage constraints.
+- **`DownloadsExporter`** supporting zero-permission `MediaStore.Downloads` (`Downloads/ConduitDM/`, `IS_PENDING`) export on API 29+ with Storage Access Framework (`CreateDocument`) fallback on API 26–28.
+- Room database upgraded to **v4** with non-destructive `MIGRATION_3_4` adding 8 TDLib/transfer columns to `downloads` and 3 retry/error/timestamp columns to `download_chunks`.
+- Two-tab **`AddTelegramDownloadDialog`** (`t.me` Link resolver | Saved Messages picker + optional manual metadata note), upgraded `DownloadsScreen` (live speed/ETA, Pause/Resume All, `ChunkProgressStrip` with expandable local SHA-256 & chunk stats, Export button), `FileManagerScreen` (`PARTIAL` badge + Export button), `DashboardScreen` (`PHASE 3 · DOWNLOADS` + live speed), and TopAppBar `P3` pill.
+- Comprehensive offline test suite `ConduitDownloadEngineTest` (10 tests incl. 8 MiB throughput benchmark) and `MIGRATION_3_4` test in `ConduitDatabaseTest` (**35 / 35 tests passing**).
+
 ## [2.0.0-phase2] — 2026-12-19
 
 ### Added
@@ -20,15 +33,4 @@ All notable changes to **Conduit DM** are documented here.
 ### Added
 - Initial Conduit DM project identity (`applicationId = com.aistudio.conduitdm.kxvptr`), custom adaptive launcher icon, and locally bundled `Space Grotesk`, `Inter`, and `JetBrains Mono` fonts.
 - Modular architecture boundaries across Presentation, Domain, Data, Engine Contracts, Security, Storage, Monitoring, and Logging.
-- Room database v1 with 9 entities (`api_profiles`, `accounts`, `downloads`, `download_chunks`, `proxies`, `schedules`, `logs`, `stats_daily`, `app_settings`), reactive `Flow` DAOs, and repositories.
-- Android Keystore `AES/GCM/NoPadding` `CredentialVault` and centralized `LogRedactor`.
-- Real `StorageMonitor` (`StatFs` + path-confined file operations), `NetworkMonitor` (`ConnectivityManager`), and `TcpProxyProbe` (real TCP socket RTT probing on `Dispatchers.IO`).
-- Complete adaptive Material 3 UI shell for all 9 sections (Dashboard, Downloads, Telegram Accounts, Proxies, Scheduler, File Manager, Statistics, Logs, Settings) with Dark/Light/System themes.
-- JVM unit tests covering `LogRedactor`, `ProxyUriParser`, `CredentialValidator`, `PathConfinement`, `ScheduleEvaluator`, and `Formatters`.
-- Complete Phase 1 project documentation suite (9 markdown files).
-
-### Updated (Phase 1 Infrastructure Completion)
-- Upgraded Room database to **v2** with explicit `MIGRATION_1_2` adding `download_history` entity and DAO (wired into Statistics screen).
-- Added explicit domain contracts (`*RepositoryContract`, `StorageProvider`, `SecretCipher`, `AppConfig`) and centralized typed `ErrorHandler`/`AppError`.
-- Added lifecycle cleanup (`NetworkMonitor.close()`, `AppContainer.release()`).
-- Added Robolectric test suites verifying Room database schema & migration, all 8 repositories, `ErrorHandler`, `AppContainer` DI, all 10 ViewModels, navigation routes, and `MainActivity` launch.
+- Room database v1–v2 (`MIGRATION_1_2` adding `download_history`), Android Keystore `AES/GCM/NoPadding` `CredentialVault`, `LogRedactor`, `StorageMonitor`, `NetworkMonitor`, `TcpProxyProbe`, adaptive 9-screen Material 3 UI shell, and Phase 1 docs + unit/Robolectric tests.

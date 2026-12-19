@@ -2,7 +2,7 @@
 
 ## Phase 1 — Foundation & UI Shell (Completed)
 - Unique `applicationId`, custom adaptive launcher icon, bundled local Google Fonts.
-- Modular 10-layer package structure and engine interface contracts.
+- Modular package boundaries and engine interface contracts.
 - Room database v2 (10 entities, reactive DAOs, repositories, `MIGRATION_1_2`).
 - Android Keystore AES-256-GCM `CredentialVault` and automatic `LogRedactor`.
 - Real `StatFs` storage monitoring, `ConnectivityManager` state, app-scoped `FileManager`, and real TCP socket latency probing.
@@ -14,19 +14,20 @@
 - Implemented Phone login (country picker, dynamic delivery channel, resend timer, expired/invalid/rate-limit handling), 2FA password step, ZXing QR login, per-account Test DC toggle, multi-account switching, session restore, reconnect, and targeted logout.
 - Exposed exact 7 observable connection states across Accounts and Dashboard; upgraded Room DB to **v3** (`MIGRATION_2_3`).
 
-## Phase 3 — Foreground Download Engine & Scheduling (Next)
-- Implement `ForegroundService` (`foregroundServiceType="dataSync"`) with Android 13+ notification controls.
-- Bind real chunked `downloadFile` transfers, pause/resume/recovery after process death, SHA-256 integrity verification, speed throttling, and retry backoff.
-- Schedule unattended download windows via `WorkManager`.
-- Apply Telegram proxy routing (`MTProto`, `SOCKS5`, `HTTP`, `HTTPS`) with automatic failover.
+## Phase 3 — High-Performance Telegram Download Engine (Completed)
+- Implemented standalone `ConduitDownloadEngine` with aligned TDLib `offset`/`limit` chunks (`ChunkPlanner`, 4 KiB aligned, `<= 1024` row cap), positional `FileChannel` writes to `.part` files, global & dynamic per-file concurrency, `TokenBucketRateLimiter`, retry backoff, and `StatFs` storage guard.
+- Implemented `TelegramFileGateway` over TDLib `1.8.72` (`GetMessageLinkInfo`, Saved Messages `GetChatHistory`, `GetRemoteFile`, `DownloadFile`, `ReadFilePart` → `TdApi.Data`, `CancelDownloadFile`, `DeleteFile`).
+- Added `FileFinalizer` (zero-gap check, exact byte-size check, streaming `128 KiB` local SHA-256 honestly labeled as local, atomic `.part` → final move).
+- Added `DownloadForegroundService` (`dataSync`), `DownloadRecoveryWorker` (`WorkManager`), and zero-permission `DownloadsExporter` (`MediaStore.Downloads` API 29+ / SAF API 26–28).
+- Upgraded Room DB to **v4** (`MIGRATION_3_4`), built `AddTelegramDownloadDialog` (`t.me` Link | Saved Messages), `ChunkProgressStrip`, live speed/ETA UI, and offline test/benchmark suite (**35 / 35 passing**).
 
-## Phase 4 — Embedded Tunnel Engine (`sing-box`)
-- **Decision Gate:** Review **GNU GPLv3** compliance and ~20–40+ MB `libbox.aar` binary impact.
+## Phase 4 — Embedded Tunnel Engine (`sing-box`) & Routing (Pending — Not Started)
+- **Decision Gate:** Review **GNU GPLv3** compliance and ~20–40+ MB `libbox.aar` binary impact before writing code.
 - Integrate `libbox.aar` with Android `VpnService` (TUN interface routing strictly for Conduit DM or user-selected scope).
+- Apply Telegram proxy routing (`MTProto`, `SOCKS5`, `HTTP`, `HTTPS`) with automatic failover inside active TDLib sessions.
 - Enable full tunnel configuration import & live testing for VLESS, VMess, Shadowsocks, Trojan, Hysteria2, TUIC, and WireGuard.
-- Real-time tunnel health monitoring and failover switching.
 
-## Phase 4 — Production Hardening & Release Testing
-- Room schema migrations and `exportSchema = true` snapshot verification.
-- R8/ProGuard shrinking rules for TDLib JNI bindings and full release build validation.
-- Large-file interruption recovery tests, battery/Doze stress testing, and Robolectric UI/CUJ coverage.
+## Phase 5 — Production Hardening & Release Testing (Planned)
+- Room `exportSchema = true` snapshot verification.
+- R8/ProGuard shrinking rules validation for TDLib JNI bindings and full release APK/AAB split builds.
+- Live multi-GB transfer, Doze/battery stress, and physical-device QA.

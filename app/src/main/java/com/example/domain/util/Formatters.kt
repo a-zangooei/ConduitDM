@@ -40,6 +40,23 @@ object Formatters {
     }
   }
 
+  fun formatBytesPerSecond(bytesPerSec: Long): String {
+    if (bytesPerSec <= 0L) return "0 B/s"
+    return "${formatBytes(bytesPerSec)}/s"
+  }
+
+  fun formatEta(seconds: Long?): String {
+    if (seconds == null || seconds <= 0L) return "--"
+    val h = seconds / 3600L
+    val m = (seconds % 3600L) / 60L
+    val s = seconds % 60L
+    return when {
+      h > 0L -> String.format(Locale.US, "%dh %02dm", h, m)
+      m > 0L -> String.format(Locale.US, "%dm %02ds", m, s)
+      else -> "${s}s"
+    }
+  }
+
   fun formatMinuteOfDay(minuteOfDay: Int): String {
     val safe = ((minuteOfDay % 1440) + 1440) % 1440
     val h = safe / 60

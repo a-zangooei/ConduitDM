@@ -1,0 +1,717 @@
+package com.example.engine.download
+
+import com.example.domain.engine.DownloadEngine
+import com.example.domain.model.AppSettings
+import com.example.domain.model.ChunkState
+import com.example.domain.model.DailyStatModel
+import com.example.domain.model.DownloadChunkModel
+import com.example.domain.model.DownloadHistoryModel
+import com.example.domain.model.DownloadPriority
+import com.example.domain.model.DownloadStatus
+import com.example.domain.model.DownloadTaskModel
+import com.example.domain.model.EngineReadiness
+import com.example.domain.model.IntegrityVerificationResult
+import com.example.domain.model.LogTag
+import com.example.domain.model.ResolvedTelegramFile
+import com.example.domain.model.TransferMetrics
+import com.example.domain.repository.DownloadHistoryRepositoryContract
+import com.example.domain.repository.DownloadRepositoryContract
+import com.example.domain.repository.SettingsRepositoryContract
+import com.example.domain.repository.StatsRepositoryContract
+import com.example.domain.util.ChunkPlanner
+import com.example.domain.util.PathConfinement
+import com.example.monitoring.ConduitLogger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Standalone, UI-independent high-performance Telegram download engine.
+ * Coordinates aligned TDLib range chunks, bounded positional FileChannel writes,
+ * Room chunk durability, global/per-file concurrency, rate limiting, and integrity checks.
+ */
+class ConduitDownloadEngine(
+  private val downloadRootProvider: () -> File,
+  private val availableBytesProvider: () -> Long,
+  private val gateway: TelegramFileGateway,
+  private val downloadRepository: DownloadRepositoryContract,
+  private val historyRepository: DownloadHistoryRepositoryContract,
+  private val statsRepository: StatsRepositoryContract,
+  private val settingsRepository: SettingsRepositoryContract,
+  private val logger: ConduitLogger? = null,
+  private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val storageSafetyHeadroomBytes: Long = 16L * 1024L * 1024L,
+  private val onActiveStateChanged: ((Boolean) -> Unit)? = null
+) : DownloadEngine {
+
+  private val engineScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+  private val schedulerMutex = Mutex()
+  private val activeJobs = ConcurrentHashMap<Long, Job>()
+  private val globalRateLimiter = TokenBucketRateLimiter(0L)
+  private val maxChunkRetries = 3
+
+  private val _readiness = MutableStateFlow(
+    EngineReadiness(
+      name = "Download Orchestrator (TDLib Chunks)",
+      phaseLabel = "Phase 3 Active",
+      isOperational = true,
+      summary = "Aligned offset/limit TDLib chunk engine with positional FileChannel writes, Room recovery, token-bucket throttling, and local SHA-256 verification.",
+      licenseNote = "Internal Conduit DM engine (TDLib Boost 1.0)"
+    )
+  )
+  override val readiness: StateFlow<EngineReadiness> = _readiness.asStateFlow()
+
+  private val _liveMetrics = MutableStateFlow<Map<Long, TransferMetrics>>(emptyMap())
+  override val liveMetrics: StateFlow<Map<Long, TransferMetrics>> = _liveMetrics.asStateFlow()
+
+  private val _hasActiveDownloads = MutableStateFlow(false)
+  override val hasActiveDownloads: StateFlow<Boolean> = _hasActiveDownloads.asStateFlow()
+
+  override suspend fun enqueueResolvedFile(
+    file: ResolvedTelegramFile,
+    priority: DownloadPriority,
+    chunkLimit: Int,
+    speedLimitKbps: Int
+  ): Result<Long> = withContext(ioDispatcher) {
+    runCatching {
+      val settings = currentSettings()
+      val root = downloadRootProvider().apply { mkdirs() }
+      val safeFinalName = ChunkPlanner.sanitizeFileName(file.fileName)
+      val uniqueTarget = ChunkPlanner.resolveUniqueFile(root, safeFinalName)
+      val tempName = "${uniqueTarget.name}.part"
+
+      val taskId = downloadRepository.saveTask(
+        DownloadTaskModel(
+          accountId = file.accountId,
+          fileName = uniqueTarget.name,
+          mimeType = file.mimeType,
+          sourceReference = file.sourceReference,
+          totalBytes = file.totalBytes,
+          downloadedBytes = 0L,
+          status = DownloadStatus.QUEUED,
+          priority = priority,
+          chunkLimit = chunkLimit.coerceIn(1, settings.defaultChunkCeiling.coerceAtLeast(1)),
+          speedLimitKbps = speedLimitKbps.coerceAtLeast(0),
+          maxRetries = settings.retryMaxAttempts,
+          destinationRelativePath = uniqueTarget.name,
+          chatId = file.chatId,
+          messageId = file.messageId,
+          telegramFileId = file.telegramFileId,
+          remoteFileId = file.remoteFileId,
+          uniqueFileId = file.uniqueFileId,
+          tempRelativePath = tempName
+        )
+      )
+
+      if (file.totalBytes > 0L) {
+        val chunks = ChunkPlanner.planChunks(taskId, file.totalBytes)
+        downloadRepository.replaceChunksForTask(taskId, chunks)
+      }
+
+      logger?.info(
+        LogTag.DOWNLOAD,
+        "Enqueued '${uniqueTarget.name}' (${file.totalBytes} B, ch=${chunkLimit}, priority=${priority.label})."
+      )
+      dispatchPendingTasks()
+      taskId
+    }
+  }
+
+  override suspend fun enqueueTask(taskId: Long): Result<Unit> = withContext(ioDispatcher) {
+    val task = downloadRepository.getById(taskId)
+      ?: return@withContext Result.failure(IllegalArgumentException("Download task #$taskId not found."))
+    if (!task.hasTelegramSource) {
+      // Queue-only manual metadata tasks stay persisted cleanly without fabricating transfers.
+      return@withContext Result.success(Unit)
+    }
+    if (task.status != DownloadStatus.QUEUED) {
+      downloadRepository.updateStatus(taskId, DownloadStatus.QUEUED, null)
+    }
+    dispatchPendingTasks()
+    Result.success(Unit)
+  }
+
+  override suspend fun pauseTask(taskId: Long): Result<Unit> = withContext(ioDispatcher) {
+    val job = activeJobs.remove(taskId)
+    downloadRepository.updateStatus(taskId, DownloadStatus.PAUSED, null)
+    job?.cancel()
+    val task = downloadRepository.getById(taskId)
+    if (task?.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
+      runCatching { gateway.cancelFileDownload(task.accountId, task.telegramFileId) }
+    }
+    clearMetricsSpeed(taskId)
+    refreshActiveFlag()
+    logger?.info(LogTag.DOWNLOAD, "Paused task #$taskId (partial data & completed chunks preserved).")
+    dispatchPendingTasks()
+    Result.success(Unit)
+  }
+
+  override suspend fun resumeTask(taskId: Long): Result<Unit> = withContext(ioDispatcher) {
+    val task = downloadRepository.getById(taskId)
+      ?: return@withContext Result.failure(IllegalArgumentException("Task #$taskId not found."))
+    if (!task.hasTelegramSource) {
+      downloadRepository.updateStatus(taskId, DownloadStatus.QUEUED, null)
+      return@withContext Result.success(Unit)
+    }
+    downloadRepository.updateStatus(taskId, DownloadStatus.QUEUED, null)
+    dispatchPendingTasks()
+    Result.success(Unit)
+  }
+
+  override suspend fun cancelTask(taskId: Long): Result<Unit> = withContext(ioDispatcher) {
+    val job = activeJobs.remove(taskId)
+    downloadRepository.updateStatus(taskId, DownloadStatus.CANCELLED, null)
+    job?.cancel()
+    val task = downloadRepository.getById(taskId)
+    if (task != null) {
+      if (task.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
+        runCatching { gateway.cancelFileDownload(task.accountId, task.telegramFileId) }
+      }
+      task.tempRelativePath?.let { tempRel ->
+        PathConfinement.resolveSafeChild(downloadRootProvider(), tempRel).getOrNull()?.let { f ->
+          if (f.exists()) f.delete()
+        }
+      }
+    }
+    _liveMetrics.update { it - taskId }
+    refreshActiveFlag()
+    logger?.info(LogTag.DOWNLOAD, "Cancelled task #$taskId and removed temporary .part file.")
+    dispatchPendingTasks()
+    Result.success(Unit)
+  }
+
+  override suspend fun pauseAll() = withContext(ioDispatcher) {
+    val pending = downloadRepository.getPendingOrActiveTasks()
+    pending.forEach { task ->
+      if (task.hasTelegramSource) {
+        activeJobs.remove(task.id)?.cancel()
+        downloadRepository.updateStatus(task.id, DownloadStatus.PAUSED, "Paused by user")
+        if (task.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
+          runCatching { gateway.cancelFileDownload(task.accountId, task.telegramFileId) }
+        }
+        clearMetricsSpeed(task.id)
+      }
+    }
+    refreshActiveFlag()
+  }
+
+  override suspend fun resumeAll() = withContext(ioDispatcher) {
+    val tasks = downloadRepository.tasks.first()
+    tasks
+      .filter { it.hasTelegramSource && it.status == DownloadStatus.PAUSED }
+      .forEach { downloadRepository.updateStatus(it.id, DownloadStatus.QUEUED, null) }
+    dispatchPendingTasks()
+  }
+
+  override suspend fun reconcileAfterRestart() = withContext(ioDispatcher) {
+    val orphaned = downloadRepository.getPendingOrActiveTasks()
+    var count = 0
+    for (task in orphaned) {
+      if (task.hasTelegramSource && task.status != DownloadStatus.QUEUED && !activeJobs.containsKey(task.id)) {
+        downloadRepository.updateStatus(
+          task.id,
+          DownloadStatus.PAUSED,
+          "Interrupted by restart — tap Resume to continue from saved chunks"
+        )
+        count++
+      }
+    }
+    if (count > 0) {
+      logger?.warn(LogTag.DOWNLOAD, "Reconciled $count interrupted download(s) safely after restart.")
+    }
+    refreshActiveFlag()
+  }
+
+  override suspend fun shutdown() {
+    val running = activeJobs.values.toList()
+    activeJobs.clear()
+    running.forEach { it.cancel() }
+    engineScope.cancel()
+    refreshActiveFlag()
+  }
+
+  private suspend fun dispatchPendingTasks() {
+    schedulerMutex.withLock {
+      val settings = currentSettings()
+      globalRateLimiter.updateLimitBytesPerSecond(settings.globalSpeedLimitKbps * 1024L)
+
+      val maxConcurrent = settings.maxConcurrentDownloads.coerceIn(1, 8)
+      val slotsAvailable = maxConcurrent - activeJobs.size
+      if (slotsAvailable <= 0) return
+
+      val candidates = downloadRepository.getPendingOrActiveTasks()
+        .filter { it.hasTelegramSource && it.status == DownloadStatus.QUEUED && !activeJobs.containsKey(it.id) }
+        .sortedWith(
+          compareByDescending<DownloadTaskModel> { it.priority.weight }
+            .thenBy { it.createdAtMillis }
+        )
+        .take(slotsAvailable)
+
+      for (task in candidates) {
+        val job = engineScope.launch {
+          runTaskLifecycle(task.id, settings)
+        }
+        activeJobs[task.id] = job
+        job.invokeOnCompletion {
+          activeJobs.remove(task.id)
+          refreshActiveFlag()
+          engineScope.launch { dispatchPendingTasks() }
+        }
+      }
+      refreshActiveFlag()
+    }
+  }
+
+  private suspend fun runTaskLifecycle(taskId: Long, settings: AppSettings) {
+    val startMillis = System.currentTimeMillis()
+    val task = downloadRepository.getById(taskId) ?: return
+    val accountId = task.accountId ?: run {
+      failTask(taskId, "Missing Telegram account binding.")
+      return
+    }
+
+    try {
+      downloadRepository.updateStatus(taskId, DownloadStatus.PREPARING, null)
+
+      // 1. Resolve fresh ephemeral TDLib fileId from durable remoteFileId when restarting/resuming
+      val activeFileId = resolveActiveFileId(task, accountId).getOrElse { err ->
+        pauseOrFailForError(task, err.message ?: "Unable to resolve Telegram file handle.")
+        return
+      }
+      if (activeFileId != task.telegramFileId) {
+        downloadRepository.updateTelegramFileId(taskId, activeFileId)
+      }
+
+      // 2. Ensure temp .part file path exists safely inside download root
+      val root = downloadRootProvider().apply { mkdirs() }
+      val finalRel = task.destinationRelativePath.ifBlank { ChunkPlanner.sanitizeFileName(task.fileName) }
+      val tempRel = task.tempRelativePath?.takeIf { it.isNotBlank() } ?: "$finalRel.part"
+      val partFile = PathConfinement.resolveSafeChild(root, tempRel).getOrElse {
+        failTask(taskId, "Unsafe destination path rejected.")
+        return
+      }
+      val finalFile = PathConfinement.resolveSafeChild(root, finalRel).getOrElse {
+        failTask(taskId, "Unsafe final path rejected.")
+        return
+      }
+      downloadRepository.updateFilePreparation(taskId, task.totalBytes, tempRel)
+
+      // 3. Load or initialize persistent chunk manifest
+      var chunks = downloadRepository.getChunksForTask(taskId)
+      if (chunks.isEmpty() && task.totalBytes > 0L) {
+        chunks = ChunkPlanner.planChunks(taskId, task.totalBytes)
+        downloadRepository.replaceChunksForTask(taskId, chunks)
+      }
+
+      // 4. Storage capacity guard before writing remaining bytes
+      val alreadyWritten = chunks.filter { it.isComplete }.sumOf { it.length }
+      val remainingBytes = (task.totalBytes - alreadyWritten).coerceAtLeast(0L)
+      val freeBytes = availableBytesProvider()
+      if (freeBytes > 0L && remainingBytes + storageSafetyHeadroomBytes > freeBytes) {
+        downloadRepository.updateStatus(
+          taskId,
+          DownloadStatus.PAUSED,
+          "Insufficient storage space (need ${remainingBytes + storageSafetyHeadroomBytes} B, free $freeBytes B)."
+        )
+        logger?.warn(LogTag.STORAGE, "Paused '${task.fileName}': insufficient disk space.")
+        return
+      }
+
+      // 5. Ensure pre-sized sparse/random-access .part file exists
+      partFile.parentFile?.mkdirs()
+      val raf = RandomAccessFile(partFile, "rw")
+      val chunkStates = MutableStateFlow(chunks.map { if (it.isComplete) ChunkState.COMPLETED else ChunkState.PENDING })
+      val totalWritten = AtomicLong(alreadyWritten)
+      val lastFlushMillis = AtomicLong(System.currentTimeMillis())
+      val speedWindowStartMillis = AtomicLong(System.currentTimeMillis())
+      val speedWindowBytes = AtomicLong(0L)
+      val taskRateLimiter = TokenBucketRateLimiter(task.speedLimitKbps * 1024L)
+      val concurrencyCtrl = DynamicConcurrencyController(
+        maxCeiling = task.chunkLimit.coerceIn(1, settings.defaultChunkCeiling.coerceAtLeast(1))
+      )
+      val activeWorkers = AtomicLong(0L)
+      val dbChunkMutex = Mutex()
+      val tdlibPriority = when (task.priority) {
+        DownloadPriority.CRITICAL -> 32
+        DownloadPriority.HIGH -> 24
+        DownloadPriority.NORMAL -> 16
+        DownloadPriority.LOW -> 8
+      }
+
+      try {
+        downloadRepository.updateStatus(taskId, DownloadStatus.ACTIVE, null)
+        publishMetrics(
+          taskId, task.totalBytes, totalWritten.get(), 0L, 0,
+          chunkStates.value, concurrencyCtrl.effectiveLimit
+        )
+
+        val incomplete = ChunkPlanner.findIncomplete(chunks)
+        if (incomplete.isNotEmpty()) {
+          val workerSemaphore = Semaphore(concurrencyCtrl.effectiveLimit)
+          coroutineScope {
+            val jobs = incomplete.map { chunk ->
+              async(ioDispatcher) {
+                workerSemaphore.withPermit {
+                  ensureActive()
+                  // Respect dynamic backoff if concurrency dropped below configured ceiling
+                  while (activeWorkers.get() >= concurrencyCtrl.effectiveLimit) {
+                    ensureActive()
+                    delay(40L)
+                  }
+                  activeWorkers.incrementAndGet()
+                  updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.ACTIVE)
+                  try {
+                    downloadSingleChunk(
+                      task = task,
+                      accountId = accountId,
+                      fileId = activeFileId,
+                      priority = tdlibPriority,
+                      chunk = chunk,
+                      raf = raf,
+                      taskRateLimiter = taskRateLimiter,
+                      settings = settings,
+                      concurrencyCtrl = concurrencyCtrl,
+                      dbChunkMutex = dbChunkMutex,
+                      onBytesWritten = { delta ->
+                        val writtenNow = totalWritten.addAndGet(delta)
+                        val windowed = speedWindowBytes.addAndGet(delta)
+                        val now = System.currentTimeMillis()
+                        val elapsedFlush = now - lastFlushMillis.get()
+                        if (elapsedFlush >= 350L && lastFlushMillis.compareAndSet(lastFlushMillis.get(), now)) {
+                          val windowElapsed = (now - speedWindowStartMillis.get()).coerceAtLeast(1L)
+                          val bps = (windowed * 1000L) / windowElapsed
+                          if (windowElapsed >= 2000L) {
+                            speedWindowStartMillis.set(now)
+                            speedWindowBytes.set(0L)
+                          }
+                          downloadRepository.updateProgress(taskId, writtenNow, bps)
+                          publishMetrics(
+                            taskId, task.totalBytes, writtenNow, bps,
+                            activeWorkers.get().toInt(), chunkStates.value, concurrencyCtrl.effectiveLimit
+                          )
+                        }
+                      },
+                      onStorageLow = {
+                        downloadRepository.updateStatus(
+                          taskId, DownloadStatus.PAUSED, "Insufficient storage space during transfer."
+                        )
+                      }
+                    )
+                    updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.COMPLETED)
+                    concurrencyCtrl.onChunkSuccess()
+                    publishMetrics(
+                      taskId, task.totalBytes, totalWritten.get(),
+                      _liveMetrics.value[taskId]?.bytesPerSecond ?: 0L,
+                      activeWorkers.get().toInt(), chunkStates.value, concurrencyCtrl.effectiveLimit
+                    )
+                  } catch (ce: CancellationException) {
+                    updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.PENDING)
+                    throw ce
+                  } catch (e: Exception) {
+                    updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.FAILED)
+                    throw e
+                  } finally {
+                    activeWorkers.decrementAndGet()
+                  }
+                }
+              }
+            }
+            jobs.awaitAll()
+          }
+        }
+        raf.fd.sync()
+      } finally {
+        runCatching { raf.close() }
+      }
+
+      // 6. Verify chunk range continuity, exact size, compute local SHA-256, atomic rename
+      downloadRepository.updateStatus(taskId, DownloadStatus.VERIFYING, null)
+      val finalChunks = downloadRepository.getChunksForTask(taskId)
+      when (val check = FileFinalizer.verifyAndFinalize(partFile, finalFile, task.totalBytes, finalChunks)) {
+        is IntegrityVerificationResult.Verified -> {
+          downloadRepository.markCompleted(
+            id = taskId,
+            finalBytes = check.finalSizeBytes,
+            finalRelativePath = finalRel,
+            sha256 = check.localSha256Hex,
+            integrityNote = check.note
+          )
+          historyRepository.record(
+            DownloadHistoryModel(
+              taskId = taskId,
+              fileName = finalFile.name,
+              totalBytes = check.finalSizeBytes,
+              finalStatus = DownloadStatus.COMPLETED,
+              destinationRelativePath = finalRel,
+              sha256Checksum = check.localSha256Hex,
+              durationMillis = (System.currentTimeMillis() - startMillis).coerceAtLeast(1L)
+            )
+          )
+          recordDailyStat(bytesDelta = check.finalSizeBytes, completedDelta = 1, failedDelta = 0)
+          // Reclaim redundant TDLib cache copy once finalized safely in app-scoped folder
+          runCatching { gateway.deleteCachedFile(accountId, activeFileId) }
+          _liveMetrics.update { it - taskId }
+          logger?.info(
+            LogTag.DOWNLOAD,
+            "Completed '${finalFile.name}' (${check.finalSizeBytes} B, local SHA-256=${check.localSha256Hex.take(12)}…)."
+          )
+        }
+        is IntegrityVerificationResult.Failed -> {
+          failTask(taskId, check.reason)
+          recordDailyStat(bytesDelta = 0L, completedDelta = 0, failedDelta = 1)
+        }
+      }
+    } catch (_: CancellationException) {
+      // Status already set by pauseTask / cancelTask / pauseAll
+    } catch (e: StorageExhaustedException) {
+      downloadRepository.updateStatus(taskId, DownloadStatus.PAUSED, e.message)
+      logger?.warn(LogTag.STORAGE, "Paused task #$taskId: ${e.message}")
+    } catch (e: Exception) {
+      val msg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+      if (isTransientNetworkError(msg) && task.retryCount < task.maxRetries) {
+        downloadRepository.updateStatus(taskId, DownloadStatus.PAUSED, "Interrupted: $msg")
+      } else {
+        failTask(taskId, msg)
+        recordDailyStat(bytesDelta = 0L, completedDelta = 0, failedDelta = 1)
+      }
+    }
+  }
+
+  private suspend fun downloadSingleChunk(
+    task: DownloadTaskModel,
+    accountId: Long,
+    fileId: Int,
+    priority: Int,
+    chunk: DownloadChunkModel,
+    raf: RandomAccessFile,
+    taskRateLimiter: TokenBucketRateLimiter,
+    settings: AppSettings,
+    concurrencyCtrl: DynamicConcurrencyController,
+    dbChunkMutex: Mutex,
+    onBytesWritten: suspend (Long) -> Unit,
+    onStorageLow: suspend () -> Unit
+  ) {
+    val channel = raf.channel
+    var attempt = 0
+    while (true) {
+      currentCoroutineContext().ensureActive()
+      try {
+        // Re-check disk headroom before writing chunk
+        val freeBytes = availableBytesProvider()
+        if (freeBytes > 0L && chunk.length + storageSafetyHeadroomBytes > freeBytes) {
+          onStorageLow()
+          throw StorageExhaustedException("Insufficient storage space (${freeBytes} B free).")
+        }
+
+        // Request TDLib to download this exact aligned byte range
+        gateway.downloadRange(
+          accountId = accountId,
+          fileId = fileId,
+          priority = priority,
+          offset = chunk.startOffset,
+          limit = chunk.length
+        ).getOrThrow()
+
+        // Copy range into our .part file using bounded 128 KiB reads and positional FileChannel writes
+        var cursor = 0L
+        while (cursor < chunk.length) {
+          currentCoroutineContext().ensureActive()
+          val want = minOf(ChunkPlanner.READ_BUFFER_BYTES.toLong(), chunk.length - cursor).toInt()
+          val bytes = gateway.readRangePart(
+            accountId = accountId,
+            fileId = fileId,
+            offset = chunk.startOffset + cursor,
+            count = want
+          ).getOrThrow()
+
+          if (bytes.isEmpty()) {
+            throw IllegalStateException("Empty read returned for chunk #${chunk.chunkIndex} at offset ${chunk.startOffset + cursor}.")
+          }
+
+          globalRateLimiter.acquire(bytes.size)
+          taskRateLimiter.acquire(bytes.size)
+
+          val buf = ByteBuffer.wrap(bytes)
+          var localPos = chunk.startOffset + cursor
+          while (buf.hasRemaining()) {
+            val wrote = channel.write(buf, localPos)
+            localPos += wrote
+          }
+
+          cursor += bytes.size
+          onBytesWritten(bytes.size.toLong())
+        }
+
+        // Persist completed chunk immediately so it is never re-downloaded on crash/pause
+        dbChunkMutex.withLock {
+          downloadRepository.updateChunkProgress(
+            taskId = task.id,
+            chunkIndex = chunk.chunkIndex,
+            writtenBytes = chunk.length,
+            isComplete = true,
+            verified = true,
+            error = null
+          )
+        }
+        return
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (se: StorageExhaustedException) {
+        throw se
+      } catch (e: Exception) {
+        attempt++
+        val msg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+        if (msg.contains("FLOOD_WAIT", ignoreCase = true)) {
+          concurrencyCtrl.onRateLimited()
+        } else {
+          concurrencyCtrl.onTransientFailure()
+        }
+        dbChunkMutex.withLock {
+          downloadRepository.incrementChunkRetry(task.id, chunk.chunkIndex, msg.take(180))
+        }
+        if (attempt > maxChunkRetries) {
+          throw IllegalStateException("Chunk #${chunk.chunkIndex} failed after $attempt attempts: $msg", e)
+        }
+        val waitMs = ChunkPlanner.computeBackoffDelayMs(settings.retryBackoffMode, attempt, baseMs = 500L, capMs = 8000L)
+        delay(waitMs)
+      }
+    }
+  }
+
+  private suspend fun resolveActiveFileId(task: DownloadTaskModel, accountId: Long): Result<Int> {
+    val remote = task.remoteFileId
+    if (!remote.isNullOrBlank()) {
+      val refreshed = gateway.resolveRemoteFile(accountId, remote)
+      if (refreshed.isSuccess) return refreshed
+      val existing = task.telegramFileId
+      if (existing != null && existing != 0) return Result.success(existing)
+      return refreshed
+    }
+    val existing = task.telegramFileId
+    return if (existing != null && existing != 0) {
+      Result.success(existing)
+    } else {
+      Result.failure(IllegalStateException("Missing Telegram file reference."))
+    }
+  }
+
+  private suspend fun failTask(taskId: Long, reason: String) {
+    downloadRepository.updateStatus(taskId, DownloadStatus.FAILED, reason.take(240))
+    _liveMetrics.update { it - taskId }
+    logger?.error(LogTag.DOWNLOAD, "Task #$taskId failed: $reason")
+  }
+
+  private suspend fun pauseOrFailForError(task: DownloadTaskModel, reason: String) {
+    if (isTransientNetworkError(reason) || reason.contains("not connected", ignoreCase = true) || reason.contains("disconnected", ignoreCase = true)) {
+      downloadRepository.updateStatus(task.id, DownloadStatus.PAUSED, reason.take(240))
+      logger?.warn(LogTag.DOWNLOAD, "Task #${task.id} paused awaiting connection: $reason")
+    } else {
+      failTask(task.id, reason)
+    }
+  }
+
+  private suspend fun recordDailyStat(bytesDelta: Long, completedDelta: Int, failedDelta: Int) {
+    val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    val existing = statsRepository.recentDays.first().firstOrNull { it.dateIso == today }
+    statsRepository.upsert(
+      DailyStatModel(
+        dateIso = today,
+        bytesDownloaded = (existing?.bytesDownloaded ?: 0L) + bytesDelta,
+        filesCompleted = (existing?.filesCompleted ?: 0) + completedDelta,
+        filesFailed = (existing?.filesFailed ?: 0) + failedDelta
+      )
+    )
+  }
+
+  private suspend fun currentSettings(): AppSettings =
+    runCatching { settingsRepository.settings.first() }.getOrDefault(AppSettings())
+
+  private fun updateChunkState(flow: MutableStateFlow<List<ChunkState>>, index: Int, state: ChunkState) {
+    flow.update { list ->
+      if (index !in list.indices) list
+      else list.toMutableList().also { it[index] = state }
+    }
+  }
+
+  private fun publishMetrics(
+    taskId: Long,
+    totalBytes: Long,
+    writtenBytes: Long,
+    bytesPerSecond: Long,
+    activeWorkers: Int,
+    states: List<ChunkState>,
+    effectiveConcurrency: Int
+  ) {
+    val remaining = (totalBytes - writtenBytes).coerceAtLeast(0L)
+    val eta = if (bytesPerSecond > 0L) remaining / bytesPerSecond else null
+    _liveMetrics.update { map ->
+      map + (taskId to TransferMetrics(
+        taskId = taskId,
+        bytesPerSecond = bytesPerSecond,
+        etaSeconds = eta,
+        activeChunkWorkers = activeWorkers,
+        chunksCompleted = states.count { it == ChunkState.COMPLETED },
+        chunksTotal = states.size,
+        effectiveConcurrency = effectiveConcurrency,
+        chunkStates = states
+      ))
+    }
+  }
+
+  private fun clearMetricsSpeed(taskId: Long) {
+    _liveMetrics.update { map ->
+      val existing = map[taskId] ?: return@update map
+      map + (taskId to existing.copy(bytesPerSecond = 0L, etaSeconds = null, activeChunkWorkers = 0))
+    }
+  }
+
+  private fun refreshActiveFlag() {
+    val active = activeJobs.isNotEmpty()
+    if (_hasActiveDownloads.value != active) {
+      _hasActiveDownloads.value = active
+      onActiveStateChanged?.invoke(active)
+    }
+  }
+
+  private fun isTransientNetworkError(message: String): Boolean {
+    val upper = message.uppercase(Locale.US)
+    return upper.contains("NETWORK") ||
+      upper.contains("TIMEOUT") ||
+      upper.contains("CONNECTION") ||
+      upper.contains("SOCKET") ||
+      upper.contains("FLOOD_WAIT") ||
+      upper.contains("DISCONNECTED")
+  }
+
+  private class StorageExhaustedException(message: String) : Exception(message)
+}

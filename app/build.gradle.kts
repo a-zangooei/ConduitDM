@@ -117,6 +117,7 @@ dependencies {
   // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.tdlib.android.core)
   implementation(libs.zxing.core)
   // implementation(libs.logging.interceptor)

@@ -180,11 +180,22 @@ data class DownloadTaskModel(
   val destinationRelativePath: String = "",
   val sha256Checksum: String? = null,
   val failureReason: String? = null,
+  val chatId: Long? = null,
+  val messageId: Long? = null,
+  val telegramFileId: Int? = null,
+  val remoteFileId: String? = null,
+  val uniqueFileId: String? = null,
+  val tempRelativePath: String? = null,
+  val bytesPerSecond: Long = 0L,
+  val integrityNote: String? = null,
   val createdAtMillis: Long = System.currentTimeMillis(),
   val updatedAtMillis: Long = System.currentTimeMillis()
 ) {
   val progressFraction: Float
     get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+
+  val hasTelegramSource: Boolean
+    get() = !remoteFileId.isNullOrBlank() || (telegramFileId != null && telegramFileId != 0)
 }
 
 data class ProxyProfileModel(
