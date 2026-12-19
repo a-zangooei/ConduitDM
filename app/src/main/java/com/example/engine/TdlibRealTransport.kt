@@ -319,6 +319,78 @@ class TdlibRealTransport(
   override suspend fun deleteCachedFile(fileId: Int): Result<Unit> =
     sendUnit(TdApi.DeleteFile(fileId))
 
+  override suspend fun testTelegramProxy(
+    protocol: com.example.domain.model.ProxyProtocol,
+    host: String,
+    port: Int,
+    username: String,
+    secretOrPassword: String,
+    timeoutMs: Int
+  ): Result<Long> {
+    val tdProxy = buildTdProxy(protocol, host, port, username, secretOrPassword)
+      ?: return Result.failure(IllegalArgumentException("${protocol.label} is not a native TDLib proxy protocol."))
+    val timeoutSec = (timeoutMs / 1000.0).coerceIn(2.0, 15.0)
+    // First attempt PingProxy (returns real RTT in seconds); if unsupported/error, verify via TestProxy against DC2.
+    val pingRes = sendObject(TdApi.PingProxy(tdProxy))
+    if (pingRes.isSuccess) {
+      val seconds = (pingRes.getOrNull() as? TdApi.Seconds)?.seconds ?: 0.0
+      return Result.success((seconds * 1000.0).toLong().coerceAtLeast(1L))
+    }
+    val startNanos = System.nanoTime()
+    return sendUnit(TdApi.TestProxy(tdProxy, 2, timeoutSec)).map {
+      ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(1L)
+    }
+  }
+
+  override suspend fun addOrUpdateProxy(
+    existingProxyId: Int?,
+    protocol: com.example.domain.model.ProxyProtocol,
+    host: String,
+    port: Int,
+    username: String,
+    secretOrPassword: String,
+    enable: Boolean,
+    comment: String
+  ): Result<Int> {
+    val tdProxy = buildTdProxy(protocol, host, port, username, secretOrPassword)
+      ?: return Result.failure(IllegalArgumentException("${protocol.label} is not a native TDLib proxy protocol."))
+    val fn = if (existingProxyId != null && existingProxyId > 0) {
+      TdApi.EditProxy(existingProxyId, tdProxy, enable, comment)
+    } else {
+      TdApi.AddProxy(tdProxy, enable, comment)
+    }
+    return sendObject(fn).mapCatching { obj ->
+      val added = obj as? TdApi.AddedProxy ?: error("Unexpected response from TDLib AddProxy/EditProxy.")
+      added.id
+    }
+  }
+
+  override suspend fun enableProxy(proxyId: Int): Result<Unit> =
+    sendUnit(TdApi.EnableProxy(proxyId))
+
+  override suspend fun disableProxy(): Result<Unit> =
+    sendUnit(TdApi.DisableProxy())
+
+  override suspend fun removeProxy(proxyId: Int): Result<Unit> =
+    sendUnit(TdApi.RemoveProxy(proxyId))
+
+  private fun buildTdProxy(
+    protocol: com.example.domain.model.ProxyProtocol,
+    host: String,
+    port: Int,
+    username: String,
+    secretOrPassword: String
+  ): TdApi.Proxy? {
+    val type: TdApi.ProxyType = when (protocol) {
+      com.example.domain.model.ProxyProtocol.MTPROTO -> TdApi.ProxyTypeMtproto(secretOrPassword)
+      com.example.domain.model.ProxyProtocol.SOCKS5 -> TdApi.ProxyTypeSocks5(username, secretOrPassword)
+      com.example.domain.model.ProxyProtocol.HTTP -> TdApi.ProxyTypeHttp(username, secretOrPassword, true)
+      com.example.domain.model.ProxyProtocol.HTTPS -> TdApi.ProxyTypeHttp(username, secretOrPassword, false)
+      else -> return null
+    }
+    return TdApi.Proxy(host.trim(), port, type)
+  }
+
   private fun extractMediaFromMessage(
     accountId: Long,
     message: TdApi.Message,

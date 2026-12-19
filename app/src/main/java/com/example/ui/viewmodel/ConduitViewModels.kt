@@ -38,7 +38,10 @@ import com.example.domain.util.CredentialValidator
 import com.example.domain.util.DuplicateDetector
 import com.example.domain.util.Formatters
 import com.example.domain.util.PathConfinement
+import com.example.domain.util.ProxyConfigCodec
 import com.example.domain.util.ProxyUriParser
+import com.example.engine.proxy.QrCodeDecoder
+import com.example.engine.proxy.SubscriptionFetcher
 import com.example.storage.DownloadsExporter
 import com.example.storage.ExportOutcome
 import com.example.storage.FileActionsHelper
@@ -96,6 +99,7 @@ class DashboardViewModel(private val container: AppContainer) : ViewModel() {
   val hasActiveDownloads: StateFlow<Boolean> = container.downloadEngine.hasActiveDownloads
   val isQueuePaused: StateFlow<Boolean> = container.downloadEngine.isQueuePaused
   val tunnelEngineReadiness = container.tunnelEngine.readiness
+  val tunnelState = container.tunnelEngine.tunnelState
 
   val accounts = container.accountRepository.accounts
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -660,105 +664,267 @@ class ProxiesViewModel(private val container: AppContainer) : ViewModel() {
   val proxies: StateFlow<List<ProxyProfileModel>> = container.proxyRepository.proxies
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+  val settings: StateFlow<AppSettings> = container.settingsRepository.settings
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
+
   val tunnelReadiness = container.tunnelEngine.readiness
+  val tunnelState = container.tunnelEngine.tunnelState
 
   private val _testingIds = MutableStateFlow<Set<Long>>(emptySet())
   val testingIds: StateFlow<Set<Long>> = _testingIds.asStateFlow()
 
-  fun saveProxy(
+  private val _subscriptionLoading = MutableStateFlow(false)
+  val subscriptionLoading: StateFlow<Boolean> = _subscriptionLoading.asStateFlow()
+
+  private val _subscriptionPreview = MutableStateFlow<List<com.example.domain.model.SubscriptionPreviewItem>>(emptyList())
+  val subscriptionPreview: StateFlow<List<com.example.domain.model.SubscriptionPreviewItem>> = _subscriptionPreview.asStateFlow()
+
+  private val _subscriptionError = MutableStateFlow<String?>(null)
+  val subscriptionError: StateFlow<String?> = _subscriptionError.asStateFlow()
+
+  fun prepareVpnIntent(): android.content.Intent? = container.singBoxTunnelEngine.prepareVpnIntent()
+
+  fun decodeProfileForEdit(proxy: ProxyProfileModel): com.example.domain.model.ParsedProxyConfig {
+    return container.singBoxTunnelEngine.decodeProfileConfig(proxy).getOrElse {
+      com.example.domain.model.ParsedProxyConfig(
+        label = proxy.label,
+        protocol = proxy.protocol,
+        host = proxy.host,
+        port = proxy.port,
+        username = proxy.username,
+        groupName = proxy.groupName,
+        sourceType = proxy.sourceType
+      )
+    }
+  }
+
+  fun saveConfig(
     id: Long = 0,
-    label: String,
-    protocol: ProxyProtocol,
-    hostRaw: String,
-    portRaw: String,
-    username: String,
-    secretRaw: String,
+    config: com.example.domain.model.ParsedProxyConfig,
     priority: Int,
     onResult: (Result<Unit>) -> Unit
   ) {
-    val host = CredentialValidator.validateHost(hostRaw).getOrElse {
-      onResult(Result.failure(it))
+    val cleanLabel = config.label.trim().ifEmpty { "${config.protocol.label} ${config.host}" }
+    val normalized = config.copy(
+      label = cleanLabel,
+      host = config.host.trim(),
+      groupName = config.groupName.trim().ifBlank { "Default" }
+    )
+    ProxyConfigCodec.validate(normalized).onFailure { err ->
+      onResult(Result.failure(err))
       return
     }
-    val port = CredentialValidator.validatePort(portRaw).getOrElse {
-      onResult(Result.failure(it))
-      return
-    }
-    val cleanLabel = label.trim().ifEmpty { "${protocol.label} $host" }
 
     viewModelScope.launch {
-      val encryptedSecret = if (secretRaw.isNotBlank()) {
-        container.credentialVault.encrypt(secretRaw.trim()).getOrElse {
-          onResult(Result.failure(IllegalStateException("Failed to encrypt proxy secret.")))
-          return@launch
-        }
+      val encryptedJson = container.credentialVault.encrypt(ProxyConfigCodec.toEncryptedJson(normalized)).getOrElse {
+        onResult(Result.failure(IllegalStateException("Failed encrypting proxy configuration.")))
+        return@launch
+      }
+      val primarySecret = when (normalized.protocol) {
+        ProxyProtocol.MTPROTO -> normalized.secret
+        ProxyProtocol.WIREGUARD -> normalized.wgPrivateKey
+        ProxyProtocol.VLESS, ProxyProtocol.VMESS -> normalized.uuid
+        else -> normalized.password.ifBlank { normalized.secret }
+      }
+      val encryptedSecret = if (primarySecret.isNotBlank()) {
+        container.credentialVault.encrypt(primarySecret).getOrNull()
       } else null
 
-      val initialHealth = if (protocol.category == ProxyCategory.TUNNEL) {
-        ProxyHealthStatus.ENGINE_PENDING
-      } else {
-        ProxyHealthStatus.UNTESTED
-      }
-
+      val existing = if (id > 0L) container.proxyRepository.getById(id) else null
+      val summary = normalized.toNonSensitiveSummary()
       container.proxyRepository.saveProxy(
         ProxyProfileModel(
           id = id,
           label = cleanLabel,
-          category = protocol.category,
-          protocol = protocol,
-          host = host,
-          port = port,
-          username = username.trim(),
+          category = normalized.category,
+          protocol = normalized.protocol,
+          host = normalized.host,
+          port = normalized.port,
+          username = normalized.username,
           secretEncrypted = encryptedSecret,
-          hasSecret = encryptedSecret != null,
-          healthStatus = initialHealth,
+          hasSecret = normalized.hasAnySecret(),
+          healthStatus = existing?.healthStatus ?: ProxyHealthStatus.UNTESTED,
+          lastLatencyMs = existing?.lastLatencyMs,
+          lastTestedAtMillis = existing?.lastTestedAtMillis,
+          lastError = null,
           failoverPriority = priority.coerceIn(1, 999),
-          isEnabled = true
+          isEnabled = existing?.isEnabled ?: false,
+          groupName = normalized.groupName,
+          sourceType = normalized.sourceType,
+          configSummary = summary,
+          configEncrypted = encryptedJson,
+          tdlibProxyId = existing?.tdlibProxyId,
+          isActiveTunnel = existing?.isActiveTunnel ?: false,
+          createdAtMillis = existing?.createdAtMillis ?: System.currentTimeMillis()
         )
       )
       container.logger.info(
         LogTag.PROXY,
-        "Saved ${protocol.label} endpoint '$cleanLabel' ($host:$port, priority=$priority)."
+        "${if (id > 0L) "Updated" else "Saved"} ${normalized.protocol.label} profile '$cleanLabel' [${normalized.groupName}]."
       )
       onResult(Result.success(Unit))
     }
   }
 
-  fun importFromUri(rawUri: String, onResult: (Result<String>) -> Unit) {
-    val parsed = ProxyUriParser.parse(rawUri).getOrElse {
+  fun importFromRaw(
+    raw: String,
+    sourceType: com.example.domain.model.ProxySourceType,
+    groupName: String,
+    onResult: (Result<String>) -> Unit
+  ) {
+    val parsed = ProxyConfigCodec.parseAny(raw, sourceType).getOrElse {
       onResult(Result.failure(it))
       return
     }
     viewModelScope.launch {
-      val encryptedSecret = parsed.secret?.let {
-        container.credentialVault.encrypt(it).getOrNull()
+      var saved = 0
+      val basePriority = (proxies.value.maxOfOrNull { it.failoverPriority } ?: 0)
+      val cleanGroup = groupName.trim().ifBlank { "Imported" }
+      parsed.forEachIndexed { idx, cfg ->
+        val tagged = cfg.copy(groupName = cleanGroup, sourceType = sourceType)
+        val encryptedJson = container.credentialVault.encrypt(ProxyConfigCodec.toEncryptedJson(tagged)).getOrNull()
+        val rawSec = when (tagged.protocol) {
+          ProxyProtocol.MTPROTO -> tagged.secret
+          ProxyProtocol.WIREGUARD -> tagged.wgPrivateKey
+          ProxyProtocol.VLESS, ProxyProtocol.VMESS -> tagged.uuid
+          else -> tagged.password.ifBlank { tagged.secret }
+        }
+        val encryptedSec = if (rawSec.isNotBlank()) container.credentialVault.encrypt(rawSec).getOrNull() else null
+        container.proxyRepository.saveProxy(
+          ProxyProfileModel(
+            label = tagged.label.ifBlank { "${tagged.protocol.label} ${tagged.host}" },
+            category = tagged.category,
+            protocol = tagged.protocol,
+            host = tagged.host,
+            port = tagged.port,
+            username = tagged.username,
+            secretEncrypted = encryptedSec,
+            hasSecret = tagged.hasAnySecret(),
+            healthStatus = ProxyHealthStatus.UNTESTED,
+            failoverPriority = basePriority + ((idx + 1) * 10),
+            isEnabled = false,
+            groupName = cleanGroup,
+            sourceType = sourceType,
+            configSummary = tagged.toNonSensitiveSummary(),
+            configEncrypted = encryptedJson
+          )
+        )
+        saved++
       }
-      val initialHealth = if (parsed.category == ProxyCategory.TUNNEL) {
-        ProxyHealthStatus.ENGINE_PENDING
-      } else {
-        ProxyHealthStatus.UNTESTED
+      container.logger.info(LogTag.PROXY, "Imported $saved profile(s) via ${sourceType.label} into '$cleanGroup'.")
+      onResult(Result.success("Imported $saved profile(s)"))
+    }
+  }
+
+  fun importFromQrImage(context: Context, uri: Uri, groupName: String, onResult: (Result<String>) -> Unit) {
+    viewModelScope.launch {
+      val decoded = QrCodeDecoder.decodeFromUri(context, uri).getOrElse {
+        onResult(Result.failure(it))
+        return@launch
       }
+      importFromRaw(decoded, com.example.domain.model.ProxySourceType.QR_CODE, groupName, onResult)
+    }
+  }
+
+  fun fetchSubscription(url: String) {
+    _subscriptionLoading.value = true
+    _subscriptionError.value = null
+    _subscriptionPreview.value = emptyList()
+    viewModelScope.launch {
+      SubscriptionFetcher.fetchAndPreview(url)
+        .onSuccess { items ->
+          _subscriptionPreview.value = items
+        }
+        .onFailure { err ->
+          _subscriptionError.value = err.message ?: "Failed to load subscription."
+        }
+      _subscriptionLoading.value = false
+    }
+  }
+
+  fun toggleSubscriptionItem(id: Int) {
+    _subscriptionPreview.value = _subscriptionPreview.value.map {
+      if (it.id == id && it.isValid) it.copy(isSelected = !it.isSelected) else it
+    }
+  }
+
+  fun clearSubscriptionPreview() {
+    _subscriptionPreview.value = emptyList()
+    _subscriptionError.value = null
+    _subscriptionLoading.value = false
+  }
+
+  fun commitSelectedSubscriptionItems(groupName: String, onResult: (Result<String>) -> Unit) {
+    val selected = _subscriptionPreview.value.filter { it.isValid && it.isSelected }.mapNotNull { it.config }
+    if (selected.isEmpty()) {
+      onResult(Result.failure(IllegalArgumentException("Select at least one valid entry to import.")))
+      return
+    }
+    viewModelScope.launch {
+      val basePriority = (proxies.value.maxOfOrNull { it.failoverPriority } ?: 0)
+      val cleanGroup = groupName.trim().ifBlank { "Subscription" }
+      selected.forEachIndexed { idx, cfg ->
+        val tagged = cfg.copy(groupName = cleanGroup, sourceType = com.example.domain.model.ProxySourceType.SUBSCRIPTION)
+        val encJson = container.credentialVault.encrypt(ProxyConfigCodec.toEncryptedJson(tagged)).getOrNull()
+        val rawSec = when (tagged.protocol) {
+          ProxyProtocol.MTPROTO -> tagged.secret
+          ProxyProtocol.WIREGUARD -> tagged.wgPrivateKey
+          ProxyProtocol.VLESS, ProxyProtocol.VMESS -> tagged.uuid
+          else -> tagged.password.ifBlank { tagged.secret }
+        }
+        val encSec = if (rawSec.isNotBlank()) container.credentialVault.encrypt(rawSec).getOrNull() else null
+        container.proxyRepository.saveProxy(
+          ProxyProfileModel(
+            label = tagged.label.ifBlank { "${tagged.protocol.label} ${tagged.host}" },
+            category = tagged.category,
+            protocol = tagged.protocol,
+            host = tagged.host,
+            port = tagged.port,
+            username = tagged.username,
+            secretEncrypted = encSec,
+            hasSecret = tagged.hasAnySecret(),
+            healthStatus = ProxyHealthStatus.UNTESTED,
+            failoverPriority = basePriority + ((idx + 1) * 10),
+            isEnabled = false,
+            groupName = cleanGroup,
+            sourceType = com.example.domain.model.ProxySourceType.SUBSCRIPTION,
+            configSummary = tagged.toNonSensitiveSummary(),
+            configEncrypted = encJson
+          )
+        )
+      }
+      clearSubscriptionPreview()
+      container.logger.info(LogTag.PROXY, "Imported ${selected.size} subscription profile(s) into '$cleanGroup'.")
+      onResult(Result.success("Imported ${selected.size} profile(s)"))
+    }
+  }
+
+  fun duplicateProxy(proxy: ProxyProfileModel, onDone: (String) -> Unit) {
+    viewModelScope.launch {
       container.proxyRepository.saveProxy(
-        ProxyProfileModel(
-          label = parsed.label,
-          category = parsed.category,
-          protocol = parsed.protocol,
-          host = parsed.host,
-          port = parsed.port,
-          username = parsed.username,
-          secretEncrypted = encryptedSecret,
-          hasSecret = encryptedSecret != null,
-          healthStatus = initialHealth,
-          failoverPriority = (proxies.value.maxOfOrNull { it.failoverPriority } ?: 0) + 10,
-          isEnabled = true
+        proxy.copy(
+          id = 0L,
+          label = "${proxy.label} (Copy)",
+          isEnabled = false,
+          isActiveTunnel = false,
+          tdlibProxyId = null,
+          failoverPriority = proxy.failoverPriority + 5,
+          healthStatus = ProxyHealthStatus.UNTESTED,
+          lastLatencyMs = null,
+          lastTestedAtMillis = null,
+          lastError = null
         )
       )
-      container.logger.info(
-        LogTag.PROXY,
-        "Imported ${parsed.protocol.label} profile '${parsed.label}' (${parsed.host}:${parsed.port})."
-      )
-      onResult(Result.success("Imported ${parsed.protocol.label} profile"))
+      onDone("Duplicated '${proxy.label}'")
     }
+  }
+
+  fun exportProxy(proxy: ProxyProfileModel, mode: com.example.domain.model.ProxyExportMode): String {
+    val cfg = decodeProfileForEdit(proxy)
+    return ProxyConfigCodec.toExportText(
+      cfg,
+      includeSecrets = mode == com.example.domain.model.ProxyExportMode.FULL_CREDENTIALS
+    )
   }
 
   fun testProxy(proxy: ProxyProfileModel) {
@@ -766,11 +932,28 @@ class ProxiesViewModel(private val container: AppContainer) : ViewModel() {
     viewModelScope.launch {
       _testingIds.value = _testingIds.value + proxy.id
       container.proxyRepository.updateProbeResult(proxy.id, ProxyHealthStatus.TESTING, null, null)
-      val result = container.proxyEngine.testProxy(proxy)
-      when (result) {
+      when (val result = container.proxyEngine.testProxy(proxy)) {
+        is ProbeResult.TelegramVerified -> {
+          container.proxyRepository.updateProbeResult(
+            proxy.id, ProxyHealthStatus.TELEGRAM_VERIFIED, result.latencyMs, null
+          )
+          container.logger.info(
+            LogTag.PROXY,
+            "Telegram verified '${proxy.label}' (${proxy.protocol.label}) — ${result.latencyMs} ms."
+          )
+        }
+        is ProbeResult.ConfigValid -> {
+          container.proxyRepository.updateProbeResult(
+            proxy.id, ProxyHealthStatus.CONFIG_VALID, result.latencyMs, result.note.ifBlank { null }
+          )
+          container.logger.info(
+            LogTag.PROXY,
+            "Tunnel config valid for '${proxy.label}' (${proxy.protocol.label}): ${result.note}"
+          )
+        }
         is ProbeResult.Reachable -> {
           container.proxyRepository.updateProbeResult(
-            proxy.id, ProxyHealthStatus.REACHABLE, result.latencyMs, null
+            proxy.id, ProxyHealthStatus.REACHABLE, result.latencyMs, result.note
           )
           container.logger.info(
             LogTag.PROXY,
@@ -783,7 +966,7 @@ class ProxiesViewModel(private val container: AppContainer) : ViewModel() {
           )
           container.logger.warn(
             LogTag.PROXY,
-            "TCP probe failed for '${proxy.label}' (${proxy.host}:${proxy.port}): ${result.reason}"
+            "Check failed for '${proxy.label}' (${proxy.host}:${proxy.port}): ${result.reason}"
           )
         }
         is ProbeResult.PendingEngine -> {
@@ -798,13 +981,108 @@ class ProxiesViewModel(private val container: AppContainer) : ViewModel() {
 
   fun testAllTelegramProxies() {
     proxies.value
-      .filter { it.category == ProxyCategory.TELEGRAM_PROXY && it.isEnabled }
+      .filter { it.category == ProxyCategory.TELEGRAM_PROXY }
       .forEach { testProxy(it) }
   }
 
-  fun toggleEnabled(proxy: ProxyProfileModel, enabled: Boolean) {
+  /**
+   * Manual enable/disable only — Phase 5 explicitly excludes automatic proxy rotation.
+   */
+  fun toggleEnabled(proxy: ProxyProfileModel, enabled: Boolean, onMessage: (String) -> Unit = {}) {
     viewModelScope.launch {
-      container.proxyRepository.setEnabled(proxy.id, enabled)
+      if (proxy.category == ProxyCategory.TELEGRAM_PROXY) {
+        if (enabled) {
+          // Disable any previously enabled Telegram proxy in DB so active state stays explicit and manual.
+          proxies.value
+            .filter { it.category == ProxyCategory.TELEGRAM_PROXY && it.isEnabled && it.id != proxy.id }
+            .forEach { container.proxyRepository.setEnabled(it.id, false) }
+          container.proxyRepository.setEnabled(proxy.id, true)
+
+          if (container.tdlibProxyCoordinator.hasAnyTransport()) {
+            val cfg = decodeProfileForEdit(proxy)
+            val secretOrPass = if (proxy.protocol == ProxyProtocol.MTPROTO) cfg.secret else cfg.password
+            container.tdlibProxyCoordinator.applyTelegramProxyManually(
+              existingTdlibId = proxy.tdlibProxyId,
+              protocol = proxy.protocol,
+              host = proxy.host,
+              port = proxy.port,
+              username = proxy.username,
+              secretOrPassword = secretOrPass,
+              comment = proxy.label
+            ).onSuccess { tdId ->
+              container.proxyRepository.updateTdlibProxyId(proxy.id, tdId)
+              onMessage("Enabled ${proxy.protocol.label} proxy in Telegram")
+            }.onFailure { err ->
+              onMessage("Saved enabled locally: ${err.message ?: "TDLib not ready"}")
+            }
+          } else {
+            onMessage("Enabled '${proxy.label}' (connect a Telegram account to apply)")
+          }
+        } else {
+          container.proxyRepository.setEnabled(proxy.id, false)
+          if (container.tdlibProxyCoordinator.hasAnyTransport()) {
+            container.tdlibProxyCoordinator.disableTelegramProxyManually()
+          }
+          onMessage("Disabled '${proxy.label}'")
+        }
+      } else {
+        container.proxyRepository.setEnabled(proxy.id, enabled)
+        if (!enabled && proxy.isActiveTunnel) {
+          container.tunnelEngine.stopTunnel()
+        }
+      }
+    }
+  }
+
+  fun startTunnel(proxy: ProxyProfileModel, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      val res = container.tunnelEngine.startTunnel(proxy)
+      if (res.isSuccess) {
+        container.proxyRepository.setEnabled(proxy.id, true)
+      }
+      onResult(res)
+    }
+  }
+
+  fun stopTunnel(onDone: () -> Unit = {}) {
+    viewModelScope.launch {
+      container.tunnelEngine.stopTunnel()
+      onDone()
+    }
+  }
+
+  fun saveTunnelNetworkSettings(
+    ipv6Enabled: Boolean,
+    primaryDns: String,
+    fallbackDns: String,
+    mtu: Int,
+    onResult: (Result<Unit>) -> Unit
+  ) {
+    val pDns = ProxyConfigCodec.validateDnsServer(primaryDns).getOrElse {
+      onResult(Result.failure(it))
+      return
+    }
+    val fDns = if (fallbackDns.isNotBlank()) {
+      ProxyConfigCodec.validateDnsServer(fallbackDns).getOrElse {
+        onResult(Result.failure(it))
+        return
+      }
+    } else ""
+    viewModelScope.launch {
+      val current = settings.value
+      container.settingsRepository.update(
+        current.copy(
+          tunnelIpv6Enabled = ipv6Enabled,
+          tunnelPrimaryDns = pDns,
+          tunnelFallbackDns = fDns,
+          tunnelMtu = mtu.coerceIn(1280, 1500)
+        )
+      )
+      container.logger.info(
+        LogTag.PROXY,
+        "Saved tunnel network settings (IPv6=$ipv6Enabled, DNS=$pDns${if (fDns.isNotBlank()) ", $fDns" else ""}, MTU=${mtu.coerceIn(1280, 1500)})."
+      )
+      onResult(Result.success(Unit))
     }
   }
 
@@ -817,6 +1095,12 @@ class ProxiesViewModel(private val container: AppContainer) : ViewModel() {
 
   fun deleteProxy(proxy: ProxyProfileModel) {
     viewModelScope.launch {
+      if (proxy.isActiveTunnel) {
+        container.tunnelEngine.stopTunnel()
+      }
+      proxy.tdlibProxyId?.let { tdId ->
+        if (tdId > 0) container.tdlibProxyCoordinator.removeTelegramProxyManually(tdId)
+      }
       container.proxyRepository.deleteProxy(proxy.id)
       container.logger.info(LogTag.PROXY, "Deleted proxy profile '${proxy.label}'.")
     }

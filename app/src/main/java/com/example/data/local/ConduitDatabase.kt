@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     DailyStatEntity::class,
     AppSettingEntity::class
   ],
-  version = 5,
+  version = 6,
   exportSchema = false
 )
 abstract class ConduitDatabase : RoomDatabase() {
@@ -101,6 +101,22 @@ abstract class ConduitDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `groupName` TEXT NOT NULL DEFAULT 'Default'")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `sourceType` TEXT NOT NULL DEFAULT 'MANUAL'")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `configSummary` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `configMetadataJson` TEXT")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `configEncrypted` TEXT")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `subscriptionUrlEncrypted` TEXT")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `tdlibProxyId` INTEGER")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `isActiveTunnel` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `updatedAtMillis` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("UPDATE `proxies` SET `updatedAtMillis` = `createdAtMillis` WHERE `updatedAtMillis` = 0")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_proxies_groupName` ON `proxies` (`groupName`)")
+      }
+    }
+
     @Volatile
     private var instance: ConduitDatabase? = null
 
@@ -111,7 +127,7 @@ abstract class ConduitDatabase : RoomDatabase() {
           ConduitDatabase::class.java,
           DB_NAME
         )
-          .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+          .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
           .build()
           .also { instance = it }
       }

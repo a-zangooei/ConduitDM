@@ -27,9 +27,9 @@ import com.example.domain.repository.ProxyRepositoryContract
 import com.example.domain.repository.ScheduleRepositoryContract
 import com.example.domain.repository.SettingsRepositoryContract
 import com.example.domain.repository.StatsRepositoryContract
-import com.example.engine.Phase1TunnelEngine
-import com.example.engine.TcpProxyProbe
+import com.example.engine.CompositeProxyEngine
 import com.example.engine.TdlibEngineManager
+import com.example.engine.proxy.SingBoxTunnelEngine
 import com.example.engine.download.ConduitDownloadEngine
 import com.example.engine.download.TelegramFileGateway
 import com.example.monitoring.ConduitLogger
@@ -117,8 +117,21 @@ class AppContainer(application: Application) {
     }
   )
 
-  val proxyEngine: ProxyEngine = TcpProxyProbe()
-  val tunnelEngine: TunnelEngine = Phase1TunnelEngine()
+  val singBoxTunnelEngine = SingBoxTunnelEngine(
+    context = appContext,
+    proxyRepository = proxyRepository,
+    settingsRepository = settingsRepository,
+    secretCipher = credentialVault,
+    logger = logger
+  )
+  val tunnelEngine: TunnelEngine = singBoxTunnelEngine
+  val proxyEngine: ProxyEngine = CompositeProxyEngine(
+    tdlibManager = tdlibManager,
+    secretCipher = credentialVault,
+    tunnelEngine = singBoxTunnelEngine,
+    settingsRepository = settingsRepository
+  )
+  val tdlibProxyCoordinator: TdlibEngineManager = tdlibManager
 
   fun restoreSessionsAsync() {
     appScope.launch {
@@ -135,9 +148,17 @@ class AppContainer(application: Application) {
     }
   }
 
+  fun reconcileTunnelAsync() {
+    appScope.launch {
+      runCatching { tunnelEngine.reconcileAfterRestart() }
+        .onFailure { logger.warn(LogTag.PROXY, "Tunnel reconcile skipped: ${it.javaClass.simpleName}") }
+    }
+  }
+
   fun release() {
     networkMonitor.close()
     appScope.launch {
+      runCatching { tunnelEngine.stopTunnel() }
       runCatching { downloadEngine.shutdown() }
       runCatching { telegramEngine.shutdown() }
     }
@@ -153,10 +174,11 @@ class ConduitApplication : Application() {
     container = AppContainer(this)
     container.logger.info(
       LogTag.ENGINE,
-      "Conduit DM Phase 3 initialized (TDLib 1.8.72, DB v4, chunk download engine active, sing-box Phase 4 pending)."
+      "Conduit DM Phase 5 initialized (TDLib 1.8.72, libbox 2.1.6, DB v6, per-app VpnService active)."
     )
     container.restoreSessionsAsync()
     container.reconcileDownloadsAsync()
+    container.reconcileTunnelAsync()
   }
 
   override fun onTerminate() {

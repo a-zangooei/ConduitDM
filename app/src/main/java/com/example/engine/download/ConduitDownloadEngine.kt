@@ -90,6 +90,7 @@ class ConduitDownloadEngine(
   private val taskConcurrencyControllers = ConcurrentHashMap<Long, DynamicConcurrencyController>()
   private val globalRateLimiter = TokenBucketRateLimiter(0L)
   private val maxChunkRetries = 3
+  @Volatile private var isShutDown = false
 
   private val _readiness = MutableStateFlow(
     EngineReadiness(
@@ -372,6 +373,7 @@ class ConduitDownloadEngine(
   }
 
   override suspend fun shutdown() {
+    isShutDown = true
     val running = activeJobs.values.toList()
     activeJobs.clear()
     taskRateLimiters.clear()
@@ -382,7 +384,9 @@ class ConduitDownloadEngine(
   }
 
   private suspend fun dispatchPendingTasks() {
+    if (isShutDown || !engineScope.isActive) return
     schedulerMutex.withLock {
+      if (isShutDown || !engineScope.isActive) return
       val settings = currentSettings()
       _isQueuePaused.value = settings.queuePaused
       globalRateLimiter.updateLimitBytesPerSecond(settings.globalSpeedLimitKbps * 1024L)
@@ -409,7 +413,16 @@ class ConduitDownloadEngine(
           taskRateLimiters.remove(task.id)
           taskConcurrencyControllers.remove(task.id)
           refreshActiveFlag()
-          engineScope.launch { dispatchPendingTasks() }
+          if (!isShutDown && engineScope.isActive) {
+            engineScope.launch {
+              runCatching { dispatchPendingTasks() }
+                .onFailure { err ->
+                  if (err !is CancellationException && !isShutDown) {
+                    logger?.warn(LogTag.DOWNLOAD, "Queue re-dispatch skipped: ${err.javaClass.simpleName}")
+                  }
+                }
+            }
+          }
         }
       }
       refreshActiveFlag()

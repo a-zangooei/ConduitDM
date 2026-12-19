@@ -401,6 +401,58 @@ class TdlibEngineManager(
     return transport.deleteCachedFile(fileId)
   }
 
+  fun hasAnyTransport(): Boolean = transports.isNotEmpty()
+
+  suspend fun testTelegramProxy(
+    protocol: com.example.domain.model.ProxyProtocol,
+    host: String,
+    port: Int,
+    username: String,
+    secretOrPassword: String,
+    timeoutMs: Int
+  ): Result<Long> {
+    val transport = transports.values.firstOrNull()
+      ?: return Result.failure(IllegalStateException("No active TDLib session available for Telegram proxy check."))
+    return transport.testTelegramProxy(protocol, host, port, username, secretOrPassword, timeoutMs)
+  }
+
+  suspend fun applyTelegramProxyManually(
+    existingTdlibId: Int?,
+    protocol: com.example.domain.model.ProxyProtocol,
+    host: String,
+    port: Int,
+    username: String,
+    secretOrPassword: String,
+    comment: String
+  ): Result<Int> {
+    val activeTransports = transports.values.toList()
+    if (activeTransports.isEmpty()) {
+      return Result.failure(IllegalStateException("Connect a Telegram account before enabling a Telegram proxy."))
+    }
+    var lastId = existingTdlibId ?: 0
+    var lastFailure: Throwable? = null
+    activeTransports.forEach { transport ->
+      transport.addOrUpdateProxy(existingTdlibId, protocol, host, port, username, secretOrPassword, true, comment)
+        .onSuccess { lastId = it }
+        .onFailure { lastFailure = it }
+    }
+    return if (lastId > 0) Result.success(lastId)
+    else Result.failure(lastFailure ?: IllegalStateException("Failed to apply Telegram proxy."))
+  }
+
+  suspend fun disableTelegramProxyManually(): Result<Unit> {
+    val activeTransports = transports.values.toList()
+    activeTransports.forEach { runCatching { it.disableProxy() } }
+    return Result.success(Unit)
+  }
+
+  suspend fun removeTelegramProxyManually(tdlibProxyId: Int): Result<Unit> {
+    if (tdlibProxyId <= 0) return Result.success(Unit)
+    val activeTransports = transports.values.toList()
+    activeTransports.forEach { runCatching { it.removeProxy(tdlibProxyId) } }
+    return Result.success(Unit)
+  }
+
   private fun reportTransportFailure(accountId: Long, error: Throwable) {
     val parsed = if (error is TdlibRealTransport.TdApiException) {
       parseTdlibError(error.code, error.rawMessage)

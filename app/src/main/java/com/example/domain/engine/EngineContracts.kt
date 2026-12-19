@@ -79,6 +79,8 @@ interface ProxyEngine {
  */
 interface TunnelEngine {
   val readiness: StateFlow<EngineReadiness>
+  val tunnelState: StateFlow<com.example.domain.model.TunnelState>
   suspend fun startTunnel(profile: ProxyProfileModel): Result<Unit>
   suspend fun stopTunnel(): Result<Unit>
+  suspend fun reconcileAfterRestart() = Unit
 }

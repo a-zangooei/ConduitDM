@@ -112,7 +112,7 @@ data class DownloadChunkEntity(
 
 @Entity(
   tableName = "proxies",
-  indices = [Index("category"), Index("failoverPriority")]
+  indices = [Index("category"), Index("failoverPriority"), Index("groupName")]
 )
 data class ProxyProfileEntity(
   @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -130,7 +130,16 @@ data class ProxyProfileEntity(
   val lastError: String?,
   val failoverPriority: Int,
   val isEnabled: Boolean,
-  val createdAtMillis: Long
+  val groupName: String = "Default",
+  val sourceType: String = "MANUAL",
+  val configSummary: String = "",
+  val configMetadataJson: String? = null,
+  val configEncrypted: String? = null,
+  val subscriptionUrlEncrypted: String? = null,
+  val tdlibProxyId: Int? = null,
+  val isActiveTunnel: Boolean = false,
+  val createdAtMillis: Long,
+  val updatedAtMillis: Long = createdAtMillis
 )
 
 @Entity(tableName = "schedules")

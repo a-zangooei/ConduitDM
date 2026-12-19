@@ -423,6 +423,92 @@ class ConduitDatabaseTest {
     }
     helper.close()
   }
+
+  @Test
+  fun migration5To6_addsPhase5ProxyColumnsAndIndex() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val helper = FrameworkSQLiteOpenHelperFactory().create(
+      SupportSQLiteOpenHelper.Configuration.builder(context)
+        .name(null)
+        .callback(object : SupportSQLiteOpenHelper.Callback(5) {
+          override fun onCreate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+              """
+              CREATE TABLE IF NOT EXISTS `proxies` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `label` TEXT NOT NULL,
+                `category` TEXT NOT NULL,
+                `protocol` TEXT NOT NULL,
+                `host` TEXT NOT NULL,
+                `port` INTEGER NOT NULL,
+                `username` TEXT NOT NULL,
+                `secretEncrypted` TEXT,
+                `hasSecret` INTEGER NOT NULL,
+                `lastLatencyMs` INTEGER,
+                `healthStatus` TEXT NOT NULL,
+                `lastTestedAtMillis` INTEGER,
+                `lastError` TEXT,
+                `failoverPriority` INTEGER NOT NULL,
+                `isEnabled` INTEGER NOT NULL,
+                `createdAtMillis` INTEGER NOT NULL
+              )
+              """.trimIndent()
+            )
+            db.execSQL(
+              """
+              INSERT INTO `proxies` (
+                `id`, `label`, `category`, `protocol`, `host`, `port`, `username`,
+                `secretEncrypted`, `hasSecret`, `lastLatencyMs`, `healthStatus`,
+                `lastTestedAtMillis`, `lastError`, `failoverPriority`, `isEnabled`, `createdAtMillis`
+              ) VALUES (
+                3, 'Legacy SOCKS', 'TELEGRAM_PROXY', 'SOCKS5', '203.0.113.10', 1080, 'u',
+                NULL, 0, 40, 'REACHABLE',
+                1700000001000, NULL, 10, 1, 1700000000000
+              )
+              """.trimIndent()
+            )
+          }
+
+          override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        })
+        .build()
+    )
+    val sqliteDb = helper.writableDatabase
+    ConduitDatabase.MIGRATION_5_6.migrate(sqliteDb)
+
+    val cols = mutableSetOf<String>()
+    sqliteDb.query("PRAGMA table_info(`proxies`)").use { cursor ->
+      val idx = cursor.getColumnIndex("name")
+      while (cursor.moveToNext()) cols += cursor.getString(idx)
+    }
+    listOf(
+      "groupName",
+      "sourceType",
+      "configSummary",
+      "configMetadataJson",
+      "configEncrypted",
+      "subscriptionUrlEncrypted",
+      "tdlibProxyId",
+      "isActiveTunnel",
+      "updatedAtMillis"
+    ).forEach { expected ->
+      assertTrue("Missing proxies column $expected after MIGRATION_5_6", expected in cols)
+    }
+
+    sqliteDb.query(
+      "SELECT `groupName`, `sourceType`, `isActiveTunnel`, `updatedAtMillis`, `label` FROM `proxies` WHERE `id` = 3"
+    ).use { cursor ->
+      assertTrue(cursor.moveToFirst())
+      assertEquals("Default", cursor.getString(0))
+      assertEquals("MANUAL", cursor.getString(1))
+      assertEquals(0, cursor.getInt(2))
+      assertEquals(1700000000000L, cursor.getLong(3))
+      assertEquals("Legacy SOCKS", cursor.getString(4))
+    }
+
+    sqliteDb.query("SELECT name FROM sqlite_master WHERE type='index' AND name='index_proxies_groupName'").use { cursor ->
+      assertTrue("index_proxies_groupName must exist after MIGRATION_5_6", cursor.moveToFirst())
+    }
+    helper.close()
+  }
 }
-
-

@@ -249,13 +249,16 @@ interface ProxyDao {
   @Query("SELECT * FROM proxies ORDER BY failoverPriority ASC, createdAtMillis DESC")
   fun observeAll(): Flow<List<ProxyProfileEntity>>
 
+  @Query("SELECT * FROM proxies WHERE id = :id LIMIT 1")
+  suspend fun getById(id: Long): ProxyProfileEntity?
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(entity: ProxyProfileEntity): Long
 
   @Update
   suspend fun update(entity: ProxyProfileEntity)
 
-  @Query("UPDATE proxies SET healthStatus = :status, lastLatencyMs = :latencyMs, lastTestedAtMillis = :testedAt, lastError = :error WHERE id = :id")
+  @Query("UPDATE proxies SET healthStatus = :status, lastLatencyMs = :latencyMs, lastTestedAtMillis = :testedAt, lastError = :error, updatedAtMillis = :testedAt WHERE id = :id")
   suspend fun updateProbeResult(
     id: Long,
     status: String,
@@ -264,11 +267,20 @@ interface ProxyDao {
     error: String?
   )
 
-  @Query("UPDATE proxies SET isEnabled = :enabled WHERE id = :id")
-  suspend fun setEnabled(id: Long, enabled: Boolean)
+  @Query("UPDATE proxies SET isEnabled = :enabled, updatedAtMillis = :updatedAt WHERE id = :id")
+  suspend fun setEnabled(id: Long, enabled: Boolean, updatedAt: Long = System.currentTimeMillis())
 
-  @Query("UPDATE proxies SET failoverPriority = :priority WHERE id = :id")
-  suspend fun updatePriority(id: Long, priority: Int)
+  @Query("UPDATE proxies SET failoverPriority = :priority, updatedAtMillis = :updatedAt WHERE id = :id")
+  suspend fun updatePriority(id: Long, priority: Int, updatedAt: Long = System.currentTimeMillis())
+
+  @Query("UPDATE proxies SET tdlibProxyId = :tdlibProxyId, updatedAtMillis = :updatedAt WHERE id = :id")
+  suspend fun updateTdlibProxyId(id: Long, tdlibProxyId: Int?, updatedAt: Long = System.currentTimeMillis())
+
+  @Query("UPDATE proxies SET isActiveTunnel = (id = :id), updatedAtMillis = :updatedAt")
+  suspend fun setActiveTunnel(id: Long, updatedAt: Long = System.currentTimeMillis())
+
+  @Query("UPDATE proxies SET isActiveTunnel = 0, updatedAtMillis = :updatedAt WHERE isActiveTunnel = 1")
+  suspend fun clearAllActiveTunnels(updatedAt: Long = System.currentTimeMillis())
 
   @Query("DELETE FROM proxies WHERE id = :id")
   suspend fun deleteById(id: Long)

@@ -28,11 +28,12 @@
 - Added `DuplicateDetector` (`uniqueFileId` → optional local SHA-256 → conservative size+MIME; never filename alone) with default Warn & Prompt (`Skip` / `Download Anyway`).
 - Registered non-exported `FileProvider` for Open/Share, added File Manager search/filter/details and safe orphaned `.part` cleanup (**45 / 45 tests passing**).
 
-## Phase 5 — Embedded Tunnel Engine (`sing-box`) & Routing (Pending — Not Started)
-- **Decision Gate:** Review **GNU GPLv3** compliance and ~20–40+ MB `libbox.aar` binary impact before writing code.
-- Integrate `libbox.aar` with Android `VpnService` (TUN interface routing strictly for Conduit DM or user-selected scope).
-- Apply Telegram proxy routing (`MTProto`, `SOCKS5`, `HTTP`, `HTTPS`) with automatic failover inside active TDLib sessions.
-- Enable full tunnel configuration import & live testing for VLESS, VMess, Shadowsocks, Trojan, Hysteria2, TUIC, and WireGuard.
+## Phase 5 — Embedded Proxy & Tunnel Engine (Completed)
+- Integrated prebuilt Maven `net.clever-vpn:libbox-android:2.1.6` (`sing-box` core, **GNU GPLv3**, 4 ABIs, 16 KB aligned, 0 transitive deps) with explicit GPLv3 disclosure in Settings and `THIRD_PARTY_LICENSES.md`.
+- Implemented real TDLib proxy adapters (`MTProto`, `SOCKS5`, `HTTP`, `HTTPS`) tested against Telegram (`PingProxy` / `TestProxy`) and manually applied (`AddProxy` / `EditProxy` / `EnableProxy` / `DisableProxy` / `RemoveProxy`).
+- Implemented non-exported `ConduitVpnService` (`BIND_VPN_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`) routing **only Conduit DM traffic** by default (`addAllowedApplication`), with `VpnService.protect(fd)`, dual-stack IPv4/IPv6, and configurable DNS/MTU.
+- Added full parsing, validation, storage encryption (`MIGRATION_5_6`, Room **v6**), and UI CRUD/import/export for all 4 Telegram proxies and all 7 tunnel protocols (`VLESS`, `VMess`, `Shadowsocks`, `Trojan`, `Hysteria2`, `TUIC`, `WireGuard`) including Photo Picker QR image import and hardened HTTPS-only subscription preview.
+- Explicitly excluded automatic proxy rotation/failover (manual routing only in Phase 5).
 
 ## Phase 6 — Production Hardening & Release Testing (Planned)
 - Room `exportSchema = true` snapshot verification.

@@ -5,9 +5,12 @@
 - **Language:** Kotlin 2.4.21
 - **Android Gradle Plugin (AGP):** 9.1.1 (built-in Kotlin support)
 - **UI Framework:** Jetpack Compose (BOM 2026.06.01) + Material 3
-- **Annotation Processing:** KSP 2.3.14 (Room **2.7.0**, schema **v5**)
+- **Annotation Processing:** KSP 2.3.14 (Room **2.7.0**, schema **v6**)
 - **Background Recovery:** AndroidX WorkManager `2.10.0` (`androidx.work:work-runtime-ktx`)
-- **Native / Core Engines:** TDLib `1.8.72` (`io.github.tdlib-android:core:0.1.6`), ZXing `com.google.zxing:core:3.5.4`
+- **Native / Core Engines:**
+  - TDLib `1.8.72` (`io.github.tdlib-android:core:0.1.6`, Boost Software License 1.0)
+  - **`libbox` / `sing-box`** (`net.clever-vpn:libbox-android:2.1.6`, **GNU GPLv3**, 0 transitive deps, `minSdkVersion="23"`)
+  - ZXing `com.google.zxing:core:3.5.4` (Apache 2.0)
 - **SDK Targets:** `minSdk = 26`, `compileSdk = 37`, `targetSdk = 37`
 - **Java Compatibility:** Java 11
 - **Application ID:** `com.aistudio.conduitdm.kxvptr`
@@ -17,7 +20,13 @@
 
 - JDK 17+ (managed by Gradle toolchain resolver)
 - Android SDK with API 37 platform installed (`ANDROID_SDK_ROOT` configured)
-- No Python, Go, Node.js, Termux, or local NDK compilation required (TDLib ships prebuilt 16 KB page-aligned native libraries across 4 ABIs).
+- No Python, Go, Node.js, Termux, or local NDK compilation required (both TDLib and `libbox` ship prebuilt **16 KB page-aligned** native libraries across 4 ABIs: `armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64`).
+
+## Binary Size Impact (`libbox-android:2.1.6`)
+
+- The universal `net.clever-vpn:libbox-android:2.1.6` AAR is **~72 MB** (`~50–56 MB` `.so` per ABI uncompressed inside the AAR).
+- All `LOAD` segments on `arm64-v8a` and `x86_64` were verified aligned to **`0x4000` (16 KB)** for Android 15/16+ page-size compliance.
+- **Release Optimization Note:** For store distribution, build an **Android App Bundle (AAB)** (`./gradlew :app:bundleRelease`) so Play serves only the target device's ABI instead of all 4 ABIs in a single universal APK.
 
 ## Build Commands
 
@@ -33,7 +42,7 @@ Run from repository root:
 
 ## Phase Notes
 
-- **Phase 2 (Active):** `io.github.tdlib-android:core:0.1.6` (`libtdjson.so` / `libtdjni.so` for `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) and `com.google.zxing:core:3.5.4` are integrated with `minSdk = 26` and ProGuard keep rules in `app/proguard-rules.pro`.
+- **Phase 2 (Active):** `io.github.tdlib-android:core:0.1.6` (`libtdjson.so` / `libtdjni.so` for 4 ABIs) and `com.google.zxing:core:3.5.4` are integrated with `minSdk = 26` and ProGuard keep rules in `app/proguard-rules.pro`.
 - **Phase 3 (Active):** `androidx.work:work-runtime-ktx:2.10.0` powers constrained `DownloadRecoveryWorker` reconciliation. `DownloadForegroundService` is declared with `android:foregroundServiceType="dataSync"`. `ReadFilePart` uses TDLib `1.8.72` signature `(fileId: Int, offset: Long, count: Long) -> TdApi.Data`.
-- **Phase 4 (Active):** Zero new third-party dependencies added. Adds non-exported `androidx.core.content.FileProvider` (`res/xml/file_paths.xml`), Room `MIGRATION_4_5` (v5), and SAF `OpenDocumentTree` persistable copy hooks.
-- **Future (`sing-box` `libbox.aar`):** Requires explicit GPLv3 license review and building/placing a verified `libbox.aar` artifact before starting.
+- **Phase 4 (Active):** Non-exported `androidx.core.content.FileProvider` (`res/xml/file_paths.xml`), Room `MIGRATION_4_5` (v5), and SAF `OpenDocumentTree` persistable copy hooks.
+- **Phase 5 (Active):** Added `net.clever-vpn:libbox-android:2.1.6` (GNU GPLv3), non-exported `ConduitVpnService` (`BIND_VPN_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`), Room `MIGRATION_5_6` (v6), `ProxyConfigCodec`, `SingBoxConfigBuilder`, `SubscriptionFetcher`, `QrCodeDecoder` (Photo Picker), and TDLib proxy adapters (`AddProxy`/`EditProxy`/`EnableProxy`/`DisableProxy`/`RemoveProxy`/`TestProxy`/`PingProxy`). Fork-specific CRM/provider APIs inside `libbox-android` are strictly never called.

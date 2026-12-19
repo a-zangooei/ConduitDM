@@ -2,6 +2,16 @@
 
 All notable changes to **Conduit DM** are documented here.
 
+## [5.0.0-phase5] — 2026-12-19
+
+### Added
+- **TDLib Telegram Proxy Adapters**: Implemented real `AddProxy`, `EditProxy`, `EnableProxy`, `DisableProxy`, `RemoveProxy`, `TestProxy`, and `PingProxy` adapters in `TdlibRealTransport` & `TdlibEngineManager` supporting `MTProto`, `SOCKS5`, `HTTP`, and `HTTPS` proxies with live Telegram verification (`TELEGRAM_VERIFIED`).
+- **Embedded `libbox` Native Tunnel Engine**: Integrated `net.clever-vpn:libbox-android:2.1.6` (`sing-box` core, **GNU GPLv3**, 4 ABIs, 16 KB aligned, 0 transitive deps) via `SingBoxTunnelEngine` and `SingBoxConfigBuilder` supporting `VLESS`, `VMess`, `Shadowsocks`, `Trojan`, `Hysteria2`, `TUIC`, and `WireGuard`.
+- **Per-App `VpnService` Integration**: Added non-exported `ConduitVpnService` (`BIND_VPN_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`) routing **only Conduit DM traffic** by default via `addAllowedApplication`, with `VpnService.protect(fd)` loop prevention, persistent Stop-capable notification, dual-stack IPv4+IPv6, configurable DNS/MTU, and restart state reconciliation (`TunnelRuntimeBus`).
+- **Configuration Import, Export & Encryption**: Added `ProxyConfigCodec` (all 11 protocols, `sing-box` JSON files, WireGuard `.conf` INI, Base64 lists, redacted vs full credential export, strict validation rejecting script markers), `QrCodeDecoder` (zero-permission Photo Picker QR image decoding), and hardened HTTPS-only `SubscriptionFetcher` (blocking private/loopback targets & bounded redirects) with Keystore-encrypted payload persistence in Room **v6** (`MIGRATION_5_6`).
+- **Proxy Management UI & Settings**: Added full CRUD (`AddEditProxyDialog`), 4-tab import (`ImportProxyDialog`), `ExportProxyDialog`, `TunnelNetworkDialog`, grouping, search, duplicate, manual enable/disable/connect controls (`ProxiesScreen`), `DashboardScreen` tunnel telemetry, TopAppBar `P5` badge, and GPLv3 / manual-only disclosures in `SettingsScreen`. Intentionally excluded automatic proxy rotation.
+- **Tests & Docs**: Added `ConduitProxyTunnelTest` (10 tests) and `migration5To6_addsPhase5ProxyColumnsAndIndex` in `ConduitDatabaseTest` (**56 / 56 tests passing**), and updated `SECURITY.md`, `BUILD.md`, `THIRD_PARTY_LICENSES.md`, `DEVELOPMENT_STATUS.md`, `ARCHITECTURE.md`, `TESTING.md`, `ROADMAP.md`, and `README.md`.
+
 ## [4.0.0-phase4] — 2026-12-19
 
 ### Added

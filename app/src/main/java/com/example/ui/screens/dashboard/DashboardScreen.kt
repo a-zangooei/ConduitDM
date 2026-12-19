@@ -86,13 +86,17 @@ fun DashboardScreen(
   val proxies by viewModel.proxies.collectAsStateWithLifecycle()
   val schedules by viewModel.schedules.collectAsStateWithLifecycle()
 
+  val tunnelState by viewModel.tunnelState.collectAsStateWithLifecycle()
+
   val semantic = ConduitThemeExtras.colors
   val activeDownloads = downloads.count { it.status == DownloadStatus.ACTIVE || it.status == DownloadStatus.PREPARING }
   val queuedCount = downloads.count { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.ACTIVE }
   val pausedCount = downloads.count { it.status == DownloadStatus.PAUSED }
   val completedCount = downloads.count { it.status == DownloadStatus.COMPLETED }
   val aggregateSpeedBps = liveMetrics.values.sumOf { it.bytesPerSecond }
-  val reachableProxies = proxies.count { it.healthStatus == ProxyHealthStatus.REACHABLE }
+  val reachableProxies = proxies.count {
+    it.healthStatus == ProxyHealthStatus.REACHABLE || it.healthStatus == ProxyHealthStatus.TELEGRAM_VERIFIED
+  }
   val tgProxies = proxies.count { it.category == ProxyCategory.TELEGRAM_PROXY }
   val activeScheduleNow = schedules.any {
     it.isEnabled && ScheduleEvaluator.isWindowActiveNow(it.startMinuteOfDay, it.endMinuteOfDay, it.daysOfWeekMask)
@@ -136,7 +140,7 @@ fun DashboardScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
               StatusPill(
-                text = "PHASE 4 · MANAGER",
+                text = "PHASE 5 · PROXY & TUNNEL",
                 tone = PillTone.PRIMARY,
                 showDot = true
               )
@@ -165,7 +169,7 @@ fun DashboardScreen(
           )
           Spacer(modifier = Modifier.height(4.dp))
           Text(
-            text = "Fair age-boosted queue, live speed and concurrency limits, category subfolders with optional SAF copies, duplicate guard, FileProvider open/share, and Room DB v5 recovery are active.",
+            text = "TDLib 1.8.72 proxy adapters, embedded libbox 2.1.6 per-app VpnService tunnel (dual-stack IPv4/IPv6 + custom DNS), fair download queue, and Room DB v6 are active.",
             style = MaterialTheme.typography.bodyMedium,
             color = semantic.mutedText
           )
@@ -211,11 +215,15 @@ fun DashboardScreen(
             modifier = Modifier.weight(1f)
           )
           MetricTile(
-            label = "Proxies",
-            value = "$reachableProxies/$tgProxies",
-            subtitle = if (tgProxies == 0) "None configured" else "TCP reachable",
+            label = "Proxy / Tunnel",
+            value = if (tunnelState is com.example.domain.model.TunnelState.Connected) "TUN" else "$reachableProxies/$tgProxies",
+            subtitle = if (tunnelState is com.example.domain.model.TunnelState.Connected) {
+              (tunnelState as com.example.domain.model.TunnelState.Connected).protocol.label
+            } else if (tgProxies == 0) "Direct mode" else "Verified / total",
             icon = Icons.Filled.Lan,
-            accent = if (reachableProxies > 0) semantic.success else MaterialTheme.colorScheme.primary,
+            accent = if (tunnelState is com.example.domain.model.TunnelState.Connected || reachableProxies > 0) {
+              semantic.success
+            } else MaterialTheme.colorScheme.primary,
             modifier = Modifier.weight(1f)
           )
         }

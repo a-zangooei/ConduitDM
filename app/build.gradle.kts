@@ -120,6 +120,7 @@ dependencies {
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.tdlib.android.core)
   implementation(libs.zxing.core)
+  implementation(libs.libbox.android)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

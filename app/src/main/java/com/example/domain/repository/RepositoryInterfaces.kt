@@ -98,10 +98,14 @@ interface DownloadHistoryRepositoryContract {
 
 interface ProxyRepositoryContract {
   val proxies: Flow<List<ProxyProfileModel>>
+  suspend fun getById(id: Long): ProxyProfileModel?
   suspend fun saveProxy(proxy: ProxyProfileModel): Long
   suspend fun updateProbeResult(id: Long, status: ProxyHealthStatus, latencyMs: Long?, error: String?)
   suspend fun setEnabled(id: Long, enabled: Boolean)
   suspend fun updatePriority(id: Long, priority: Int)
+  suspend fun updateTdlibProxyId(id: Long, tdlibProxyId: Int?)
+  suspend fun setActiveTunnel(id: Long)
+  suspend fun clearAllActiveTunnels()
   suspend fun deleteProxy(id: Long)
 }
 

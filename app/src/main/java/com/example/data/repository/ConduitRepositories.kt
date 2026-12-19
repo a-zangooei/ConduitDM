@@ -37,6 +37,7 @@ import com.example.domain.model.ProxyCategory
 import com.example.domain.model.ProxyHealthStatus
 import com.example.domain.model.ProxyProfileModel
 import com.example.domain.model.ProxyProtocol
+import com.example.domain.model.ProxySourceType
 import com.example.domain.model.RetryBackoffMode
 import com.example.domain.model.ScheduleRuleModel
 import com.example.domain.model.TelegramAccountModel
@@ -441,29 +442,13 @@ class DownloadHistoryRepository(
 
 class ProxyRepository(private val proxyDao: ProxyDao) : ProxyRepositoryContract {
   override val proxies: Flow<List<ProxyProfileModel>> = proxyDao.observeAll().map { list ->
-    list.map {
-      ProxyProfileModel(
-        id = it.id,
-        label = it.label,
-        category = enumOrDefault(it.category, ProxyCategory.TELEGRAM_PROXY),
-        protocol = enumOrDefault(it.protocol, ProxyProtocol.SOCKS5),
-        host = it.host,
-        port = it.port,
-        username = it.username,
-        secretEncrypted = it.secretEncrypted,
-        hasSecret = it.hasSecret,
-        lastLatencyMs = it.lastLatencyMs,
-        healthStatus = enumOrDefault(it.healthStatus, ProxyHealthStatus.UNTESTED),
-        lastTestedAtMillis = it.lastTestedAtMillis,
-        lastError = it.lastError,
-        failoverPriority = it.failoverPriority,
-        isEnabled = it.isEnabled,
-        createdAtMillis = it.createdAtMillis
-      )
-    }
+    list.map { it.toDomain() }
   }
 
+  override suspend fun getById(id: Long): ProxyProfileModel? = proxyDao.getById(id)?.toDomain()
+
   override suspend fun saveProxy(proxy: ProxyProfileModel): Long {
+    val now = System.currentTimeMillis()
     val entity = ProxyProfileEntity(
       id = proxy.id,
       label = proxy.label,
@@ -480,7 +465,16 @@ class ProxyRepository(private val proxyDao: ProxyDao) : ProxyRepositoryContract 
       lastError = proxy.lastError,
       failoverPriority = proxy.failoverPriority,
       isEnabled = proxy.isEnabled,
-      createdAtMillis = proxy.createdAtMillis
+      groupName = proxy.groupName.ifBlank { "Default" },
+      sourceType = proxy.sourceType.name,
+      configSummary = proxy.configSummary,
+      configMetadataJson = proxy.configMetadataJson,
+      configEncrypted = proxy.configEncrypted,
+      subscriptionUrlEncrypted = proxy.subscriptionUrlEncrypted,
+      tdlibProxyId = proxy.tdlibProxyId,
+      isActiveTunnel = proxy.isActiveTunnel,
+      createdAtMillis = if (proxy.id == 0L) now else proxy.createdAtMillis,
+      updatedAtMillis = now
     )
     return if (proxy.id == 0L) proxyDao.insert(entity)
     else {
@@ -500,7 +494,42 @@ class ProxyRepository(private val proxyDao: ProxyDao) : ProxyRepositoryContract 
 
   override suspend fun updatePriority(id: Long, priority: Int) = proxyDao.updatePriority(id, priority)
 
+  override suspend fun updateTdlibProxyId(id: Long, tdlibProxyId: Int?) =
+    proxyDao.updateTdlibProxyId(id, tdlibProxyId)
+
+  override suspend fun setActiveTunnel(id: Long) = proxyDao.setActiveTunnel(id)
+
+  override suspend fun clearAllActiveTunnels() = proxyDao.clearAllActiveTunnels()
+
   override suspend fun deleteProxy(id: Long) = proxyDao.deleteById(id)
+
+  private fun ProxyProfileEntity.toDomain() = ProxyProfileModel(
+    id = id,
+    label = label,
+    category = enumOrDefault(category, ProxyCategory.TELEGRAM_PROXY),
+    protocol = enumOrDefault(protocol, ProxyProtocol.SOCKS5),
+    host = host,
+    port = port,
+    username = username,
+    secretEncrypted = secretEncrypted,
+    hasSecret = hasSecret,
+    lastLatencyMs = lastLatencyMs,
+    healthStatus = enumOrDefault(healthStatus, ProxyHealthStatus.UNTESTED),
+    lastTestedAtMillis = lastTestedAtMillis,
+    lastError = lastError,
+    failoverPriority = failoverPriority,
+    isEnabled = isEnabled,
+    groupName = groupName.ifBlank { "Default" },
+    sourceType = enumOrDefault(sourceType, ProxySourceType.MANUAL),
+    configSummary = configSummary,
+    configMetadataJson = configMetadataJson,
+    configEncrypted = configEncrypted,
+    subscriptionUrlEncrypted = subscriptionUrlEncrypted,
+    tdlibProxyId = tdlibProxyId,
+    isActiveTunnel = isActiveTunnel,
+    createdAtMillis = createdAtMillis,
+    updatedAtMillis = if (updatedAtMillis <= 0L) createdAtMillis else updatedAtMillis
+  )
 }
 
 class ScheduleRepository(private val scheduleDao: ScheduleDao) : ScheduleRepositoryContract {
@@ -630,7 +659,12 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
       duplicateUseContentHash = map[KEY_DUPLICATE_HASH]?.toBooleanStrictOrNull() ?: true,
       priorityAgingMinutes = map[KEY_PRIORITY_AGING_MIN]?.toIntOrNull()?.coerceIn(0, 180) ?: 15,
       queuePaused = map[KEY_QUEUE_PAUSED]?.toBooleanStrictOrNull() ?: false,
-      categorySafTreeUris = safUris
+      categorySafTreeUris = safUris,
+      tunnelIpv6Enabled = map[KEY_TUNNEL_IPV6]?.toBooleanStrictOrNull() ?: true,
+      tunnelPrimaryDns = map[KEY_TUNNEL_DNS_PRIMARY]?.takeIf { it.isNotBlank() } ?: "1.1.1.1",
+      tunnelFallbackDns = map[KEY_TUNNEL_DNS_FALLBACK]?.takeIf { it.isNotBlank() } ?: "8.8.8.8",
+      tunnelMtu = map[KEY_TUNNEL_MTU]?.toIntOrNull()?.coerceIn(1280, 1500) ?: 1420,
+      lastActiveTunnelId = map[KEY_LAST_ACTIVE_TUNNEL_ID]?.toLongOrNull()
     )
   }
 
@@ -650,7 +684,12 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
       AppSettingEntity(KEY_DUPLICATE_POLICY, settings.duplicatePolicy.name),
       AppSettingEntity(KEY_DUPLICATE_HASH, settings.duplicateUseContentHash.toString()),
       AppSettingEntity(KEY_PRIORITY_AGING_MIN, settings.priorityAgingMinutes.toString()),
-      AppSettingEntity(KEY_QUEUE_PAUSED, settings.queuePaused.toString())
+      AppSettingEntity(KEY_QUEUE_PAUSED, settings.queuePaused.toString()),
+      AppSettingEntity(KEY_TUNNEL_IPV6, settings.tunnelIpv6Enabled.toString()),
+      AppSettingEntity(KEY_TUNNEL_DNS_PRIMARY, settings.tunnelPrimaryDns.ifBlank { "1.1.1.1" }),
+      AppSettingEntity(KEY_TUNNEL_DNS_FALLBACK, settings.tunnelFallbackDns.ifBlank { "8.8.8.8" }),
+      AppSettingEntity(KEY_TUNNEL_MTU, settings.tunnelMtu.coerceIn(1280, 1500).toString()),
+      AppSettingEntity(KEY_LAST_ACTIVE_TUNNEL_ID, settings.lastActiveTunnelId?.toString().orEmpty())
     )
     DownloadCategory.entries.forEach { cat ->
       entries.add(AppSettingEntity("$KEY_SAF_PREFIX${cat.name}", settings.categorySafTreeUris[cat].orEmpty()))
@@ -675,5 +714,10 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
     private const val KEY_PRIORITY_AGING_MIN = "priority_aging_minutes"
     private const val KEY_QUEUE_PAUSED = "queue_paused"
     private const val KEY_SAF_PREFIX = "saf_tree_"
+    private const val KEY_TUNNEL_IPV6 = "tunnel_ipv6_enabled"
+    private const val KEY_TUNNEL_DNS_PRIMARY = "tunnel_primary_dns"
+    private const val KEY_TUNNEL_DNS_FALLBACK = "tunnel_fallback_dns"
+    private const val KEY_TUNNEL_MTU = "tunnel_mtu"
+    private const val KEY_LAST_ACTIVE_TUNNEL_ID = "last_active_tunnel_id"
   }
 }

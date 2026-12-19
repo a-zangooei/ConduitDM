@@ -351,18 +351,23 @@ fun SettingsScreen(
       SectionHeader(title = "Network & Retention")
       Spacer(modifier = Modifier.height(6.dp))
       TelemetryCard {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text("Automatic proxy failover", style = MaterialTheme.typography.bodyMedium)
-            Text("Promote next healthy proxy on failure", style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)
-          }
-          Switch(
-            checked = settings.autoFailoverProxy,
-            onCheckedChange = { enabled -> viewModel.updateSettings { it.copy(autoFailoverProxy = enabled) } }
+        Column(modifier = Modifier.fillMaxWidth()) {
+          Text("Proxy & Tunnel Routing", style = MaterialTheme.typography.bodyMedium)
+          Text(
+            "Manual selection only — automatic proxy rotation is intentionally excluded in Phase 5. Configure DNS & dual-stack IPv6 in the Proxies tab.",
+            style = MaterialTheme.typography.bodySmall,
+            color = semantic.mutedText
+          )
+          Spacer(modifier = Modifier.height(6.dp))
+          StatusPill(
+            text = if (settings.tunnelIpv6Enabled) "IPv4+IPv6 · CONDUIT DM ONLY" else "IPv4 ONLY · CONDUIT DM ONLY",
+            tone = PillTone.PRIMARY
+          )
+          Spacer(modifier = Modifier.height(4.dp))
+          Text(
+            "DNS: ${settings.tunnelPrimaryDns}${if (settings.tunnelFallbackDns.isNotBlank()) ", ${settings.tunnelFallbackDns}" else ""} · MTU ${settings.tunnelMtu}",
+            style = MaterialTheme.typography.labelSmall,
+            color = semantic.mutedText
           )
         }
         Spacer(modifier = Modifier.height(8.dp))
@@ -413,7 +418,7 @@ fun SettingsScreen(
           ConduitKeyValueRow("Telegram Engine", tgReadiness.phaseLabel)
           ConduitKeyValueRow("TDLib Eval License", tgReadiness.licenseNote)
           ConduitKeyValueRow("Tunnel Engine", tunnelReadiness.phaseLabel)
-          ConduitKeyValueRow("sing-box License", "GPLv3 (copyleft)")
+          ConduitKeyValueRow("libbox License", "GPLv3 (copyleft · 2.1.6)")
         }
         Spacer(modifier = Modifier.height(12.dp))
         Row(

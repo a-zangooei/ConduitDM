@@ -217,6 +217,36 @@ interface TelegramSessionTransport {
 
   suspend fun cancelFileDownload(fileId: Int): Result<Unit> = Result.success(Unit)
   suspend fun deleteCachedFile(fileId: Int): Result<Unit> = Result.success(Unit)
+
+  // Phase 5 Telegram proxy adapter hooks (MTProto, SOCKS5, HTTP, HTTPS)
+  suspend fun testTelegramProxy(
+    protocol: com.example.domain.model.ProxyProtocol,
+    host: String,
+    port: Int,
+    username: String,
+    secretOrPassword: String,
+    timeoutMs: Int
+  ): Result<Long> =
+    Result.failure(UnsupportedOperationException("Telegram proxy testing not supported by this transport."))
+
+  suspend fun addOrUpdateProxy(
+    existingProxyId: Int?,
+    protocol: com.example.domain.model.ProxyProtocol,
+    host: String,
+    port: Int,
+    username: String,
+    secretOrPassword: String,
+    enable: Boolean,
+    comment: String
+  ): Result<Int> =
+    Result.failure(UnsupportedOperationException("Proxy management not supported by this transport."))
+
+  suspend fun enableProxy(proxyId: Int): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Proxy enable not supported by this transport."))
+
+  suspend fun disableProxy(): Result<Unit> = Result.success(Unit)
+
+  suspend fun removeProxy(proxyId: Int): Result<Unit> = Result.success(Unit)
 }
 
 internal fun parseTdlibError(code: Int, message: String?): AuthErrorInfo =

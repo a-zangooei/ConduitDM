@@ -64,8 +64,10 @@ enum class ProxyHealthStatus(val label: String) {
   UNTESTED("Untested"),
   TESTING("Testing…"),
   REACHABLE("TCP Reachable"),
+  TELEGRAM_VERIFIED("Telegram Verified"),
+  CONFIG_VALID("Config Valid"),
   UNREACHABLE("Unreachable"),
-  ENGINE_PENDING("Phase 3 Pending")
+  ENGINE_PENDING("Engine Pending")
 }
 
 enum class LogSeverity(val label: String, val level: Int) {
@@ -141,7 +143,12 @@ data class AppSettings(
   val duplicateUseContentHash: Boolean = true,
   val priorityAgingMinutes: Int = 15,
   val queuePaused: Boolean = false,
-  val categorySafTreeUris: Map<DownloadCategory, String> = emptyMap()
+  val categorySafTreeUris: Map<DownloadCategory, String> = emptyMap(),
+  val tunnelIpv6Enabled: Boolean = true,
+  val tunnelPrimaryDns: String = "1.1.1.1",
+  val tunnelFallbackDns: String = "8.8.8.8",
+  val tunnelMtu: Int = 1420,
+  val lastActiveTunnelId: Long? = null
 )
 
 data class ApiCredentialProfile(
@@ -229,7 +236,16 @@ data class ProxyProfileModel(
   val lastError: String? = null,
   val failoverPriority: Int = 100,
   val isEnabled: Boolean = true,
-  val createdAtMillis: Long = System.currentTimeMillis()
+  val groupName: String = "Default",
+  val sourceType: ProxySourceType = ProxySourceType.MANUAL,
+  val configSummary: String = "",
+  val configMetadataJson: String? = null,
+  val configEncrypted: String? = null,
+  val subscriptionUrlEncrypted: String? = null,
+  val tdlibProxyId: Int? = null,
+  val isActiveTunnel: Boolean = false,
+  val createdAtMillis: Long = System.currentTimeMillis(),
+  val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
 data class ScheduleRuleModel(
@@ -275,7 +291,9 @@ data class DownloadHistoryModel(
 )
 
 sealed interface ProbeResult {
-  data class Reachable(val latencyMs: Long) : ProbeResult
+  data class Reachable(val latencyMs: Long, val note: String? = null) : ProbeResult
+  data class TelegramVerified(val latencyMs: Long) : ProbeResult
+  data class ConfigValid(val latencyMs: Long? = null, val note: String = "") : ProbeResult
   data class Unreachable(val reason: String) : ProbeResult
   data class PendingEngine(val message: String) : ProbeResult
 }
