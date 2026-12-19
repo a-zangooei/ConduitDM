@@ -1,16 +1,16 @@
-## ✨ تازه‌های نسخه Conduit DM
+## ✨ What's New in Conduit DM
 
-این نسخه شامل پیشرفت‌های فاز ۵ و مدیریت پیشرفتهٔ دانلود روی تلگرام است:
+This release delivers Phase 5 enhancements and advanced Telegram download management:
 
-- **موتور دانلود چندبخشی با TDLib:** پشتیبانی از صف پایدار، اولویت‌بندی منصفانه بدون گرسنگی، محدودیت سرعت کلی و تک‌فایل، دسته‌بندی خودکار فایل‌ها و تشخیص هوشمند فایل تکراری.
-- **موتور پروکسی و تونل داخلی (Embedded Proxy & Tunnel):**
-  - پروکسی‌های مستقیم تلگرام (`MTProto`، `SOCKS5`، `HTTP`، `HTTPS`).
-  - تونل داخلی `libbox` (`sing-box`) با پشتیبانی از `VLESS`، `VMess`، `Shadowsocks`، `Trojan`، `Hysteria2`، `TUIC` و `WireGuard`.
-  - سرویس VPN اختصاصی با مسیریابی محدود به ترافیک Conduit DM، پشتیبانی دوپشته IPv4/IPv6، تنظیم DNS و وارد کردن کانفیگ از کلیپ‌بورد، فایل، QR گالری و اشتراک HTTPS.
-- **مدیریت فایل و امنیت:** ذخیره‌سازی امن کلیدها با Android Keystore، پاک‌سازی امن فایل‌های ناقص (`.part`) و اشتراک‌گذاری ایمن با `FileProvider`.
+- **Multi-Part TDLib Download Engine:** Persistent queue ordering, fair non-starving priority scheduling, global and per-file speed limits, automatic file classification, and reliable duplicate detection.
+- **Embedded Proxy & Tunnel Engine:**
+  - Direct Telegram proxies (`MTProto`, `SOCKS5`, `HTTP`, `HTTPS`).
+  - Embedded `libbox` (`sing-box`) tunnel supporting `VLESS`, `VMess`, `Shadowsocks`, `Trojan`, `Hysteria2`, `TUIC`, and `WireGuard`.
+  - Dedicated `VpnService` scoped to Conduit DM traffic by default, dual-stack IPv4/IPv6 support, configurable DNS/MTU, and config import from clipboard, files, Photo Picker QR images, and HTTPS subscriptions.
+- **File Management & Security:** Android Keystore secret encryption, safe orphaned `.part` cleanup, and secure sharing via `FileProvider`.
 
-### پیش‌نیازها و نکات ارتقا
+### Requirements & Upgrade Notes
 
-- **حداقل نسخه اندروید:** Android 8.0 (API 26) به بالا.
-- **امضای نسخه:** فایل APK رسمی با کلید `upload` امضا شده است. در صورت تغییر کلید امضا نسبت به بیلدهای قبلی، ابتدا نسخهٔ قبلی را حذف و سپس این نسخه را نصب کنید.
-- **مجوز انتشار:** این نرم‌افزار تحت مجوز **GNU GPLv3** منتشر می‌شود.
+- **Minimum Android Version:** Android 8.0 (API 26) or higher.
+- **Release Signing:** Official release APKs are signed with the `upload` key. If you previously installed a debug build or a build signed with a different key, uninstall the previous version before installing this release.
+- **License:** Distributed under the **GNU GPLv3** license.

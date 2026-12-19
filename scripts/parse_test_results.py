@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Parse Gradle JUnit XML reports and emit a Persian Markdown summary."""
+"""Parse Gradle JUnit XML reports and emit an English Markdown summary."""
 
 from __future__ import annotations
 
@@ -49,8 +49,8 @@ def parse_suite(xml_path: Path) -> dict:
                     {
                         "classname": class_name,
                         "name": case_name,
-                        "kind": "خطا" if error is not None else "شکست",
-                        "message": message or excerpt or "جزئیات خطا ثبت نشده است.",
+                        "kind": "Error" if error is not None else "Failure",
+                        "message": message or excerpt or "No failure details recorded.",
                     }
                 )
 
@@ -75,9 +75,9 @@ def build_markdown(results_dir: Path) -> tuple[str, bool]:
 
     if not xml_files:
         lines = [
-            "## گزارش تست‌های واحد (Unit Tests)",
+            "## Unit Test Report",
             "",
-            f"> ⚠️ هیچ فایل گزارش JUnit XML در مسیر `{results_dir}` یافت نشد.",
+            f"> ⚠️ No JUnit XML report files were found in `{results_dir}`.",
             "",
         ]
         return "\n".join(lines), False
@@ -99,25 +99,25 @@ def build_markdown(results_dir: Path) -> tuple[str, bool]:
     total_time = sum(s["time"] for s in suites)
     has_failures = (total_failures + total_errors) > 0 or bool(parse_errors)
 
-    status_badge = "✅ همه تست‌ها با موفقیت پاس شدند" if not has_failures else "❌ برخی تست‌ها با شکست یا خطا مواجه شدند"
+    status_badge = "✅ All unit tests passed" if not has_failures else "❌ Some unit tests failed or errored"
 
     lines = [
-        "## گزارش تست‌های واحد (JUnit Summary)",
+        "## Unit Test Report (JUnit Summary)",
         "",
-        f"**وضعیت کلی:** {status_badge}",
+        f"**Overall Status:** {status_badge}",
         "",
-        "| معیار | مقدار |",
+        "| Metric | Value |",
         "| :--- | :---: |",
-        f"| کل تست‌ها | {total_tests} |",
-        f"| موفق (Passed) | {total_passed} |",
-        f"| ناموفق (Failed) | {total_failures} |",
-        f"| خطا (Errors) | {total_errors} |",
-        f"| نادیده‌گرفته‌شده (Skipped) | {total_skipped} |",
-        f"| مدت کل اجرا | {total_time:.2f} ثانیه |",
+        f"| Total Tests | {total_tests} |",
+        f"| Passed | {total_passed} |",
+        f"| Failed | {total_failures} |",
+        f"| Errors | {total_errors} |",
+        f"| Skipped | {total_skipped} |",
+        f"| Total Duration | {total_time:.2f} s |",
         "",
-        "### جزئیات بر اساس مجموعه تست (Test Suites)",
+        "### Test Suites Breakdown",
         "",
-        "| مجموعه تست | کل | موفق | ناموفق | خطا | نادیده | زمان (ثانیه) | وضعیت |",
+        "| Test Suite | Total | Passed | Failed | Errors | Skipped | Duration (s) | Status |",
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
 
@@ -143,7 +143,7 @@ def build_markdown(results_dir: Path) -> tuple[str, bool]:
 
     failed_items = [case for suite in suites for case in suite["failed_cases"]]
     if failed_items:
-        lines.extend(["", "### تست‌های ناموفق", ""])
+        lines.extend(["", "### Failed Tests", ""])
         for item in failed_items:
             msg = html.escape(sanitize_cell(item["message"]))[:400]
             lines.append(
@@ -151,7 +151,7 @@ def build_markdown(results_dir: Path) -> tuple[str, bool]:
             )
 
     if parse_errors:
-        lines.extend(["", "### خطاهای خواندن فایل XML", ""])
+        lines.extend(["", "### XML Parse Errors", ""])
         for err in parse_errors:
             lines.append(f"- `{sanitize_cell(err)}`")
 
@@ -161,7 +161,7 @@ def build_markdown(results_dir: Path) -> tuple[str, bool]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Parse JUnit XML test results and output Persian Markdown summary."
+        description="Parse JUnit XML test results and output an English Markdown summary."
     )
     parser.add_argument(
         "--results-dir",

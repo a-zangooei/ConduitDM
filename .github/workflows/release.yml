@@ -1,4 +1,4 @@
-name: Release - بیلد امضاشده و انتشار رسمی
+name: Release - Signed Build and Official Publish
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       custom_release_tag:
-        description: "نام تگ نسخه برای انتشار (مثال: v1.0.0)"
+        description: "Release tag name to publish (e.g. v1.0.0)"
         required: false
         type: string
 
@@ -23,7 +23,7 @@ env:
 
 jobs:
   verify:
-    name: اعتبارسنجی تگ و اجرای تست‌ها
+    name: Validate Tag and Run Unit Tests
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -35,12 +35,12 @@ jobs:
       commit_sha: ${{ steps.validate.outputs.commit_sha }}
 
     steps:
-      - name: دریافت کامل مخزن و تاریخچه تگ‌ها
-        uses: actions/checkout@v4
+      - name: Check out repository and full tag history
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
-      - name: اعتبارسنجی تگ، اصالت شاخه main و نسخه
+      - name: Validate release tag, main ancestry, and version
         id: validate
         shell: bash
         env:
@@ -52,7 +52,7 @@ jobs:
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             tag="${INPUT_TAG:-}"
             if [ -z "$tag" ]; then
-              echo "::error::در اجرای دستی باید مقدار custom_release_tag (مثلاً v1.0.0) را وارد کنید."
+              echo "::error::Manual runs require custom_release_tag (for example v1.0.0)."
               exit 1
             fi
           else
@@ -60,20 +60,20 @@ jobs:
           fi
 
           if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$'; then
-            echo "::error::فرمت تگ '$tag' نامعتبر است. فرمت مجاز مانند v1.0.0 یا v1.0.0-rc.1 است."
+            echo "::error::Invalid tag format '$tag'. Expected SemVer such as v1.0.0 or v1.0.0-rc.1."
             exit 1
           fi
 
           git fetch --tags origin --quiet || true
           if ! git rev-parse -q --verify "refs/tags/${tag}^{commit}" >/dev/null; then
-            echo "::error::تگ '$tag' در مخزن پیدا نشد."
+            echo "::error::Tag '$tag' was not found in the repository."
             exit 1
           fi
 
           git fetch origin main --unshallow --quiet 2>/dev/null || git fetch origin main --quiet
           tag_commit="$(git rev-parse "${tag}^{commit}")"
           if ! git merge-base --is-ancestor "$tag_commit" origin/main; then
-            echo "::error::کامیت تگ '$tag' روی شاخه main قرار ندارد؛ انتشار فقط از کامیت‌های تاییدشدهٔ main مجاز است."
+            echo "::error::Commit for tag '$tag' is not an ancestor of origin/main; releases must come from main."
             exit 1
           fi
 
@@ -93,27 +93,27 @@ jobs:
             echo "commit_sha=${tag_commit}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: تنظیم JDK 21 و کش Gradle
-        uses: actions/setup-java@v4
+      - name: Set up JDK 21 and Gradle cache
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
           cache: gradle
 
-      - name: تایید لایسنس‌های Android SDK
+      - name: Accept Android SDK licenses
         shell: bash
         run: |
           set +o pipefail
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
 
-      - name: اجرای تست‌های واحد پیش از انتشار
+      - name: Run pre-release unit tests
         shell: bash
         run: |
           touch .env
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
-      - name: ثبت خلاصه تست‌ها در Step Summary
+      - name: Write test summary to Step Summary
         if: always()
         shell: bash
         run: |
@@ -121,45 +121,45 @@ jobs:
             --results-dir app/build/test-results/testDebugUnitTest \
             --summary-file "$GITHUB_STEP_SUMMARY"
 
-      - name: آپلود گزارش‌های تست
+      - name: Upload test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-verify-test-reports
           path: |
             app/build/test-results/testDebugUnitTest/
             app/build/reports/tests/testDebugUnitTest/
           retention-days: 14
-          if-no-files-found: warn
+          if-no-files-found: ignore
 
   build-and-release:
-    name: بیلد، امضا و انتشار GitHub Release
+    name: Build, Sign, and Publish GitHub Release
     needs: verify
     runs-on: ubuntu-24.04
     permissions:
       contents: write
 
     steps:
-      - name: دریافت کد دقیق تگ انتشار
-        uses: actions/checkout@v4
+      - name: Check out release tag
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
           ref: ${{ needs.verify.outputs.release_tag }}
 
-      - name: تنظیم JDK 21 و کش Gradle
-        uses: actions/setup-java@v4
+      - name: Set up JDK 21 and Gradle cache
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
           cache: gradle
 
-      - name: تایید لایسنس‌های Android SDK
+      - name: Accept Android SDK licenses
         shell: bash
         run: |
           set +o pipefail
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
 
-      - name: بررسی و بازیابی کلید امضای انتشار
+      - name: Validate and restore release signing keystore
         shell: bash
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -169,7 +169,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${RELEASE_KEYSTORE_BASE64:-}" ] || [ -z "${RELEASE_STORE_PASSWORD:-}" ] || [ -z "${RELEASE_KEY_PASSWORD:-}" ]; then
-            echo "::error::سیکرت‌های RELEASE_KEYSTORE_BASE64، RELEASE_STORE_PASSWORD و RELEASE_KEY_PASSWORD برای انتشار رسمی الزامی هستند."
+            echo "::error::Secrets RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, and RELEASE_KEY_PASSWORD are required for official releases."
             exit 1
           fi
 
@@ -178,13 +178,13 @@ jobs:
           chmod 600 "$keystore_file"
 
           if ! keytool -list -keystore "$keystore_file" -storepass "$RELEASE_STORE_PASSWORD" -alias upload >/dev/null 2>&1; then
-            echo "::error::فایل keystore معتبر نیست یا alias با نام 'upload' در آن یافت نشد."
+            echo "::error::Invalid keystore file or missing 'upload' alias."
             exit 1
           fi
 
           echo "KEYSTORE_PATH=${keystore_file}" >> "$GITHUB_ENV"
 
-      - name: بیلد APK انتشار (Release)
+      - name: Assemble Release APK
         shell: bash
         env:
           VERSION_CODE: ${{ needs.verify.outputs.version_code }}
@@ -200,7 +200,7 @@ jobs:
             -PversionName="$VERSION_NAME" \
             --no-daemon --stacktrace
 
-      - name: امحای ایمن keystore موقت
+      - name: Securely delete temporary keystore
         if: always()
         shell: bash
         run: |
@@ -208,7 +208,7 @@ jobs:
             shred -u "$KEYSTORE_PATH" 2>/dev/null || rm -f "$KEYSTORE_PATH"
           fi
 
-      - name: بررسی امضای APK و تولید فایل‌های انتشار
+      - name: Verify APK signature and package release assets
         id: package
         shell: bash
         env:
@@ -221,13 +221,13 @@ jobs:
           set -euo pipefail
           src_apk="app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$src_apk" ]; then
-            echo "::error::فایل خروجی $src_apk یافت نشد."
+            echo "::error::Output APK not found at $src_apk."
             exit 1
           fi
 
           apksigner_bin="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner -type f | sort -V | tail -n 1)"
           if [ -z "$apksigner_bin" ] || [ ! -x "$apksigner_bin" ]; then
-            echo "::error::ابزار apksigner در Android SDK یافت نشد."
+            echo "::error::apksigner binary was not found in Android SDK."
             exit 1
           fi
 
@@ -235,13 +235,13 @@ jobs:
           echo "$verify_output"
 
           if printf '%s' "$verify_output" | grep -qi "Android Debug"; then
-            echo "::error::APK خروجی با کلید Android Debug امضا شده است و انتشار متوقف می‌شود."
+            echo "::error::Release APK is signed with the Android Debug key; aborting release."
             exit 1
           fi
 
           cert_sha256="$(printf '%s\n' "$verify_output" | awk -F': ' '/certificate SHA-256 digest/{print $2; exit}' | tr -d '[:space:]')"
           if [ -z "$cert_sha256" ]; then
-            echo "::error::امکان استخراج اثر انگشت SHA-256 گواهی امضا وجود ندارد."
+            echo "::error::Unable to extract signing certificate SHA-256 fingerprint."
             exit 1
           fi
 
@@ -283,17 +283,17 @@ jobs:
 
           ---
 
-          ### اطلاعات فنی و راستی‌آزمایی فایل
+          ### Technical Details & Verification
 
-          - **لینک دانلود مستقیم APK:** https://github.com/${REPOSITORY}/releases/download/${RELEASE_TAG}/${apk_name}
-          - **نام فایل:** \`${apk_name}\`
-          - **نسخه:** \`${VERSION_NAME}\` (کد نسخه \`${VERSION_CODE}\`)
-          - **حجم فایل:** \`${apk_size}\`
-          - **کامیت مرجع:** \`${COMMIT_SHA}\`
-          - **هش SHA-256 فایل APK:** \`${apk_sha256}\`
-          - **اثر انگشت SHA-256 گواهی امضا:** \`${cert_sha256}\`
+          - **Direct APK Download:** https://github.com/${REPOSITORY}/releases/download/${RELEASE_TAG}/${apk_name}
+          - **Filename:** \`${apk_name}\`
+          - **Version:** \`${VERSION_NAME}\` (versionCode \`${VERSION_CODE}\`)
+          - **File Size:** \`${apk_size}\`
+          - **Commit SHA:** \`${COMMIT_SHA}\`
+          - **APK SHA-256:** \`${apk_sha256}\`
+          - **Signing Certificate SHA-256:** \`${cert_sha256}\`
 
-          کد منبع: https://github.com/${REPOSITORY}، مجوز GPLv3
+          Source code: https://github.com/${REPOSITORY} — License: **GNU GPLv3**
           EOF
 
           {
@@ -303,11 +303,11 @@ jobs:
             echo "cert_sha256=${cert_sha256}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: انتشار در GitHub Releases
-        uses: softprops/action-gh-release@v2
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.verify.outputs.release_tag }}
-          name: ConduitDM - نسخه ${{ needs.verify.outputs.release_tag }}
+          name: ConduitDM ${{ needs.verify.outputs.release_tag }}
           prerelease: ${{ needs.verify.outputs.is_prerelease == 'true' }}
           body_path: dist/release-body.md
           files: |
@@ -315,9 +315,9 @@ jobs:
             dist/SHA256SUMS.txt
             dist/release-metadata.json
 
-      - name: آپلود فایل‌های انتشار به‌عنوان Artifact
+      - name: Upload release files as artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: conduitdm-release-${{ needs.verify.outputs.release_tag }}
           path: dist/
@@ -325,7 +325,7 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-      - name: ثبت خلاصه انتشار در Step Summary
+      - name: Write release summary to Step Summary
         if: always()
         shell: bash
         env:
@@ -339,15 +339,15 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           {
-            echo "## خلاصه انتشار رسمی Conduit DM"
+            echo "## Official Release Summary - Conduit DM"
             echo ""
-            echo "| مورد | مقدار |"
+            echo "| Property | Value |"
             echo "| :--- | :--- |"
-            echo "| تگ انتشار | \`${RELEASE_TAG}\` |"
-            echo "| نسخه | \`${VERSION_NAME}\` (کد \`${VERSION_CODE}\`) |"
-            echo "| فایل APK | \`${APK_NAME:-نامشخص}\` |"
-            echo "| حجم فایل | \`${APK_SIZE:-نامشخص}\` |"
-            echo "| هش SHA-256 فایل | \`${APK_SHA256:-نامشخص}\` |"
-            echo "| اثر انگشت گواهی (SHA-256) | \`${CERT_SHA256:-نامشخص}\` |"
-            echo "| صفحه انتشار | https://github.com/${REPOSITORY}/releases/tag/${RELEASE_TAG} |"
+            echo "| Release Tag | \`${RELEASE_TAG}\` |"
+            echo "| Version | \`${VERSION_NAME}\` (versionCode \`${VERSION_CODE}\`) |"
+            echo "| APK File | \`${APK_NAME:-unknown}\` |"
+            echo "| File Size | \`${APK_SIZE:-unknown}\` |"
+            echo "| APK SHA-256 | \`${APK_SHA256:-unknown}\` |"
+            echo "| Certificate SHA-256 | \`${CERT_SHA256:-unknown}\` |"
+            echo "| Release Page | https://github.com/${REPOSITORY}/releases/tag/${RELEASE_TAG} |"
           } >> "$GITHUB_STEP_SUMMARY"

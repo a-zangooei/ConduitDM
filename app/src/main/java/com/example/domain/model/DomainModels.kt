@@ -297,3 +297,132 @@ sealed interface ProbeResult {
   data class Unreachable(val reason: String) : ProbeResult
   data class PendingEngine(val message: String) : ProbeResult
 }
+
+enum class ProxySourceType(val label: String) {
+  MANUAL("Manual"),
+  SHARE_LINK("Share Link"),
+  CLIPBOARD("Clipboard"),
+  QR_CODE("QR Code"),
+  FILE_IMPORT("Config File"),
+  SUBSCRIPTION("Subscription")
+}
+
+enum class ProxyExportMode(val label: String) {
+  REDACTED_SUMMARY("Redacted Summary"),
+  FULL_CREDENTIALS("Full Credentials")
+}
+
+data class ParsedProxyConfig(
+  val label: String = "",
+  val protocol: ProxyProtocol,
+  val host: String,
+  val port: Int,
+  val username: String = "",
+  val password: String = "",
+  val secret: String = "",
+  val uuid: String = "",
+  val cipher: String = "",
+  val alterId: Int = 0,
+  val tlsEnabled: Boolean = false,
+  val serverName: String = "",
+  val alpn: String = "",
+  val fingerprint: String = "",
+  val allowInsecure: Boolean = false,
+  val transportType: String = "tcp",
+  val transportPath: String = "",
+  val transportHost: String = "",
+  val serviceName: String = "",
+  val flow: String = "",
+  val realityPublicKey: String = "",
+  val realityShortId: String = "",
+  val obfsType: String = "",
+  val obfsPassword: String = "",
+  val congestionControl: String = "bbr",
+  val udpRelayMode: String = "native",
+  val wgPrivateKey: String = "",
+  val wgPeerPublicKey: String = "",
+  val wgPreSharedKey: String = "",
+  val wgLocalAddress: String = "10.0.0.2/32",
+  val wgMtu: Int = 1420,
+  val wgReserved: String = "",
+  val groupName: String = "Default",
+  val rawSourceUri: String = "",
+  val sourceType: ProxySourceType = ProxySourceType.MANUAL
+) {
+  val category: ProxyCategory
+    get() = protocol.category
+
+  fun hasAnySecret(): Boolean =
+    password.isNotBlank() ||
+      secret.isNotBlank() ||
+      uuid.isNotBlank() ||
+      wgPrivateKey.isNotBlank() ||
+      wgPreSharedKey.isNotBlank()
+
+  fun toNonSensitiveSummary(): String = when (protocol) {
+    ProxyProtocol.MTPROTO -> "MTProto · ${host}:${port}"
+    ProxyProtocol.SOCKS5, ProxyProtocol.HTTP, ProxyProtocol.HTTPS ->
+      buildList {
+        add(protocol.label)
+        if (username.isNotBlank()) add("auth")
+        if (tlsEnabled) add("TLS")
+      }.joinToString(" · ")
+    ProxyProtocol.VLESS, ProxyProtocol.VMESS, ProxyProtocol.TROJAN ->
+      buildList {
+        add(transportType.ifBlank { "tcp" }.uppercase())
+        when {
+          realityPublicKey.isNotBlank() -> add("REALITY")
+          tlsEnabled -> add("TLS")
+        }
+        if (serverName.isNotBlank()) add("SNI $serverName")
+      }.joinToString(" · ")
+    ProxyProtocol.SHADOWSOCKS -> "Cipher ${cipher.ifBlank { "aes-256-gcm" }}"
+    ProxyProtocol.HYSTERIA2 ->
+      buildList {
+        add("QUIC/TLS")
+        if (obfsType.isNotBlank()) add("Obfs $obfsType")
+        if (serverName.isNotBlank()) add("SNI $serverName")
+      }.joinToString(" · ")
+    ProxyProtocol.TUIC -> "QUIC/TLS · ${congestionControl.ifBlank { "bbr" }}/${udpRelayMode.ifBlank { "native" }}"
+    ProxyProtocol.WIREGUARD -> "MTU $wgMtu · ${wgLocalAddress.ifBlank { "10.0.0.2/32" }}"
+  }
+}
+
+data class SubscriptionPreviewItem(
+  val id: Int,
+  val rawLine: String,
+  val config: ParsedProxyConfig?,
+  val isValid: Boolean,
+  val errorReason: String? = null,
+  val isSelected: Boolean = isValid
+)
+
+data class TunnelNetworkConfig(
+  val ipv6Enabled: Boolean = true,
+  val primaryDns: String = "1.1.1.1",
+  val fallbackDns: String = "8.8.8.8",
+  val mtu: Int = 1420,
+  val routeAllApps: Boolean = false
+) {
+  fun dnsSummary(): String =
+    if (fallbackDns.isNotBlank() && fallbackDns != primaryDns) "$primaryDns, $fallbackDns"
+    else primaryDns
+}
+
+sealed interface TunnelState {
+  data object Stopped : TunnelState
+  data object PreparingPermission : TunnelState
+  data class Starting(val profileId: Long, val label: String) : TunnelState
+  data class Connected(
+    val profileId: Long,
+    val label: String,
+    val server: String,
+    val protocol: ProxyProtocol,
+    val dualStack: Boolean,
+    val dnsSummary: String,
+    val connectedSinceMillis: Long = System.currentTimeMillis()
+  ) : TunnelState
+  data object Stopping : TunnelState
+  data class Error(val reason: String, val profileId: Long? = null) : TunnelState
+}
+
