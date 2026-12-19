@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="database" path="conduit_dm.db" />
+        <exclude domain="database" path="conduit_dm.db-wal" />
+        <exclude domain="database" path="conduit_dm.db-shm" />
+        <exclude domain="sharedpref" path="conduit_vault_prefs.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="database" path="conduit_dm.db" />
+        <exclude domain="database" path="conduit_dm.db-wal" />
+        <exclude domain="database" path="conduit_dm.db-shm" />
+        <exclude domain="sharedpref" path="conduit_vault_prefs.xml" />
+    </device-transfer>
+</data-extraction-rules>

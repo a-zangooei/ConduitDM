@@ -1,0 +1,236 @@
+package com.example.domain.model
+
+enum class ThemeMode(val label: String) {
+  SYSTEM("System"),
+  DARK("Dark"),
+  LIGHT("Light")
+}
+
+enum class RetryBackoffMode(val label: String) {
+  EXPONENTIAL("Exponential"),
+  LINEAR("Linear"),
+  FIXED("Fixed")
+}
+
+enum class AccountAuthState(val label: String) {
+  IDLE("Idle"),
+  AWAITING_ENGINE("Awaiting TDLib Engine"),
+  CODE_REQUIRED("Code Required"),
+  PASSWORD_REQUIRED("2FA Required"),
+  QR_WAITING("Awaiting QR Scan"),
+  AUTHORIZED("Authorized"),
+  LOGGED_OUT("Logged Out"),
+  ERROR("Error")
+}
+
+enum class DownloadStatus(val label: String) {
+  QUEUED("Queued"),
+  PREPARING("Preparing"),
+  ACTIVE("Active"),
+  PAUSED("Paused"),
+  VERIFYING("Verifying"),
+  COMPLETED("Completed"),
+  FAILED("Failed"),
+  CANCELLED("Cancelled")
+}
+
+enum class DownloadPriority(val label: String, val weight: Int) {
+  LOW("Low", 0),
+  NORMAL("Normal", 1),
+  HIGH("High", 2),
+  CRITICAL("Critical", 3)
+}
+
+enum class ProxyCategory(val label: String) {
+  TELEGRAM_PROXY("Telegram Proxy"),
+  TUNNEL("Embedded Tunnel")
+}
+
+enum class ProxyProtocol(val label: String, val category: ProxyCategory, val defaultPort: Int) {
+  MTPROTO("MTProto", ProxyCategory.TELEGRAM_PROXY, 443),
+  SOCKS5("SOCKS5", ProxyCategory.TELEGRAM_PROXY, 1080),
+  HTTP("HTTP", ProxyCategory.TELEGRAM_PROXY, 8080),
+  HTTPS("HTTPS", ProxyCategory.TELEGRAM_PROXY, 443),
+  VLESS("VLESS", ProxyCategory.TUNNEL, 443),
+  VMESS("VMess", ProxyCategory.TUNNEL, 443),
+  SHADOWSOCKS("Shadowsocks", ProxyCategory.TUNNEL, 8388),
+  TROJAN("Trojan", ProxyCategory.TUNNEL, 443),
+  HYSTERIA2("Hysteria2", ProxyCategory.TUNNEL, 443),
+  TUIC("TUIC", ProxyCategory.TUNNEL, 443),
+  WIREGUARD("WireGuard", ProxyCategory.TUNNEL, 51820)
+}
+
+enum class ProxyHealthStatus(val label: String) {
+  UNTESTED("Untested"),
+  TESTING("Testing…"),
+  REACHABLE("TCP Reachable"),
+  UNREACHABLE("Unreachable"),
+  ENGINE_PENDING("Phase 3 Pending")
+}
+
+enum class LogSeverity(val label: String, val level: Int) {
+  DEBUG("DEBUG", 0),
+  INFO("INFO", 1),
+  WARN("WARN", 2),
+  ERROR("ERROR", 3)
+}
+
+enum class LogTag(val label: String) {
+  ENGINE("ENGINE"),
+  DOWNLOAD("DOWNLOAD"),
+  PROXY("PROXY"),
+  SCHEDULER("SCHEDULER"),
+  SECURITY("SECURITY"),
+  STORAGE("STORAGE"),
+  UI("UI")
+}
+
+data class EngineReadiness(
+  val name: String,
+  val phaseLabel: String,
+  val isOperational: Boolean,
+  val summary: String,
+  val licenseNote: String
+)
+
+data class NetworkSnapshot(
+  val isConnected: Boolean = false,
+  val transportLabel: String = "Offline",
+  val isMetered: Boolean = false,
+  val isWifi: Boolean = false
+)
+
+data class StorageSnapshot(
+  val directoryPath: String = "",
+  val totalBytes: Long = 0L,
+  val availableBytes: Long = 0L,
+  val usedByAppBytes: Long = 0L,
+  val fileCount: Int = 0
+) {
+  val usedBytes: Long get() = (totalBytes - availableBytes).coerceAtLeast(0L)
+  val usedFraction: Float
+    get() = if (totalBytes > 0L) (usedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+  val isLowSpace: Boolean
+    get() = totalBytes > 0L && availableBytes < 512L * 1024L * 1024L
+}
+
+data class ManagedFileInfo(
+  val name: String,
+  val relativePath: String,
+  val sizeBytes: Long,
+  val lastModifiedMillis: Long,
+  val extension: String
+)
+
+data class AppSettings(
+  val themeMode: ThemeMode = ThemeMode.DARK,
+  val dynamicColor: Boolean = false,
+  val maxConcurrentDownloads: Int = 3,
+  val defaultChunkCeiling: Int = 4,
+  val globalSpeedLimitKbps: Int = 0, // 0 = unlimited
+  val retryMaxAttempts: Int = 5,
+  val retryBackoffMode: RetryBackoffMode = RetryBackoffMode.EXPONENTIAL,
+  val logRetentionLimit: Int = 500,
+  val autoFailoverProxy: Boolean = true,
+  val requireWifiDefault: Boolean = false
+)
+
+data class ApiCredentialProfile(
+  val id: Long = 0,
+  val label: String,
+  val apiId: Int,
+  val apiHashEncrypted: String,
+  val apiHashMasked: String,
+  val isActive: Boolean = false,
+  val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+data class TelegramAccountModel(
+  val id: Long = 0,
+  val label: String,
+  val maskedPhone: String,
+  val credentialProfileId: Long?,
+  val authState: AccountAuthState = AccountAuthState.AWAITING_ENGINE,
+  val isActive: Boolean = false,
+  val sessionDirName: String,
+  val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+data class DownloadTaskModel(
+  val id: Long = 0,
+  val accountId: Long? = null,
+  val fileName: String,
+  val mimeType: String = "application/octet-stream",
+  val sourceReference: String = "",
+  val totalBytes: Long = 0L,
+  val downloadedBytes: Long = 0L,
+  val status: DownloadStatus = DownloadStatus.QUEUED,
+  val priority: DownloadPriority = DownloadPriority.NORMAL,
+  val chunkLimit: Int = 4,
+  val speedLimitKbps: Int = 0,
+  val retryCount: Int = 0,
+  val maxRetries: Int = 5,
+  val destinationRelativePath: String = "",
+  val sha256Checksum: String? = null,
+  val failureReason: String? = null,
+  val createdAtMillis: Long = System.currentTimeMillis(),
+  val updatedAtMillis: Long = System.currentTimeMillis()
+) {
+  val progressFraction: Float
+    get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+data class ProxyProfileModel(
+  val id: Long = 0,
+  val label: String,
+  val category: ProxyCategory,
+  val protocol: ProxyProtocol,
+  val host: String,
+  val port: Int,
+  val username: String = "",
+  val secretEncrypted: String? = null,
+  val hasSecret: Boolean = false,
+  val lastLatencyMs: Long? = null,
+  val healthStatus: ProxyHealthStatus = ProxyHealthStatus.UNTESTED,
+  val lastTestedAtMillis: Long? = null,
+  val lastError: String? = null,
+  val failoverPriority: Int = 100,
+  val isEnabled: Boolean = true,
+  val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+data class ScheduleRuleModel(
+  val id: Long = 0,
+  val label: String,
+  val isEnabled: Boolean = true,
+  val startMinuteOfDay: Int = 60,   // 01:00
+  val endMinuteOfDay: Int = 360,    // 06:00
+  val daysOfWeekMask: Int = 0b1111111, // bit 0 = Mon .. bit 6 = Sun
+  val requireUnmeteredWifi: Boolean = true,
+  val requireCharging: Boolean = false,
+  val maxConcurrent: Int = 2,
+  val speedCapKbps: Int = 0,
+  val autoPauseOutsideWindow: Boolean = true,
+  val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+data class LogEntryModel(
+  val id: Long = 0,
+  val timestampMillis: Long = System.currentTimeMillis(),
+  val severity: LogSeverity,
+  val tag: LogTag,
+  val message: String
+)
+
+data class DailyStatModel(
+  val dateIso: String,
+  val bytesDownloaded: Long = 0L,
+  val filesCompleted: Int = 0,
+  val filesFailed: Int = 0
+)
+
+sealed interface ProbeResult {
+  data class Reachable(val latencyMs: Long) : ProbeResult
+  data class Unreachable(val reason: String) : ProbeResult
+  data class PendingEngine(val message: String) : ProbeResult
+}

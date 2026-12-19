@@ -1,0 +1,416 @@
+package com.example.ui.screens.dashboard
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.model.DownloadStatus
+import com.example.domain.model.EngineReadiness
+import com.example.domain.model.ProxyCategory
+import com.example.domain.model.ProxyHealthStatus
+import com.example.domain.util.Formatters
+import com.example.domain.util.ScheduleEvaluator
+import com.example.ui.components.MetricTile
+import com.example.ui.components.PillTone
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPill
+import com.example.ui.components.TelemetryCard
+import com.example.ui.navigation.ConduitDestination
+import com.example.ui.theme.ConduitThemeExtras
+import com.example.ui.theme.MonoDataStyle
+import com.example.ui.viewmodel.DashboardViewModel
+
+@Composable
+fun DashboardScreen(
+  viewModel: DashboardViewModel,
+  onNavigate: (ConduitDestination) -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val network by viewModel.network.collectAsStateWithLifecycle()
+  val storage by viewModel.storage.collectAsStateWithLifecycle()
+  val vaultHealth by viewModel.vaultHealth.collectAsStateWithLifecycle()
+  val tgEngine by viewModel.telegramEngineReadiness.collectAsStateWithLifecycle()
+  val dlEngine by viewModel.downloadEngineReadiness.collectAsStateWithLifecycle()
+  val tunnelEngine by viewModel.tunnelEngineReadiness.collectAsStateWithLifecycle()
+
+  val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+  val apiProfiles by viewModel.apiProfiles.collectAsStateWithLifecycle()
+  val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+  val proxies by viewModel.proxies.collectAsStateWithLifecycle()
+  val schedules by viewModel.schedules.collectAsStateWithLifecycle()
+
+  val semantic = ConduitThemeExtras.colors
+  val queuedCount = downloads.count { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.ACTIVE }
+  val pausedCount = downloads.count { it.status == DownloadStatus.PAUSED }
+  val completedCount = downloads.count { it.status == DownloadStatus.COMPLETED }
+  val reachableProxies = proxies.count { it.healthStatus == ProxyHealthStatus.REACHABLE }
+  val tgProxies = proxies.count { it.category == ProxyCategory.TELEGRAM_PROXY }
+  val activeScheduleNow = schedules.any {
+    it.isEnabled && ScheduleEvaluator.isWindowActiveNow(it.startMinuteOfDay, it.endMinuteOfDay, it.daysOfWeekMask)
+  }
+
+  LazyColumn(
+    modifier = modifier.fillMaxSize(),
+    contentPadding = PaddingValues(16.dp),
+    verticalArrangement = Arrangement.spacedBy(14.dp)
+  ) {
+    // Hero status card with subtle geometric conduit motif
+    item {
+      val primary = MaterialTheme.colorScheme.primary
+      val surfaceVar = MaterialTheme.colorScheme.surfaceVariant
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(MaterialTheme.shapes.large)
+          .background(
+            Brush.linearGradient(
+              colors = listOf(
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                surfaceVar
+              )
+            )
+          )
+      ) {
+        Canvas(modifier = Modifier.matchParentSize()) {
+          val lineColor = primary.copy(alpha = 0.08f)
+          drawLine(lineColor, Offset(size.width * 0.72f, 0f), Offset(size.width, size.height * 0.55f), strokeWidth = 2f)
+          drawLine(lineColor, Offset(size.width * 0.80f, 0f), Offset(size.width, size.height * 0.35f), strokeWidth = 1.5f)
+        }
+        Column(modifier = Modifier.padding(18.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              StatusPill(
+                text = "PHASE 1 FOUNDATION",
+                tone = PillTone.PRIMARY,
+                showDot = true
+              )
+              StatusPill(
+                text = network.transportLabel.uppercase(),
+                tone = if (network.isConnected) PillTone.SUCCESS else PillTone.DANGER,
+                showDot = true
+              )
+            }
+            IconButton(
+              onClick = viewModel::refreshSystemTelemetry,
+              modifier = Modifier.testTag("dashboard_refresh_button")
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Refresh,
+                contentDescription = "Refresh system status",
+                tint = MaterialTheme.colorScheme.onSurface
+              )
+            }
+          }
+          Spacer(modifier = Modifier.height(10.dp))
+          Text(
+            text = "Conduit Control Center",
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onSurface
+          )
+          Spacer(modifier = Modifier.height(4.dp))
+          Text(
+            text = "Local vault, Room queue persistence, real device storage telemetry, and TCP proxy probing are active. No mock transfers are simulated.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = semantic.mutedText
+          )
+          Spacer(modifier = Modifier.height(12.dp))
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Icon(
+              imageVector = if (network.isConnected) Icons.Filled.Wifi else Icons.Filled.WifiOff,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+              tint = if (network.isConnected) semantic.success else semantic.danger
+            )
+            Text(
+              text = when {
+                !network.isConnected -> "No active internet connection"
+                network.isMetered -> "Connected · Metered network"
+                else -> "Connected · Unmetered network"
+              },
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onSurface
+            )
+          }
+        }
+      }
+    }
+
+    // Telemetry 2x2 grid
+    item {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          MetricTile(
+            label = "Queue",
+            value = "$queuedCount",
+            subtitle = "$pausedCount paused · $completedCount done",
+            icon = Icons.Filled.Download,
+            modifier = Modifier.weight(1f)
+          )
+          MetricTile(
+            label = "Proxies",
+            value = "$reachableProxies/$tgProxies",
+            subtitle = if (tgProxies == 0) "None configured" else "TCP reachable",
+            icon = Icons.Filled.Lan,
+            accent = if (reachableProxies > 0) semantic.success else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f)
+          )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          MetricTile(
+            label = "Credentials",
+            value = "${apiProfiles.size}",
+            subtitle = "${accounts.size} account slot${if (accounts.size == 1) "" else "s"}",
+            icon = Icons.Filled.AccountCircle,
+            modifier = Modifier.weight(1f)
+          )
+          MetricTile(
+            label = "Schedules",
+            value = "${schedules.count { it.isEnabled }}",
+            subtitle = if (activeScheduleNow) "Window active now" else "Outside active window",
+            icon = Icons.Filled.Schedule,
+            accent = if (activeScheduleNow) semantic.success else semantic.warning,
+            modifier = Modifier.weight(1f)
+          )
+        }
+      }
+    }
+
+    // Storage Card
+    item {
+      SectionHeader(
+        title = "Managed Storage",
+        actionLabel = "Files",
+        onActionClick = { onNavigate(ConduitDestination.FILE_MANAGER) }
+      )
+      Spacer(modifier = Modifier.height(6.dp))
+      TelemetryCard {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(
+              imageVector = Icons.Filled.Storage,
+              contentDescription = null,
+              tint = if (storage.isLowSpace) semantic.warning else MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(18.dp)
+            )
+            Text(
+              text = "${Formatters.formatBytes(storage.availableBytes)} free",
+              style = MonoDataStyle,
+              color = MaterialTheme.colorScheme.onSurface
+            )
+          }
+          StatusPill(
+            text = if (storage.isLowSpace) "LOW SPACE" else "${storage.fileCount} FILES",
+            tone = if (storage.isLowSpace) PillTone.WARNING else PillTone.NEUTRAL
+          )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        LinearProgressIndicator(
+          progress = { storage.usedFraction },
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(6.dp)
+            .clip(RoundedCornerShape(999.dp)),
+          color = if (storage.isLowSpace) semantic.warning else MaterialTheme.colorScheme.primary,
+          trackColor = MaterialTheme.colorScheme.surface,
+          strokeCap = StrokeCap.Round
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+          Text(
+            text = "Device total: ${Formatters.formatBytes(storage.totalBytes)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = semantic.mutedText
+          )
+          Text(
+            text = "App data: ${Formatters.formatBytes(storage.usedByAppBytes)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = semantic.mutedText
+          )
+        }
+      }
+    }
+
+    // Security Vault status
+    item {
+      TelemetryCard {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f)
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Security,
+              contentDescription = null,
+              tint = if (vaultHealth.isHealthy) semantic.success else semantic.danger,
+              modifier = Modifier.size(20.dp)
+            )
+            Column {
+              Text(
+                text = "Credential Vault",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+              )
+              Text(
+                text = vaultHealth.detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = semantic.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
+            }
+          }
+          StatusPill(
+            text = if (vaultHealth.isHealthy) "VERIFIED" else "CHECK",
+            tone = if (vaultHealth.isHealthy) PillTone.SUCCESS else PillTone.DANGER,
+            showDot = true
+          )
+        }
+      }
+    }
+
+    // Quick Actions
+    item {
+      SectionHeader(title = "Quick Actions")
+      Spacer(modifier = Modifier.height(6.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
+        OutlinedButton(
+          onClick = { onNavigate(ConduitDestination.ACCOUNTS) },
+          modifier = Modifier
+            .weight(1f)
+            .testTag("quick_action_accounts")
+        ) {
+          Icon(Icons.Filled.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("API Keys", maxLines = 1)
+        }
+        OutlinedButton(
+          onClick = { onNavigate(ConduitDestination.PROXIES) },
+          modifier = Modifier
+            .weight(1f)
+            .testTag("quick_action_proxies")
+        ) {
+          Icon(Icons.Filled.Lan, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Proxies", maxLines = 1)
+        }
+      }
+    }
+
+    // Engine Readiness Cards
+    item {
+      SectionHeader(
+        title = "Engine Readiness",
+        actionLabel = "Settings",
+        onActionClick = { onNavigate(ConduitDestination.SETTINGS) }
+      )
+      Spacer(modifier = Modifier.height(6.dp))
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        EngineStatusRow(tgEngine)
+        EngineStatusRow(dlEngine)
+        EngineStatusRow(tunnelEngine)
+      }
+    }
+
+    item { Spacer(modifier = Modifier.height(8.dp)) }
+  }
+}
+
+@Composable
+private fun EngineStatusRow(engine: EngineReadiness) {
+  TelemetryCard {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Text(
+        text = engine.name,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.weight(1f)
+      )
+      Spacer(modifier = Modifier.width(8.dp))
+      StatusPill(
+        text = engine.phaseLabel.uppercase(),
+        tone = if (engine.isOperational) PillTone.SUCCESS else PillTone.WARNING
+      )
+    }
+    Spacer(modifier = Modifier.height(6.dp))
+    Text(
+      text = engine.summary,
+      style = MaterialTheme.typography.bodySmall,
+      color = ConduitThemeExtras.colors.mutedText
+    )
+    Spacer(modifier = Modifier.height(4.dp))
+    Text(
+      text = "License: ${engine.licenseNote}",
+      style = MaterialTheme.typography.labelSmall,
+      color = MaterialTheme.colorScheme.primary
+    )
+  }
+}

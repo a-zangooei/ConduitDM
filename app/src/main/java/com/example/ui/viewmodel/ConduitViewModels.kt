@@ -1,0 +1,630 @@
+package com.example.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.AppContainer
+import com.example.domain.model.ApiCredentialProfile
+import com.example.domain.model.AccountAuthState
+import com.example.domain.model.AppSettings
+import com.example.domain.model.DownloadPriority
+import com.example.domain.model.DownloadStatus
+import com.example.domain.model.DownloadTaskModel
+import com.example.domain.model.LogEntryModel
+import com.example.domain.model.LogSeverity
+import com.example.domain.model.LogTag
+import com.example.domain.model.ManagedFileInfo
+import com.example.domain.model.NetworkSnapshot
+import com.example.domain.model.ProbeResult
+import com.example.domain.model.ProxyCategory
+import com.example.domain.model.ProxyHealthStatus
+import com.example.domain.model.ProxyProfileModel
+import com.example.domain.model.ProxyProtocol
+import com.example.domain.model.ScheduleRuleModel
+import com.example.domain.model.StorageSnapshot
+import com.example.domain.model.TelegramAccountModel
+import com.example.domain.util.CredentialValidator
+import com.example.domain.util.Formatters
+import com.example.domain.util.ProxyUriParser
+import com.example.security.CredentialVault
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class ConduitViewModelFactory(private val container: AppContainer) : ViewModelProvider.Factory {
+  @Suppress("UNCHECKED_CAST")
+  override fun <T : ViewModel> create(modelClass: Class<T>): T {
+    return when {
+      modelClass.isAssignableFrom(MainViewModel::class.java) -> MainViewModel(container) as T
+      modelClass.isAssignableFrom(DashboardViewModel::class.java) -> DashboardViewModel(container) as T
+      modelClass.isAssignableFrom(DownloadsViewModel::class.java) -> DownloadsViewModel(container) as T
+      modelClass.isAssignableFrom(AccountsViewModel::class.java) -> AccountsViewModel(container) as T
+      modelClass.isAssignableFrom(ProxiesViewModel::class.java) -> ProxiesViewModel(container) as T
+      modelClass.isAssignableFrom(SchedulerViewModel::class.java) -> SchedulerViewModel(container) as T
+      modelClass.isAssignableFrom(FileManagerViewModel::class.java) -> FileManagerViewModel(container) as T
+      modelClass.isAssignableFrom(StatisticsViewModel::class.java) -> StatisticsViewModel(container) as T
+      modelClass.isAssignableFrom(LogsViewModel::class.java) -> LogsViewModel(container) as T
+      modelClass.isAssignableFrom(SettingsViewModel::class.java) -> SettingsViewModel(container) as T
+      else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+    }
+  }
+}
+
+class MainViewModel(private val container: AppContainer) : ViewModel() {
+  val settings: StateFlow<AppSettings> = container.settingsRepository.settings
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
+
+  init {
+    viewModelScope.launch {
+      container.settingsRepository.settings.collect {
+        container.cachedLogRetention = it.logRetentionLimit
+      }
+    }
+  }
+}
+
+class DashboardViewModel(private val container: AppContainer) : ViewModel() {
+  val network: StateFlow<NetworkSnapshot> = container.networkMonitor.snapshot
+  val telegramEngineReadiness = container.telegramEngine.readiness
+  val downloadEngineReadiness = container.downloadEngine.readiness
+  val tunnelEngineReadiness = container.tunnelEngine.readiness
+
+  val accounts = container.accountRepository.accounts
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+  val apiProfiles = container.accountRepository.apiProfiles
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+  val downloads = container.downloadRepository.tasks
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+  val proxies = container.proxyRepository.proxies
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+  val schedules = container.scheduleRepository.rules
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  private val _storage = MutableStateFlow(StorageSnapshot())
+  val storage: StateFlow<StorageSnapshot> = _storage.asStateFlow()
+
+  private val _vaultHealth = MutableStateFlow(CredentialVault.VaultHealth(true, "Checking…"))
+  val vaultHealth: StateFlow<CredentialVault.VaultHealth> = _vaultHealth.asStateFlow()
+
+  init {
+    refreshSystemTelemetry()
+  }
+
+  fun refreshSystemTelemetry() {
+    container.networkMonitor.refresh()
+    viewModelScope.launch {
+      _storage.value = container.storageMonitor.readSnapshot()
+      _vaultHealth.value = container.credentialVault.checkHealth()
+    }
+  }
+}
+
+class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
+  val tasks: StateFlow<List<DownloadTaskModel>> = container.downloadRepository.tasks
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val settings: StateFlow<AppSettings> = container.settingsRepository.settings
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
+
+  val accounts: StateFlow<List<TelegramAccountModel>> = container.accountRepository.accounts
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  fun addQueuedTask(
+    fileName: String,
+    sourceRef: String,
+    expectedSizeMb: String,
+    priority: DownloadPriority,
+    chunkLimit: Int,
+    speedLimitKbps: Int,
+    onResult: (Result<Unit>) -> Unit
+  ) {
+    val cleanName = fileName.trim()
+    if (cleanName.isEmpty()) {
+      onResult(Result.failure(IllegalArgumentException("File name is required.")))
+      return
+    }
+    val expectedBytes = expectedSizeMb.trim().toDoubleOrNull()
+      ?.takeIf { it >= 0.0 }
+      ?.let { (it * 1024.0 * 1024.0).toLong() } ?: 0L
+
+    val safeRelative = cleanName.replace("/", "_").replace("\\", "_")
+    viewModelScope.launch {
+      val s = settings.value
+      val id = container.downloadRepository.saveTask(
+        DownloadTaskModel(
+          accountId = accounts.value.firstOrNull { it.isActive }?.id,
+          fileName = cleanName,
+          sourceReference = sourceRef.trim(),
+          totalBytes = expectedBytes,
+          downloadedBytes = 0L,
+          status = DownloadStatus.QUEUED,
+          priority = priority,
+          chunkLimit = chunkLimit.coerceIn(1, 16),
+          speedLimitKbps = speedLimitKbps.coerceAtLeast(0),
+          maxRetries = s.retryMaxAttempts,
+          destinationRelativePath = safeRelative
+        )
+      )
+      container.downloadEngine.enqueueTask(id)
+      container.logger.info(
+        LogTag.DOWNLOAD,
+        "Queued task '$cleanName' (priority=${priority.label}, chunks=$chunkLimit). Transfer starts after Phase 2 TDLib engine integration."
+      )
+      onResult(Result.success(Unit))
+    }
+  }
+
+  fun setStatus(task: DownloadTaskModel, status: DownloadStatus) {
+    viewModelScope.launch {
+      container.downloadRepository.updateStatus(task.id, status)
+      when (status) {
+        DownloadStatus.PAUSED -> container.downloadEngine.pauseTask(task.id)
+        DownloadStatus.QUEUED -> container.downloadEngine.resumeTask(task.id)
+        DownloadStatus.CANCELLED -> container.downloadEngine.cancelTask(task.id)
+        else -> Unit
+      }
+      container.logger.info(LogTag.DOWNLOAD, "Task '${task.fileName}' set to ${status.label}.")
+    }
+  }
+
+  fun setPriority(task: DownloadTaskModel, priority: DownloadPriority) {
+    viewModelScope.launch {
+      container.downloadRepository.updatePriority(task.id, priority)
+      container.logger.info(LogTag.DOWNLOAD, "Task '${task.fileName}' priority updated to ${priority.label}.")
+    }
+  }
+
+  fun retry(task: DownloadTaskModel) {
+    viewModelScope.launch {
+      container.downloadRepository.retryTask(task.id)
+      container.logger.info(LogTag.DOWNLOAD, "Re-queued '${task.fileName}' (retry #${task.retryCount + 1}).")
+    }
+  }
+
+  fun delete(task: DownloadTaskModel) {
+    viewModelScope.launch {
+      container.downloadRepository.deleteTask(task.id)
+      container.logger.info(LogTag.DOWNLOAD, "Removed task '${task.fileName}' from queue.")
+    }
+  }
+
+  fun clearFinished() {
+    viewModelScope.launch {
+      container.downloadRepository.clearFinished()
+      container.logger.info(LogTag.DOWNLOAD, "Cleared completed and cancelled queue records.")
+    }
+  }
+}
+
+class AccountsViewModel(private val container: AppContainer) : ViewModel() {
+  val apiProfiles: StateFlow<List<ApiCredentialProfile>> = container.accountRepository.apiProfiles
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val accounts: StateFlow<List<TelegramAccountModel>> = container.accountRepository.accounts
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val engineReadiness = container.telegramEngine.readiness
+
+  fun saveApiProfile(
+    label: String,
+    apiIdRaw: String,
+    apiHashRaw: String,
+    onResult: (Result<Unit>) -> Unit
+  ) {
+    val cleanLabel = label.trim().ifEmpty { "Primary App Profile" }
+    val apiId = CredentialValidator.validateApiId(apiIdRaw).getOrElse {
+      onResult(Result.failure(it))
+      return
+    }
+    val apiHash = CredentialValidator.validateApiHash(apiHashRaw).getOrElse {
+      onResult(Result.failure(it))
+      return
+    }
+
+    viewModelScope.launch {
+      val encrypted = container.credentialVault.encrypt(apiHash).getOrElse { err ->
+        container.logger.error(LogTag.SECURITY, "Failed to encrypt API hash: ${err.javaClass.simpleName}")
+        onResult(Result.failure(IllegalStateException("Keystore encryption failed.")))
+        return@launch
+      }
+      val makeActive = apiProfiles.value.isEmpty()
+      val id = container.accountRepository.saveApiProfile(
+        ApiCredentialProfile(
+          label = cleanLabel,
+          apiId = apiId,
+          apiHashEncrypted = encrypted,
+          apiHashMasked = Formatters.maskApiHash(apiHash),
+          isActive = makeActive
+        )
+      )
+      if (makeActive) container.accountRepository.setActiveApiProfile(id)
+      container.logger.info(LogTag.SECURITY, "Saved encrypted Telegram API profile '$cleanLabel' (apiId=$apiId).")
+      onResult(Result.success(Unit))
+    }
+  }
+
+  fun setActiveApiProfile(id: Long) {
+    viewModelScope.launch {
+      container.accountRepository.setActiveApiProfile(id)
+      container.logger.info(LogTag.ENGINE, "Switched active API credential profile.")
+    }
+  }
+
+  fun deleteApiProfile(profile: ApiCredentialProfile) {
+    viewModelScope.launch {
+      container.accountRepository.deleteApiProfile(profile.id)
+      container.logger.info(LogTag.SECURITY, "Deleted API profile '${profile.label}'.")
+    }
+  }
+
+  fun createAccountSlot(
+    label: String,
+    phoneRaw: String,
+    credentialProfileId: Long?,
+    onResult: (Result<Unit>) -> Unit
+  ) {
+    val cleanLabel = label.trim()
+    if (cleanLabel.isEmpty()) {
+      onResult(Result.failure(IllegalArgumentException("Account label is required.")))
+      return
+    }
+    val masked = Formatters.maskPhone(phoneRaw)
+    val safeDir = "session_${System.currentTimeMillis()}"
+    viewModelScope.launch {
+      val makeActive = accounts.value.isEmpty()
+      val id = container.accountRepository.saveAccount(
+        TelegramAccountModel(
+          label = cleanLabel,
+          maskedPhone = masked,
+          credentialProfileId = credentialProfileId,
+          authState = AccountAuthState.AWAITING_ENGINE,
+          isActive = makeActive,
+          sessionDirName = safeDir
+        )
+      )
+      if (makeActive) container.accountRepository.setActiveAccount(id)
+      container.logger.info(LogTag.ENGINE, "Created account slot '$cleanLabel' (awaiting Phase 2 TDLib login).")
+      onResult(Result.success(Unit))
+    }
+  }
+
+  fun setActiveAccount(id: Long) {
+    viewModelScope.launch {
+      container.accountRepository.setActiveAccount(id)
+      container.logger.info(LogTag.ENGINE, "Switched active Telegram account slot.")
+    }
+  }
+
+  fun deleteAccount(account: TelegramAccountModel) {
+    viewModelScope.launch {
+      container.accountRepository.deleteAccount(account.id)
+      container.logger.info(LogTag.ENGINE, "Removed Telegram account slot '${account.label}'.")
+    }
+  }
+}
+
+class ProxiesViewModel(private val container: AppContainer) : ViewModel() {
+  val proxies: StateFlow<List<ProxyProfileModel>> = container.proxyRepository.proxies
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val tunnelReadiness = container.tunnelEngine.readiness
+
+  private val _testingIds = MutableStateFlow<Set<Long>>(emptySet())
+  val testingIds: StateFlow<Set<Long>> = _testingIds.asStateFlow()
+
+  fun saveProxy(
+    id: Long = 0,
+    label: String,
+    protocol: ProxyProtocol,
+    hostRaw: String,
+    portRaw: String,
+    username: String,
+    secretRaw: String,
+    priority: Int,
+    onResult: (Result<Unit>) -> Unit
+  ) {
+    val host = CredentialValidator.validateHost(hostRaw).getOrElse {
+      onResult(Result.failure(it))
+      return
+    }
+    val port = CredentialValidator.validatePort(portRaw).getOrElse {
+      onResult(Result.failure(it))
+      return
+    }
+    val cleanLabel = label.trim().ifEmpty { "${protocol.label} $host" }
+
+    viewModelScope.launch {
+      val encryptedSecret = if (secretRaw.isNotBlank()) {
+        container.credentialVault.encrypt(secretRaw.trim()).getOrElse {
+          onResult(Result.failure(IllegalStateException("Failed to encrypt proxy secret.")))
+          return@launch
+        }
+      } else null
+
+      val initialHealth = if (protocol.category == ProxyCategory.TUNNEL) {
+        ProxyHealthStatus.ENGINE_PENDING
+      } else {
+        ProxyHealthStatus.UNTESTED
+      }
+
+      container.proxyRepository.saveProxy(
+        ProxyProfileModel(
+          id = id,
+          label = cleanLabel,
+          category = protocol.category,
+          protocol = protocol,
+          host = host,
+          port = port,
+          username = username.trim(),
+          secretEncrypted = encryptedSecret,
+          hasSecret = encryptedSecret != null,
+          healthStatus = initialHealth,
+          failoverPriority = priority.coerceIn(1, 999),
+          isEnabled = true
+        )
+      )
+      container.logger.info(
+        LogTag.PROXY,
+        "Saved ${protocol.label} endpoint '$cleanLabel' ($host:$port, priority=$priority)."
+      )
+      onResult(Result.success(Unit))
+    }
+  }
+
+  fun importFromUri(rawUri: String, onResult: (Result<String>) -> Unit) {
+    val parsed = ProxyUriParser.parse(rawUri).getOrElse {
+      onResult(Result.failure(it))
+      return
+    }
+    viewModelScope.launch {
+      val encryptedSecret = parsed.secret?.let {
+        container.credentialVault.encrypt(it).getOrNull()
+      }
+      val initialHealth = if (parsed.category == ProxyCategory.TUNNEL) {
+        ProxyHealthStatus.ENGINE_PENDING
+      } else {
+        ProxyHealthStatus.UNTESTED
+      }
+      container.proxyRepository.saveProxy(
+        ProxyProfileModel(
+          label = parsed.label,
+          category = parsed.category,
+          protocol = parsed.protocol,
+          host = parsed.host,
+          port = parsed.port,
+          username = parsed.username,
+          secretEncrypted = encryptedSecret,
+          hasSecret = encryptedSecret != null,
+          healthStatus = initialHealth,
+          failoverPriority = (proxies.value.maxOfOrNull { it.failoverPriority } ?: 0) + 10,
+          isEnabled = true
+        )
+      )
+      container.logger.info(
+        LogTag.PROXY,
+        "Imported ${parsed.protocol.label} profile '${parsed.label}' (${parsed.host}:${parsed.port})."
+      )
+      onResult(Result.success("Imported ${parsed.protocol.label} profile"))
+    }
+  }
+
+  fun testProxy(proxy: ProxyProfileModel) {
+    if (_testingIds.value.contains(proxy.id)) return
+    viewModelScope.launch {
+      _testingIds.value = _testingIds.value + proxy.id
+      container.proxyRepository.updateProbeResult(proxy.id, ProxyHealthStatus.TESTING, null, null)
+      val result = container.proxyEngine.testProxy(proxy)
+      when (result) {
+        is ProbeResult.Reachable -> {
+          container.proxyRepository.updateProbeResult(
+            proxy.id, ProxyHealthStatus.REACHABLE, result.latencyMs, null
+          )
+          container.logger.info(
+            LogTag.PROXY,
+            "TCP probe OK for '${proxy.label}' (${proxy.host}:${proxy.port}) — ${result.latencyMs} ms."
+          )
+        }
+        is ProbeResult.Unreachable -> {
+          container.proxyRepository.updateProbeResult(
+            proxy.id, ProxyHealthStatus.UNREACHABLE, null, result.reason
+          )
+          container.logger.warn(
+            LogTag.PROXY,
+            "TCP probe failed for '${proxy.label}' (${proxy.host}:${proxy.port}): ${result.reason}"
+          )
+        }
+        is ProbeResult.PendingEngine -> {
+          container.proxyRepository.updateProbeResult(
+            proxy.id, ProxyHealthStatus.ENGINE_PENDING, null, result.message
+          )
+        }
+      }
+      _testingIds.value = _testingIds.value - proxy.id
+    }
+  }
+
+  fun testAllTelegramProxies() {
+    proxies.value
+      .filter { it.category == ProxyCategory.TELEGRAM_PROXY && it.isEnabled }
+      .forEach { testProxy(it) }
+  }
+
+  fun toggleEnabled(proxy: ProxyProfileModel, enabled: Boolean) {
+    viewModelScope.launch {
+      container.proxyRepository.setEnabled(proxy.id, enabled)
+    }
+  }
+
+  fun movePriority(proxy: ProxyProfileModel, delta: Int) {
+    viewModelScope.launch {
+      val updated = (proxy.failoverPriority + delta).coerceIn(1, 999)
+      container.proxyRepository.updatePriority(proxy.id, updated)
+    }
+  }
+
+  fun deleteProxy(proxy: ProxyProfileModel) {
+    viewModelScope.launch {
+      container.proxyRepository.deleteProxy(proxy.id)
+      container.logger.info(LogTag.PROXY, "Deleted proxy profile '${proxy.label}'.")
+    }
+  }
+}
+
+class SchedulerViewModel(private val container: AppContainer) : ViewModel() {
+  val rules: StateFlow<List<ScheduleRuleModel>> = container.scheduleRepository.rules
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  fun saveRule(rule: ScheduleRuleModel, onResult: (Result<Unit>) -> Unit) {
+    if (rule.label.isBlank()) {
+      onResult(Result.failure(IllegalArgumentException("Rule name is required.")))
+      return
+    }
+    if (rule.daysOfWeekMask == 0) {
+      onResult(Result.failure(IllegalArgumentException("Select at least one day of the week.")))
+      return
+    }
+    viewModelScope.launch {
+      container.scheduleRepository.saveRule(rule.copy(label = rule.label.trim()))
+      container.logger.info(
+        LogTag.SCHEDULER,
+        "Saved schedule '${rule.label.trim()}' (${Formatters.formatMinuteOfDay(rule.startMinuteOfDay)}–${Formatters.formatMinuteOfDay(rule.endMinuteOfDay)})."
+      )
+      onResult(Result.success(Unit))
+    }
+  }
+
+  fun toggleRule(rule: ScheduleRuleModel, enabled: Boolean) {
+    viewModelScope.launch {
+      container.scheduleRepository.setEnabled(rule.id, enabled)
+      container.logger.info(LogTag.SCHEDULER, "Schedule '${rule.label}' ${if (enabled) "enabled" else "disabled"}.")
+    }
+  }
+
+  fun deleteRule(rule: ScheduleRuleModel) {
+    viewModelScope.launch {
+      container.scheduleRepository.deleteRule(rule.id)
+      container.logger.info(LogTag.SCHEDULER, "Deleted schedule '${rule.label}'.")
+    }
+  }
+}
+
+class FileManagerViewModel(private val container: AppContainer) : ViewModel() {
+  private val _storage = MutableStateFlow(StorageSnapshot())
+  val storage: StateFlow<StorageSnapshot> = _storage.asStateFlow()
+
+  private val _files = MutableStateFlow<List<ManagedFileInfo>>(emptyList())
+  val files: StateFlow<List<ManagedFileInfo>> = _files.asStateFlow()
+
+  private val _isRefreshing = MutableStateFlow(false)
+  val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
+  init {
+    refresh()
+  }
+
+  fun refresh() {
+    viewModelScope.launch {
+      _isRefreshing.value = true
+      _storage.value = container.storageMonitor.readSnapshot()
+      _files.value = container.storageMonitor.listManagedFiles()
+      _isRefreshing.value = false
+    }
+  }
+
+  fun deleteFile(file: ManagedFileInfo, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      val result = container.storageMonitor.deleteManagedFile(file.relativePath)
+      result.onSuccess {
+        container.logger.info(LogTag.STORAGE, "Deleted managed file '${file.name}'.")
+        refresh()
+      }.onFailure { err ->
+        container.logger.warn(LogTag.STORAGE, "Failed deleting '${file.name}': ${err.message}")
+      }
+      onResult(result)
+    }
+  }
+}
+
+data class StatisticsSnapshot(
+  val totalDownloadedBytes: Long = 0L,
+  val totalQueuedCount: Int = 0,
+  val completedCount: Int = 0,
+  val failedCount: Int = 0,
+  val pausedCount: Int = 0,
+  val telegramProxyCount: Int = 0,
+  val reachableProxyCount: Int = 0,
+  val tunnelProfileCount: Int = 0,
+  val averageLatencyMs: Long? = null,
+  val measuredLatencies: List<Pair<String, Long>> = emptyList()
+)
+
+class StatisticsViewModel(private val container: AppContainer) : ViewModel() {
+  val downloads = container.downloadRepository.tasks
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+  val proxies = container.proxyRepository.proxies
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+  val dailyStats = container.statsRepository.recentDays
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+}
+
+class LogsViewModel(private val container: AppContainer) : ViewModel() {
+  val logs: StateFlow<List<LogEntryModel>> = container.logRepository.observeRecent(500)
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val logCount: StateFlow<Int> = container.logRepository.count
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+  fun clearLogs() {
+    viewModelScope.launch {
+      container.logRepository.clearAll()
+      container.logger.info(LogTag.UI, "Diagnostic logs cleared by user.")
+    }
+  }
+
+  fun formatExportSnapshot(entries: List<LogEntryModel>): String {
+    return entries.joinToString("\n") { entry ->
+      "[${Formatters.formatDateTime(entry.timestampMillis)}] [${entry.severity.label}] [${entry.tag.label}] ${entry.message}"
+    }
+  }
+}
+
+class SettingsViewModel(private val container: AppContainer) : ViewModel() {
+  val settings: StateFlow<AppSettings> = container.settingsRepository.settings
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
+
+  val telegramReadiness = container.telegramEngine.readiness
+  val downloadReadiness = container.downloadEngine.readiness
+  val tunnelReadiness = container.tunnelEngine.readiness
+
+  private val _vaultHealth = MutableStateFlow(CredentialVault.VaultHealth(true, "Checking…"))
+  val vaultHealth: StateFlow<CredentialVault.VaultHealth> = _vaultHealth.asStateFlow()
+
+  private val _dbReady = MutableStateFlow(true)
+  val dbReady: StateFlow<Boolean> = _dbReady.asStateFlow()
+
+  init {
+    runDiagnostics()
+  }
+
+  fun updateSettings(transform: (AppSettings) -> AppSettings) {
+    viewModelScope.launch {
+      val updated = transform(settings.value)
+      container.settingsRepository.update(updated)
+      container.cachedLogRetention = updated.logRetentionLimit
+    }
+  }
+
+  fun runDiagnostics() {
+    viewModelScope.launch {
+      _vaultHealth.value = container.credentialVault.checkHealth()
+      _dbReady.value = container.database.isOpen || runCatching {
+        container.database.openHelper.readableDatabase
+        true
+      }.getOrDefault(false)
+    }
+  }
+}

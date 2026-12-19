@@ -1,0 +1,152 @@
+package com.example.data.local
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "api_profiles")
+data class ApiProfileEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val label: String,
+  val apiId: Int,
+  val apiHashEncrypted: String,
+  val apiHashMasked: String,
+  val isActive: Boolean = false,
+  val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+  tableName = "accounts",
+  indices = [Index("credentialProfileId")],
+  foreignKeys = [
+    ForeignKey(
+      entity = ApiProfileEntity::class,
+      parentColumns = ["id"],
+      childColumns = ["credentialProfileId"],
+      onDelete = ForeignKey.SET_NULL
+    )
+  ]
+)
+data class AccountEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val label: String,
+  val maskedPhone: String,
+  val credentialProfileId: Long?,
+  val authState: String,
+  val isActive: Boolean = false,
+  val sessionDirName: String,
+  val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+  tableName = "downloads",
+  indices = [Index("status"), Index("accountId")]
+)
+data class DownloadTaskEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val accountId: Long? = null,
+  val fileName: String,
+  val mimeType: String,
+  val sourceReference: String,
+  val totalBytes: Long,
+  val downloadedBytes: Long,
+  val status: String,
+  val priority: String,
+  val chunkLimit: Int,
+  val speedLimitKbps: Int,
+  val retryCount: Int,
+  val maxRetries: Int,
+  val destinationRelativePath: String,
+  val sha256Checksum: String?,
+  val failureReason: String?,
+  val createdAtMillis: Long,
+  val updatedAtMillis: Long
+)
+
+@Entity(
+  tableName = "download_chunks",
+  primaryKeys = ["taskId", "chunkIndex"],
+  foreignKeys = [
+    ForeignKey(
+      entity = DownloadTaskEntity::class,
+      parentColumns = ["id"],
+      childColumns = ["taskId"],
+      onDelete = ForeignKey.CASCADE
+    )
+  ]
+)
+data class DownloadChunkEntity(
+  val taskId: Long,
+  val chunkIndex: Int,
+  val startOffset: Long,
+  val endOffset: Long,
+  val writtenBytes: Long,
+  val isComplete: Boolean,
+  val checksumVerified: Boolean
+)
+
+@Entity(
+  tableName = "proxies",
+  indices = [Index("category"), Index("failoverPriority")]
+)
+data class ProxyProfileEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val label: String,
+  val category: String,
+  val protocol: String,
+  val host: String,
+  val port: Int,
+  val username: String,
+  val secretEncrypted: String?,
+  val hasSecret: Boolean,
+  val lastLatencyMs: Long?,
+  val healthStatus: String,
+  val lastTestedAtMillis: Long?,
+  val lastError: String?,
+  val failoverPriority: Int,
+  val isEnabled: Boolean,
+  val createdAtMillis: Long
+)
+
+@Entity(tableName = "schedules")
+data class ScheduleRuleEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val label: String,
+  val isEnabled: Boolean,
+  val startMinuteOfDay: Int,
+  val endMinuteOfDay: Int,
+  val daysOfWeekMask: Int,
+  val requireUnmeteredWifi: Boolean,
+  val requireCharging: Boolean,
+  val maxConcurrent: Int,
+  val speedCapKbps: Int,
+  val autoPauseOutsideWindow: Boolean,
+  val createdAtMillis: Long
+)
+
+@Entity(
+  tableName = "logs",
+  indices = [Index("timestampMillis"), Index("severity"), Index("tag")]
+)
+data class LogEntryEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val timestampMillis: Long,
+  val severity: String,
+  val tag: String,
+  val message: String
+)
+
+@Entity(tableName = "stats_daily")
+data class DailyStatEntity(
+  @PrimaryKey val dateIso: String,
+  val bytesDownloaded: Long,
+  val filesCompleted: Int,
+  val filesFailed: Int
+)
+
+@Entity(tableName = "app_settings")
+data class AppSettingEntity(
+  @PrimaryKey val key: String,
+  val value: String
+)

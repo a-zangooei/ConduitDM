@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude sensitive encrypted database and Keystore-bound preferences from cloud backup -->
+    <exclude domain="database" path="conduit_dm.db" />
+    <exclude domain="database" path="conduit_dm.db-wal" />
+    <exclude domain="database" path="conduit_dm.db-shm" />
+    <exclude domain="sharedpref" path="conduit_vault_prefs.xml" />
+</full-backup-content>
