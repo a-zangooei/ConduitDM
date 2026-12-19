@@ -7,15 +7,15 @@ Conduit DM keeps a single fast-building `:app` Gradle module optimized for AGP 9
 | Conceptual Module | Package Boundary | Responsibility |
 | --- | --- | --- |
 | `app` | `com.example` | `ConduitApplication`, `AppContainer` DI root, `MainActivity`, adaptive navigation shell |
-| `core` | `com.example.domain.*` | Domain models, `AppConfig`, `ErrorHandler`/`AppError`, `RepositoryInterfaces`, `EngineContracts`, pure utilities |
-| `core-database` | `com.example.data.local`, `com.example.data.repository` | Room `ConduitDatabase` (v2 with `MIGRATION_1_2`), 10 entities, reactive `Flow` DAOs, repository implementations |
-| `core-network` | `com.example.engine`, `com.example.monitoring` | `TcpProxyProbe` (`Dispatchers.IO`), `NetworkMonitor` (`ConnectivityManager`), Phase 1 engine readiness stubs |
+| `core` | `com.example.domain.*` | Domain models (`TelegramAuthModels`), `AppConfig`, `ErrorHandler`/`AppError`, `RepositoryInterfaces`, `EngineContracts`, `CountryCodeCatalog`, `TelegramErrorParser`, `QrMatrixEncoder` |
+| `core-database` | `com.example.data.local`, `com.example.data.repository` | Room `ConduitDatabase` (v3 with `MIGRATION_1_2`, `MIGRATION_2_3`), 10 entities, reactive `Flow` DAOs, repository implementations |
+| `core-network` | `com.example.engine`, `com.example.monitoring` | `TdlibEngineManager`, `TdlibRealTransport` (`org.drinkless.tdlib.Client`), `SessionKeyManager`, `TelegramSessionReducer`, `TcpProxyProbe`, `NetworkMonitor` |
 | `core-storage` | `com.example.storage` | `StorageProvider` contract & `StorageMonitor` (`StatFs`, app-scoped folder, `PathConfinement`) |
-| `core-security` | `com.example.security` | `SecretCipher` contract, Android Keystore AES-256-GCM `CredentialVault`, `LogRedactor` |
+| `core-security` | `com.example.security` | `SecretCipher` contract, Android Keystore AES-256-GCM `CredentialVault`, expanded `LogRedactor` |
 | `core-logging` | `com.example.monitoring.ConduitLogger` | Automatically redacted asynchronous structured logger persisting to Room with retention trimming |
-| `feature-dashboard` | `com.example.ui.screens.dashboard` | Live storage, network, vault health, queue counts, engine readiness |
-| `feature-downloads` | `com.example.ui.screens.downloads` | Persistent queue management, filtering, sorting, priority & retry controls |
-| `feature-accounts` | `com.example.ui.screens.accounts` | Encrypted API ID/Hash profiles & multi-account slots |
+| `feature-dashboard` | `com.example.ui.screens.dashboard` | Active Telegram account status (7 connection states), live storage, network, vault health, queue counts, engine readiness |
+| `feature-downloads` | `com.example.ui.screens.downloads` | Persistent queue management, filtering, sorting, priority & retry controls (transfer engine deferred past Phase 2) |
+| `feature-accounts` | `com.example.ui.screens.accounts` | Encrypted API ID/Hash profiles, isolated multi-account cards, `TelegramAuthDialog` (phone/dynamic delivery/resend/2FA/ZXing QR/Test DC toggle) |
 | `feature-proxies` | `com.example.ui.screens.proxies` | Telegram proxies (`MTProto`, `SOCKS5`, `HTTP`, `HTTPS`), tunnel profiles tab, URI import, failover priority, TCP probe |
 | `feature-scheduler` | `com.example.ui.screens.scheduler` | Recurring/overnight windows, Wi-Fi/charging constraints, speed caps |
 | `feature-files` | `com.example.ui.screens.files` | App-scoped directory browser & path-confined deletion |
@@ -29,7 +29,7 @@ Conduit DM keeps a single fast-building `:app` Gradle module optimized for AGP 9
 
 | Option | Status / Compatibility | Size | License | Assessment |
 | --- | --- | --- | --- | --- |
-| **`io.github.tdlib-android:core` + `ktx`** | Prebuilt Maven Central AAR, 4 ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`), 16 KB page-aligned, **requires `minSdk 26`** | ~38.9 MB universal AAR (smaller via AAB ABI splits) | Boost Software License 1.0 | **Recommended for Phase 2** after confirming `minSdk 24 → 26` bump |
+| **`io.github.tdlib-android:core:0.1.6`** | Prebuilt Maven Central AAR (TDLib `1.8.72`), 4 ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`), 16 KB page-aligned, **`minSdk 26`** | ~38.9 MB universal AAR (smaller via AAB ABI splits) | Boost Software License 1.0 | **Integrated in Phase 2** using direct `org.drinkless.tdlib.Client` + `TdApi` |
 | **`kotlin-telegram/ktproto`** | Pure Kotlin/JVM | Small | MIT | Experimental/WIP; lacks production CDN redirects, full TL schema, and hardened session management |
 
 ### Embedded Tunnel Engine (Phase 3 Gate)
@@ -38,10 +38,10 @@ Conduit DM keeps a single fast-building `:app` Gradle module optimized for AGP 9
 | --- | --- | --- | --- | --- |
 | **`sing-box` (`libbox.aar`)** | VLESS, VMess, Shadowsocks, Trojan, Hysteria2, TUIC, WireGuard | ~20–40+ MB compressed | **GNU GPLv3** (strong copyleft) | Requires public source-code disclosure review and Android `VpnService` integration before Phase 3 |
 
-## Room Schema Overview (v2)
+## Room Schema Overview (v3)
 
 1. `api_profiles` — Reusable Telegram API ID & Keystore-encrypted API Hash metadata.
-2. `accounts` — Multi-account isolation slots referencing `api_profiles(id)` (`ON DELETE SET NULL`).
+2. `accounts` — Multi-account isolation slots referencing `api_profiles(id)` (`ON DELETE SET NULL`), extended in `MIGRATION_2_3` with `dbKeyEncrypted`, `useTestDc`, `telegramUserId`, `displayName`, `username`, `lastConnectionState`, `lastConnectedAtMillis`.
 3. `downloads` — Persistent queue tasks, status, priority, chunk limit, speed cap, retry counts, checksum.
 4. `download_chunks` — Byte-range chunk tracking (`taskId`, `chunkIndex` composite PK, `ON DELETE CASCADE`).
 5. `download_history` — Completed/finalized download history records (added in `MIGRATION_1_2`).

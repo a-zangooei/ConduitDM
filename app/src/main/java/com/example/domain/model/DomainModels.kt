@@ -153,6 +153,13 @@ data class TelegramAccountModel(
   val authState: AccountAuthState = AccountAuthState.AWAITING_ENGINE,
   val isActive: Boolean = false,
   val sessionDirName: String,
+  val dbKeyEncrypted: String? = null,
+  val useTestDc: Boolean = false,
+  val telegramUserId: Long? = null,
+  val displayName: String? = null,
+  val username: String? = null,
+  val lastConnectionState: TelegramConnectionState = TelegramConnectionState.DISCONNECTED,
+  val lastConnectedAtMillis: Long? = null,
   val createdAtMillis: Long = System.currentTimeMillis()
 )
 

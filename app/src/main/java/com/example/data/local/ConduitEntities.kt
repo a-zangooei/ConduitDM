@@ -36,6 +36,13 @@ data class AccountEntity(
   val authState: String,
   val isActive: Boolean = false,
   val sessionDirName: String,
+  val dbKeyEncrypted: String? = null,
+  val useTestDc: Boolean = false,
+  val telegramUserId: Long? = null,
+  val displayName: String? = null,
+  val username: String? = null,
+  val lastConnectionState: String = "DISCONNECTED",
+  val lastConnectedAtMillis: Long? = null,
   val createdAtMillis: Long = System.currentTimeMillis()
 )
 

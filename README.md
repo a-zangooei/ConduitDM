@@ -2,14 +2,15 @@
 
 **Independent Android Telegram Download Manager** built with Kotlin, Jetpack Compose, Material 3, Room, and Android Keystore.
 
-> **Current Phase:** Phase 1 — Foundation, Room Database, Encrypted Credential Vault, Adaptive 9-Screen UI Shell, Real Device Storage/Network Monitoring, Real TCP Proxy Probing, and Documentation.
+> **Current Phase:** Phase 2 — Real Multi-Account Telegram Authentication via TDLib (`1.8.72`), Keystore-wrapped encrypted session databases, QR login (ZXing), Room DB v3, Adaptive 9-Screen UI Shell, Real Device Storage/Network Monitoring, and Real TCP Proxy Probing.
 >
-> Live Telegram MTProto file transfers (`TDLib`) and embedded VPN tunnels (`sing-box`) are **not yet linked** in Phase 1 and are explicitly marked in the UI. No mock downloads or simulated speeds are ever fabricated.
+> Full chunked file downloads and embedded VPN tunnels (`sing-box`) are **not yet linked** and are explicitly marked in the UI. No mock logins, profiles, or transfers are ever fabricated.
 
-## Key Capabilities (Phase 1)
+## Key Capabilities (Phase 1 & Phase 2)
 
+- **Real TDLib Multi-Account Authentication**: Phone login (country picker, dynamic delivery channel messaging, resend timer, expired/invalid/FLOOD_WAIT handling), 2FA password step, ZXing QR login, per-account Production/Test DC toggle, session restore, reconnect, and isolated logout.
 - **Standalone Modular Architecture**: Clean boundaries across Presentation, Domain, Data, Engine Contracts, Security, Storage, Monitoring, and Logging.
-- **Persistent Room Database (v2)**: 10 relational tables (`api_profiles`, `accounts`, `downloads`, `download_chunks`, `download_history`, `proxies`, `schedules`, `logs`, `stats_daily`, `app_settings`) with explicit `MIGRATION_1_2` and reactive Kotlin `Flow`.
+- **Persistent Room Database (v3)**: 10 relational tables (`api_profiles`, `accounts`, `downloads`, `download_chunks`, `download_history`, `proxies`, `schedules`, `logs`, `stats_daily`, `app_settings`) with explicit `MIGRATION_1_2` and `MIGRATION_2_3`.
 - **Android Keystore Vault**: Hardware/OS-backed `AES/GCM/NoPadding` encryption with random per-value IVs for API hashes, proxy passwords, MTProto secrets, and tunnel URIs.
 - **Real Telemetry & Diagnostics**:
   - Live `StatFs` storage capacity and app-scoped managed download folder listing/deletion.
@@ -22,7 +23,7 @@
 
 1. Dashboard
 2. Downloads (persistent queue metadata, filters, sorting, priority & retry policies)
-3. Telegram Accounts (encrypted API ID/Hash profiles & multi-account slots)
+3. Telegram Accounts (encrypted API ID/Hash profiles, isolated TDLib sessions, Phone/2FA/QR login, Test DC toggle)
 4. Proxies (Telegram proxies + tunnel profiles tab, URI import, failover priority, TCP probe)
 5. Scheduler (recurring time windows, overnight support, Wi-Fi/charging constraints)
 6. File Manager (app-scoped download directory browser & path-confined deletion)

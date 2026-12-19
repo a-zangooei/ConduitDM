@@ -20,8 +20,24 @@ interface AccountRepositoryContract {
   suspend fun saveApiProfile(profile: ApiCredentialProfile): Long
   suspend fun setActiveApiProfile(id: Long)
   suspend fun deleteApiProfile(id: Long)
+  suspend fun getAccountById(id: Long): TelegramAccountModel?
   suspend fun saveAccount(account: TelegramAccountModel): Long
   suspend fun setActiveAccount(id: Long)
+  suspend fun updateAccountDbKey(id: Long, encryptedKey: String?)
+  suspend fun updateAccountConnectionState(
+    id: Long,
+    authState: com.example.domain.model.AccountAuthState,
+    connectionState: com.example.domain.model.TelegramConnectionState,
+    connectedAtMillis: Long? = null
+  )
+  suspend fun updateAuthorizedProfile(
+    id: Long,
+    userId: Long,
+    displayName: String,
+    username: String?,
+    maskedPhone: String
+  )
+  suspend fun clearAuthorizedSession(id: Long)
   suspend fun deleteAccount(id: Long)
 }
 

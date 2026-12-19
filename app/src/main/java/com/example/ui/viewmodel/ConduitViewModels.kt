@@ -23,6 +23,7 @@ import com.example.domain.model.ProxyProtocol
 import com.example.domain.model.ScheduleRuleModel
 import com.example.domain.model.StorageSnapshot
 import com.example.domain.model.TelegramAccountModel
+import com.example.domain.model.TelegramAccountSessionSnapshot
 import com.example.domain.contracts.SecretCipher
 import com.example.domain.util.CredentialValidator
 import com.example.domain.util.Formatters
@@ -70,6 +71,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 class DashboardViewModel(private val container: AppContainer) : ViewModel() {
   val network: StateFlow<NetworkSnapshot> = container.networkMonitor.snapshot
   val telegramEngineReadiness = container.telegramEngine.readiness
+  val telegramSessions: StateFlow<Map<Long, TelegramAccountSessionSnapshot>> = container.telegramEngine.sessions
   val downloadEngineReadiness = container.downloadEngine.readiness
   val tunnelEngineReadiness = container.tunnelEngine.readiness
 
@@ -152,7 +154,7 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
       container.downloadEngine.enqueueTask(id)
       container.logger.info(
         LogTag.DOWNLOAD,
-        "Queued task '$cleanName' (priority=${priority.label}, chunks=$chunkLimit). Transfer starts after Phase 2 TDLib engine integration."
+        "Queued task '$cleanName' (priority=${priority.label}, chunks=$chunkLimit). Transfer starts after download engine integration."
       )
       onResult(Result.success(Unit))
     }
@@ -208,6 +210,7 @@ class AccountsViewModel(private val container: AppContainer) : ViewModel() {
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val engineReadiness = container.telegramEngine.readiness
+  val sessions: StateFlow<Map<Long, TelegramAccountSessionSnapshot>> = container.telegramEngine.sessions
 
   fun saveApiProfile(
     label: String,
@@ -265,7 +268,8 @@ class AccountsViewModel(private val container: AppContainer) : ViewModel() {
     label: String,
     phoneRaw: String,
     credentialProfileId: Long?,
-    onResult: (Result<Unit>) -> Unit
+    useTestDc: Boolean = false,
+    onResult: (Result<Long>) -> Unit
   ) {
     val cleanLabel = label.trim()
     if (cleanLabel.isEmpty()) {
@@ -273,7 +277,7 @@ class AccountsViewModel(private val container: AppContainer) : ViewModel() {
       return
     }
     val masked = Formatters.maskPhone(phoneRaw)
-    val safeDir = "session_${System.currentTimeMillis()}"
+    val safeDir = "session_${System.currentTimeMillis()}_${(1000..9999).random()}"
     viewModelScope.launch {
       val makeActive = accounts.value.isEmpty()
       val id = container.accountRepository.saveAccount(
@@ -281,28 +285,110 @@ class AccountsViewModel(private val container: AppContainer) : ViewModel() {
           label = cleanLabel,
           maskedPhone = masked,
           credentialProfileId = credentialProfileId,
-          authState = AccountAuthState.AWAITING_ENGINE,
+          authState = AccountAuthState.LOGGED_OUT,
           isActive = makeActive,
-          sessionDirName = safeDir
+          sessionDirName = safeDir,
+          useTestDc = useTestDc
         )
       )
       if (makeActive) container.accountRepository.setActiveAccount(id)
-      container.logger.info(LogTag.ENGINE, "Created account slot '$cleanLabel' (awaiting Phase 2 TDLib login).")
-      onResult(Result.success(Unit))
+      container.logger.info(LogTag.ENGINE, "Created isolated account '$cleanLabel' (testDc=$useTestDc).")
+      onResult(Result.success(id))
+    }
+  }
+
+  fun connectAccount(account: TelegramAccountModel, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      val profile = account.credentialProfileId?.let { id ->
+        apiProfiles.value.firstOrNull { it.id == id }
+      } ?: apiProfiles.value.firstOrNull { it.isActive } ?: apiProfiles.value.firstOrNull()
+
+      if (profile == null) {
+        onResult(Result.failure(IllegalStateException("Add an API credential profile before signing in.")))
+        return@launch
+      }
+
+      if (account.credentialProfileId == null) {
+        container.accountRepository.saveAccount(account.copy(credentialProfileId = profile.id))
+      }
+
+      val apiHash = container.credentialVault.decrypt(profile.apiHashEncrypted).getOrElse { err ->
+        container.logger.error(LogTag.SECURITY, "Failed decrypting API hash: ${err.javaClass.simpleName}")
+        onResult(Result.failure(IllegalStateException("Could not decrypt API Hash from Android Keystore.")))
+        return@launch
+      }
+
+      val result = container.telegramEngine.startSession(
+        accountId = account.id,
+        apiId = profile.apiId,
+        apiHash = apiHash,
+        sessionDir = account.sessionDirName,
+        useTestDc = account.useTestDc
+      )
+      onResult(result)
+    }
+  }
+
+  fun submitPhone(accountId: Long, e164Phone: String, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      onResult(container.telegramEngine.submitPhoneNumber(accountId, e164Phone))
+    }
+  }
+
+  fun submitCode(accountId: Long, code: String, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      onResult(container.telegramEngine.submitAuthCode(accountId, code))
+    }
+  }
+
+  fun resendCode(accountId: Long, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      onResult(container.telegramEngine.resendAuthCode(accountId))
+    }
+  }
+
+  fun submitPassword(accountId: Long, password: String, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      onResult(container.telegramEngine.submitTwoFactorPassword(accountId, password))
+    }
+  }
+
+  fun requestQr(accountId: Long, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      onResult(container.telegramEngine.requestQrAuthentication(accountId))
+    }
+  }
+
+  fun cancelQr(accountId: Long) {
+    viewModelScope.launch {
+      container.telegramEngine.cancelQrAuthentication(accountId)
+    }
+  }
+
+  fun reconnectAccount(accountId: Long, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      onResult(container.telegramEngine.reconnect(accountId))
+    }
+  }
+
+  fun logoutAccount(accountId: Long, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      onResult(container.telegramEngine.logout(accountId))
     }
   }
 
   fun setActiveAccount(id: Long) {
     viewModelScope.launch {
       container.accountRepository.setActiveAccount(id)
-      container.logger.info(LogTag.ENGINE, "Switched active Telegram account slot.")
+      container.logger.info(LogTag.ENGINE, "Switched active Telegram account.")
     }
   }
 
   fun deleteAccount(account: TelegramAccountModel) {
     viewModelScope.launch {
+      runCatching { container.telegramEngine.logout(account.id) }
       container.accountRepository.deleteAccount(account.id)
-      container.logger.info(LogTag.ENGINE, "Removed Telegram account slot '${account.label}'.")
+      container.logger.info(LogTag.ENGINE, "Removed Telegram account '${account.label}'.")
     }
   }
 }

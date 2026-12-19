@@ -3,28 +3,39 @@ package com.example.domain.engine
 import com.example.domain.model.EngineReadiness
 import com.example.domain.model.ProbeResult
 import com.example.domain.model.ProxyProfileModel
+import com.example.domain.model.TelegramAccountSessionSnapshot
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Contract for the Telegram connectivity engine.
- * Phase 1 defines the stable boundary. Phase 2 evaluates and binds
- * io.github.tdlib-android:core (requires minSdk 26) or a fallback MTProto core.
+ * Contract for multi-account Telegram connectivity engine (backed by TDLib in Phase 2).
  */
 interface TelegramEngine {
   val readiness: StateFlow<EngineReadiness>
+  val sessions: StateFlow<Map<Long, TelegramAccountSessionSnapshot>>
 
-  suspend fun startSession(accountId: Long, apiId: Int, apiHash: String, sessionDir: String): Result<Unit>
+  suspend fun startSession(
+    accountId: Long,
+    apiId: Int,
+    apiHash: String,
+    sessionDir: String,
+    useTestDc: Boolean = false
+  ): Result<Unit>
+
   suspend fun submitPhoneNumber(accountId: Long, phoneNumber: String): Result<Unit>
   suspend fun submitAuthCode(accountId: Long, code: String): Result<Unit>
+  suspend fun resendAuthCode(accountId: Long): Result<Unit>
   suspend fun submitTwoFactorPassword(accountId: Long, password: String): Result<Unit>
-  suspend fun requestQrAuthentication(accountId: Long): Result<String>
+  suspend fun requestQrAuthentication(accountId: Long): Result<Unit>
+  suspend fun cancelQrAuthentication(accountId: Long): Result<Unit>
+  suspend fun reconnect(accountId: Long): Result<Unit>
   suspend fun logout(accountId: Long): Result<Unit>
+  suspend fun restoreAuthorizedSessions()
   suspend fun shutdown()
 }
 
 /**
  * Contract for orchestrated file download execution.
- * Never fabricates transfer progress: Phase 1 manages persistent queue state only.
+ * Full download engine is deferred past Phase 2.
  */
 interface DownloadEngine {
   val readiness: StateFlow<EngineReadiness>
@@ -42,8 +53,7 @@ interface ProxyEngine {
 }
 
 /**
- * Contract for embedded network tunnel protocols (VLESS, VMess, Shadowsocks, Trojan,
- * Hysteria2, TUIC, WireGuard). Phase 3 targets sing-box libbox.aar pending GPLv3 review.
+ * Contract for embedded network tunnel protocols (Phase 3: sing-box libbox.aar).
  */
 interface TunnelEngine {
   val readiness: StateFlow<EngineReadiness>

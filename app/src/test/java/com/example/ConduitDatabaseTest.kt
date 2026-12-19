@@ -200,4 +200,57 @@ class ConduitDatabaseTest {
     }
     helper.close()
   }
+
+  @Test
+  fun migration2To3_addsPhase2ColumnsToAccounts() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val helper = FrameworkSQLiteOpenHelperFactory().create(
+      SupportSQLiteOpenHelper.Configuration.builder(context)
+        .name(null)
+        .callback(object : SupportSQLiteOpenHelper.Callback(2) {
+          override fun onCreate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+              """
+              CREATE TABLE IF NOT EXISTS `accounts` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `label` TEXT NOT NULL,
+                `maskedPhone` TEXT NOT NULL,
+                `credentialProfileId` INTEGER,
+                `authState` TEXT NOT NULL,
+                `isActive` INTEGER NOT NULL,
+                `sessionDirName` TEXT NOT NULL,
+                `createdAtMillis` INTEGER NOT NULL
+              )
+              """.trimIndent()
+            )
+          }
+
+          override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        })
+        .build()
+    )
+    val sqliteDb = helper.writableDatabase
+    ConduitDatabase.MIGRATION_2_3.migrate(sqliteDb)
+
+    val columns = mutableSetOf<String>()
+    sqliteDb.query("PRAGMA table_info(`accounts`)").use { cursor ->
+      val nameIdx = cursor.getColumnIndex("name")
+      while (cursor.moveToNext()) {
+        columns += cursor.getString(nameIdx)
+      }
+    }
+    listOf(
+      "dbKeyEncrypted",
+      "useTestDc",
+      "telegramUserId",
+      "displayName",
+      "username",
+      "lastConnectionState",
+      "lastConnectedAtMillis"
+    ).forEach { expected ->
+      assertTrue("Missing column $expected after MIGRATION_2_3", expected in columns)
+    }
+    helper.close()
+  }
 }
+

@@ -36,6 +36,7 @@ import com.example.domain.model.ProxyProtocol
 import com.example.domain.model.RetryBackoffMode
 import com.example.domain.model.ScheduleRuleModel
 import com.example.domain.model.TelegramAccountModel
+import com.example.domain.model.TelegramConnectionState
 import com.example.domain.model.ThemeMode
 import com.example.domain.repository.AccountRepositoryContract
 import com.example.domain.repository.DownloadHistoryRepositoryContract
@@ -70,19 +71,11 @@ class AccountRepository(
   }
 
   override val accounts: Flow<List<TelegramAccountModel>> = accountDao.observeAll().map { list ->
-    list.map {
-      TelegramAccountModel(
-        id = it.id,
-        label = it.label,
-        maskedPhone = it.maskedPhone,
-        credentialProfileId = it.credentialProfileId,
-        authState = enumOrDefault(it.authState, AccountAuthState.AWAITING_ENGINE),
-        isActive = it.isActive,
-        sessionDirName = it.sessionDirName,
-        createdAtMillis = it.createdAtMillis
-      )
-    }
+    list.map { it.toDomain() }
   }
+
+  override suspend fun getAccountById(id: Long): TelegramAccountModel? =
+    accountDao.getById(id)?.toDomain()
 
   override suspend fun saveApiProfile(profile: ApiCredentialProfile): Long {
     val entity = ApiProfileEntity(
@@ -113,6 +106,13 @@ class AccountRepository(
       authState = account.authState.name,
       isActive = account.isActive,
       sessionDirName = account.sessionDirName,
+      dbKeyEncrypted = account.dbKeyEncrypted,
+      useTestDc = account.useTestDc,
+      telegramUserId = account.telegramUserId,
+      displayName = account.displayName,
+      username = account.username,
+      lastConnectionState = account.lastConnectionState.name,
+      lastConnectedAtMillis = account.lastConnectedAtMillis,
       createdAtMillis = account.createdAtMillis
     )
     return if (account.id == 0L) accountDao.insert(entity)
@@ -123,7 +123,53 @@ class AccountRepository(
   }
 
   override suspend fun setActiveAccount(id: Long) = accountDao.setActive(id)
+
+  override suspend fun updateAccountDbKey(id: Long, encryptedKey: String?) =
+    accountDao.updateDbKey(id, encryptedKey)
+
+  override suspend fun updateAccountConnectionState(
+    id: Long,
+    authState: AccountAuthState,
+    connectionState: TelegramConnectionState,
+    connectedAtMillis: Long?
+  ) = accountDao.updateConnectionState(id, authState.name, connectionState.name, connectedAtMillis)
+
+  override suspend fun updateAuthorizedProfile(
+    id: Long,
+    userId: Long,
+    displayName: String,
+    username: String?,
+    maskedPhone: String
+  ) = accountDao.updateAuthorizedProfile(
+    id = id,
+    userId = userId,
+    displayName = displayName,
+    username = username,
+    maskedPhone = maskedPhone,
+    connectedAt = System.currentTimeMillis()
+  )
+
+  override suspend fun clearAuthorizedSession(id: Long) = accountDao.clearAuthorizedSession(id)
+
   override suspend fun deleteAccount(id: Long) = accountDao.deleteById(id)
+
+  private fun AccountEntity.toDomain() = TelegramAccountModel(
+    id = id,
+    label = label,
+    maskedPhone = maskedPhone,
+    credentialProfileId = credentialProfileId,
+    authState = enumOrDefault(authState, AccountAuthState.IDLE),
+    isActive = isActive,
+    sessionDirName = sessionDirName,
+    dbKeyEncrypted = dbKeyEncrypted,
+    useTestDc = useTestDc,
+    telegramUserId = telegramUserId,
+    displayName = displayName,
+    username = username,
+    lastConnectionState = enumOrDefault(lastConnectionState, TelegramConnectionState.DISCONNECTED),
+    lastConnectedAtMillis = lastConnectedAtMillis,
+    createdAtMillis = createdAtMillis
+  )
 }
 
 class DownloadRepository(private val downloadDao: DownloadDao) : DownloadRepositoryContract {

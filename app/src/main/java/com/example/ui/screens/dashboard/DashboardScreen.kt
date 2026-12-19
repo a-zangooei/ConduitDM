@@ -44,10 +44,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.model.AccountAuthState
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.EngineReadiness
 import com.example.domain.model.ProxyCategory
 import com.example.domain.model.ProxyHealthStatus
+import com.example.domain.model.TelegramConnectionState
 import com.example.domain.util.Formatters
 import com.example.domain.util.ScheduleEvaluator
 import com.example.ui.components.MetricTile
@@ -74,7 +76,10 @@ fun DashboardScreen(
   val tunnelEngine by viewModel.tunnelEngineReadiness.collectAsStateWithLifecycle()
 
   val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+  val telegramSessions by viewModel.telegramSessions.collectAsStateWithLifecycle()
   val apiProfiles by viewModel.apiProfiles.collectAsStateWithLifecycle()
+  val activeAccount = accounts.firstOrNull { it.isActive } ?: accounts.firstOrNull()
+  val activeConnection = activeAccount?.let { telegramSessions[it.id]?.connectionState ?: it.lastConnectionState }
   val downloads by viewModel.downloads.collectAsStateWithLifecycle()
   val proxies by viewModel.proxies.collectAsStateWithLifecycle()
   val schedules by viewModel.schedules.collectAsStateWithLifecycle()
@@ -127,7 +132,7 @@ fun DashboardScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
               StatusPill(
-                text = "PHASE 1 FOUNDATION",
+                text = "PHASE 2 · TDLIB",
                 tone = PillTone.PRIMARY,
                 showDot = true
               )
@@ -156,7 +161,7 @@ fun DashboardScreen(
           )
           Spacer(modifier = Modifier.height(4.dp))
           Text(
-            text = "Local vault, Room queue persistence, real device storage telemetry, and TCP proxy probing are active. No mock transfers are simulated.",
+            text = "TDLib multi-account authentication, Keystore-wrapped session encryption, Room queue persistence, real storage telemetry, and TCP proxy probing are active. No mock transfers are simulated.",
             style = MaterialTheme.typography.bodyMedium,
             color = semantic.mutedText
           )
@@ -221,6 +226,71 @@ fun DashboardScreen(
             accent = if (activeScheduleNow) semantic.success else semantic.warning,
             modifier = Modifier.weight(1f)
           )
+        }
+      }
+    }
+
+    // Active Telegram Account Status
+    item {
+      SectionHeader(
+        title = "Active Telegram Account",
+        actionLabel = "Accounts",
+        onActionClick = { onNavigate(ConduitDestination.ACCOUNTS) }
+      )
+      Spacer(modifier = Modifier.height(6.dp))
+      TelemetryCard {
+        if (activeAccount == null) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text("No account configured", style = MaterialTheme.typography.titleSmall)
+              Text(
+                "Add your API credentials and sign in with Phone or QR code.",
+                style = MaterialTheme.typography.bodySmall,
+                color = semantic.mutedText
+              )
+            }
+            StatusPill(text = "DISCONNECTED", tone = PillTone.NEUTRAL)
+          }
+        } else {
+          val conn = activeConnection ?: TelegramConnectionState.DISCONNECTED
+          val connTone = when (conn) {
+            TelegramConnectionState.CONNECTED -> PillTone.SUCCESS
+            TelegramConnectionState.INITIALIZING,
+            TelegramConnectionState.CONNECTING,
+            TelegramConnectionState.RECONNECTING -> PillTone.PRIMARY
+            TelegramConnectionState.WAITING_FOR_AUTH -> PillTone.WARNING
+            TelegramConnectionState.DISCONNECTED -> PillTone.NEUTRAL
+            TelegramConnectionState.FAILED -> PillTone.DANGER
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(activeAccount.label, style = MaterialTheme.typography.titleSmall)
+              Text(
+                text = if (activeAccount.authState == AccountAuthState.AUTHORIZED && !activeAccount.displayName.isNullOrBlank()) {
+                  buildString {
+                    append(activeAccount.displayName)
+                    if (!activeAccount.username.isNullOrBlank()) append(" (@${activeAccount.username})")
+                  }
+                } else {
+                  "Not signed in · ${if (activeAccount.useTestDc) "Test DC" else "Prod DC"}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = semantic.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            StatusPill(text = conn.label.uppercase(), tone = connTone, showDot = true)
+          }
         }
       }
     }

@@ -28,15 +28,21 @@ import com.example.domain.repository.ScheduleRepositoryContract
 import com.example.domain.repository.SettingsRepositoryContract
 import com.example.domain.repository.StatsRepositoryContract
 import com.example.engine.Phase1DownloadEngine
-import com.example.engine.Phase1TelegramEngine
 import com.example.engine.Phase1TunnelEngine
 import com.example.engine.TcpProxyProbe
+import com.example.engine.TdlibEngineManager
 import com.example.monitoring.ConduitLogger
 import com.example.monitoring.NetworkMonitor
 import com.example.security.CredentialVault
 import com.example.storage.StorageMonitor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.io.File
 
 class AppContainer(application: Application) {
+  val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   val config: AppConfig = AppConfig()
   val database: ConduitDatabase = ConduitDatabase.getInstance(application)
 
@@ -69,13 +75,28 @@ class AppContainer(application: Application) {
     logger.log(severity, tag, message)
   }
 
-  val telegramEngine: TelegramEngine = Phase1TelegramEngine()
+  val telegramSessionRootDir: File = File(application.noBackupFilesDir, "tdlib").apply { mkdirs() }
+
+  val telegramEngine: TelegramEngine = TdlibEngineManager(
+    sessionRootDir = telegramSessionRootDir,
+    accountRepository = accountRepository,
+    secretCipher = credentialVault,
+    logger = logger
+  )
   val downloadEngine: DownloadEngine = Phase1DownloadEngine()
   val proxyEngine: ProxyEngine = TcpProxyProbe()
   val tunnelEngine: TunnelEngine = Phase1TunnelEngine()
 
+  fun restoreSessionsAsync() {
+    appScope.launch {
+      runCatching { telegramEngine.restoreAuthorizedSessions() }
+        .onFailure { logger.warn(LogTag.ENGINE, "Session restore skipped: ${it.javaClass.simpleName}") }
+    }
+  }
+
   fun release() {
     networkMonitor.close()
+    appScope.launch { runCatching { telegramEngine.shutdown() } }
   }
 }
 
@@ -88,8 +109,9 @@ class ConduitApplication : Application() {
     container = AppContainer(this)
     container.logger.info(
       LogTag.ENGINE,
-      "Conduit DM Phase 1 foundation initialized (DB v2, Keystore AES-256-GCM, TDLib Phase 2 pending, sing-box Phase 3 pending)."
+      "Conduit DM Phase 2 initialized (TDLib 1.8.72, DB v3, Keystore-wrapped session keys, sing-box Phase 3 pending)."
     )
+    container.restoreSessionsAsync()
   }
 
   override fun onTerminate() {

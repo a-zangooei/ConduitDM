@@ -31,6 +31,9 @@ interface AccountDao {
   @Query("SELECT * FROM accounts ORDER BY isActive DESC, createdAtMillis DESC")
   fun observeAll(): Flow<List<AccountEntity>>
 
+  @Query("SELECT * FROM accounts WHERE id = :id LIMIT 1")
+  suspend fun getById(id: Long): AccountEntity?
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(entity: AccountEntity): Long
 
@@ -39,6 +42,49 @@ interface AccountDao {
 
   @Query("UPDATE accounts SET isActive = (id = :id)")
   suspend fun setActive(id: Long)
+
+  @Query("UPDATE accounts SET dbKeyEncrypted = :encryptedKey WHERE id = :id")
+  suspend fun updateDbKey(id: Long, encryptedKey: String?)
+
+  @Query("UPDATE accounts SET authState = :authState, lastConnectionState = :connectionState, lastConnectedAtMillis = :connectedAt WHERE id = :id")
+  suspend fun updateConnectionState(id: Long, authState: String, connectionState: String, connectedAt: Long?)
+
+  @Query(
+    """
+    UPDATE accounts
+    SET telegramUserId = :userId,
+        displayName = :displayName,
+        username = :username,
+        maskedPhone = :maskedPhone,
+        authState = 'AUTHORIZED',
+        lastConnectionState = 'CONNECTED',
+        lastConnectedAtMillis = :connectedAt
+    WHERE id = :id
+    """
+  )
+  suspend fun updateAuthorizedProfile(
+    id: Long,
+    userId: Long,
+    displayName: String,
+    username: String?,
+    maskedPhone: String,
+    connectedAt: Long
+  )
+
+  @Query(
+    """
+    UPDATE accounts
+    SET dbKeyEncrypted = NULL,
+        telegramUserId = NULL,
+        displayName = NULL,
+        username = NULL,
+        authState = 'LOGGED_OUT',
+        lastConnectionState = 'DISCONNECTED',
+        lastConnectedAtMillis = NULL
+    WHERE id = :id
+    """
+  )
+  suspend fun clearAuthorizedSession(id: Long)
 
   @Query("DELETE FROM accounts WHERE id = :id")
   suspend fun deleteById(id: Long)

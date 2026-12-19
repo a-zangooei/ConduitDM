@@ -2,6 +2,19 @@
 
 All notable changes to **Conduit DM** are documented here.
 
+## [2.0.0-phase2] — 2026-12-19
+
+### Added
+- Prebuilt Maven Central **TDLib `1.8.72`** (`io.github.tdlib-android:core:0.1.6`, 4 ABIs, 16 KB page-aligned) with `minSdk` bumped from `24` to `26` and ProGuard keep rules.
+- Pure-JVM **ZXing** (`com.google.zxing:core:3.5.4`) QR code matrix encoder rendering scannable login codes on a white quiet zone in Compose.
+- `TdlibEngineManager`, `TdlibRealTransport` (direct `org.drinkless.tdlib.Client` + `TdApi`), `SessionKeyManager` (random 32-byte key wrapped by Android Keystore AES-256-GCM), and `TelegramSessionReducer`.
+- Real multi-account isolation under `noBackupFilesDir/tdlib/<sessionDirName>/{db, files}` with targeted logout wiping only the signed-out account's session.
+- Full `TelegramAuthDialog` supporting country code catalog search, E.164 normalization, dynamic `CodeDeliveryChannel` messaging (never assuming SMS), resend timer, expired/invalid code handling, `FLOOD_WAIT` rate-limit cooldown, 2FA password step with hint, QR refresh/copy/cancel, and per-account Production/Test DC toggle.
+- Exact 7 observable `TelegramConnectionState` values exposed via `StateFlow` across Accounts and Dashboard screens.
+- Room database upgraded to **v3** with non-destructive `MIGRATION_2_3` adding `dbKeyEncrypted`, `useTestDc`, `telegramUserId`, `displayName`, `username`, `lastConnectionState`, and `lastConnectedAtMillis` to `accounts`.
+- Expanded `LogRedactor` rules (`login_code=`, `code=`, `encryption_key=`, `db_key=`, `tg://login?token=...`) and TDLib `SetLogVerbosityLevel(0)` suppression.
+- Deterministic Robolectric tests in `ConduitTelegramAuthTest` and `MIGRATION_2_3` verification in `ConduitDatabaseTest`.
+
 ## [1.0.0-phase1] — 2026-12-19
 
 ### Added

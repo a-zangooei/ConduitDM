@@ -36,6 +36,6 @@ data class AppConfig(
   val maxChunkCeiling: Int = 16,
   val minLogRetention: Int = 100,
   val maxLogRetention: Int = 2000,
-  val telegramEngineLinked: Boolean = false,
+  val telegramEngineLinked: Boolean = true,
   val tunnelEngineLinked: Boolean = false
 )

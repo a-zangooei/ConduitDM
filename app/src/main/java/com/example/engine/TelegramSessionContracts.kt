@@ -1,0 +1,200 @@
+package com.example.engine
+
+import com.example.domain.model.AccountAuthState
+import com.example.domain.model.AuthErrorInfo
+import com.example.domain.model.AuthFailureKind
+import com.example.domain.model.CodeDeliveryChannel
+import com.example.domain.model.TelegramAccountSessionSnapshot
+import com.example.domain.model.TelegramAuthStep
+import com.example.domain.model.TelegramConnectionState
+import com.example.domain.model.TelegramUserProfile
+import com.example.domain.util.TelegramErrorParser
+
+/**
+ * Transport-level events emitted by TDLib (or fake transport in deterministic tests).
+ */
+sealed interface TelegramSessionEvent {
+  data class ConnectionChanged(val state: TelegramConnectionState) : TelegramSessionEvent
+  data object WaitTdlibParameters : TelegramSessionEvent
+  data object WaitPhoneNumber : TelegramSessionEvent
+  data class WaitCode(
+    val maskedPhone: String,
+    val deliveryChannel: CodeDeliveryChannel,
+    val nextDeliveryChannel: CodeDeliveryChannel?,
+    val codeLength: Int,
+    val resendTimeoutSeconds: Int
+  ) : TelegramSessionEvent
+  data class WaitQrCode(
+    val link: String,
+    val expiresAtMillis: Long
+  ) : TelegramSessionEvent
+  data class WaitPassword(
+    val hint: String,
+    val hasRecoveryEmail: Boolean,
+    val recoveryEmailPattern: String
+  ) : TelegramSessionEvent
+  data class WaitEmail(val reason: String) : TelegramSessionEvent
+  data class Authorized(val profile: TelegramUserProfile) : TelegramSessionEvent
+  data object LoggingOut : TelegramSessionEvent
+  data object Closed : TelegramSessionEvent
+  data class Error(val error: AuthErrorInfo) : TelegramSessionEvent
+}
+
+/**
+ * Pure reducer mapping transport events to observable account session snapshots.
+ * Easy to unit test deterministically across every edge case.
+ */
+object TelegramSessionReducer {
+  fun reduce(
+    current: TelegramAccountSessionSnapshot,
+    event: TelegramSessionEvent,
+    nowMillis: Long = System.currentTimeMillis()
+  ): TelegramAccountSessionSnapshot {
+    return when (event) {
+      is TelegramSessionEvent.ConnectionChanged -> current.copy(
+        connectionState = event.state,
+        lastUpdatedMillis = nowMillis
+      )
+      TelegramSessionEvent.WaitTdlibParameters -> current.copy(
+        connectionState = TelegramConnectionState.INITIALIZING,
+        authStep = TelegramAuthStep.Initializing,
+        activeError = null,
+        lastUpdatedMillis = nowMillis
+      )
+      TelegramSessionEvent.WaitPhoneNumber -> current.copy(
+        connectionState = TelegramConnectionState.WAITING_FOR_AUTH,
+        authStep = TelegramAuthStep.WaitPhoneNumber,
+        isBusy = false,
+        lastUpdatedMillis = nowMillis
+      )
+      is TelegramSessionEvent.WaitCode -> current.copy(
+        connectionState = TelegramConnectionState.WAITING_FOR_AUTH,
+        authStep = TelegramAuthStep.WaitCode(
+          maskedPhone = event.maskedPhone,
+          deliveryChannel = event.deliveryChannel,
+          nextDeliveryChannel = event.nextDeliveryChannel,
+          codeLength = event.codeLength,
+          resendTimeoutSeconds = event.resendTimeoutSeconds
+        ),
+        activeError = null,
+        isBusy = false,
+        lastUpdatedMillis = nowMillis
+      )
+      is TelegramSessionEvent.WaitQrCode -> current.copy(
+        connectionState = TelegramConnectionState.WAITING_FOR_AUTH,
+        authStep = TelegramAuthStep.WaitQrCode(
+          link = event.link,
+          expiresAtMillis = event.expiresAtMillis
+        ),
+        activeError = null,
+        isBusy = false,
+        lastUpdatedMillis = nowMillis
+      )
+      is TelegramSessionEvent.WaitPassword -> current.copy(
+        connectionState = TelegramConnectionState.WAITING_FOR_AUTH,
+        authStep = TelegramAuthStep.WaitPassword(
+          passwordHint = event.hint,
+          hasRecoveryEmail = event.hasRecoveryEmail,
+          recoveryEmailPattern = event.recoveryEmailPattern
+        ),
+        activeError = null,
+        isBusy = false,
+        lastUpdatedMillis = nowMillis
+      )
+      is TelegramSessionEvent.WaitEmail -> current.copy(
+        connectionState = TelegramConnectionState.WAITING_FOR_AUTH,
+        authStep = TelegramAuthStep.WaitEmail(event.reason),
+        isBusy = false,
+        lastUpdatedMillis = nowMillis
+      )
+      is TelegramSessionEvent.Authorized -> current.copy(
+        connectionState = TelegramConnectionState.CONNECTED,
+        authStep = TelegramAuthStep.Authorized(event.profile),
+        activeError = null,
+        rateLimitUntilMillis = null,
+        isBusy = false,
+        lastUpdatedMillis = nowMillis
+      )
+      TelegramSessionEvent.LoggingOut -> current.copy(
+        connectionState = TelegramConnectionState.DISCONNECTED,
+        authStep = TelegramAuthStep.LoggingOut,
+        isBusy = true,
+        lastUpdatedMillis = nowMillis
+      )
+      TelegramSessionEvent.Closed -> current.copy(
+        connectionState = TelegramConnectionState.DISCONNECTED,
+        authStep = TelegramAuthStep.Closed,
+        isBusy = false,
+        lastUpdatedMillis = nowMillis
+      )
+      is TelegramSessionEvent.Error -> {
+        val rateLimitUntil = if (event.error.kind == AuthFailureKind.RATE_LIMITED) {
+          nowMillis + ((event.error.retryAfterSeconds ?: 60) * 1000L)
+        } else current.rateLimitUntilMillis
+
+        val nextConnection = if (event.error.kind == AuthFailureKind.NETWORK) {
+          TelegramConnectionState.FAILED
+        } else {
+          current.connectionState
+        }
+
+        val nextStep = if (current.authStep is TelegramAuthStep.Initializing &&
+          (event.error.kind == AuthFailureKind.INVALID_API_CREDENTIALS || event.error.kind == AuthFailureKind.NETWORK)
+        ) {
+          TelegramAuthStep.Failed(event.error)
+        } else {
+          current.authStep
+        }
+
+        current.copy(
+          connectionState = nextConnection,
+          authStep = nextStep,
+          activeError = event.error,
+          rateLimitUntilMillis = rateLimitUntil,
+          isBusy = false,
+          lastUpdatedMillis = nowMillis
+        )
+      }
+    }
+  }
+
+  fun toPersistedAuthState(step: TelegramAuthStep): AccountAuthState = when (step) {
+    TelegramAuthStep.Idle, TelegramAuthStep.Initializing -> AccountAuthState.IDLE
+    TelegramAuthStep.WaitPhoneNumber -> AccountAuthState.IDLE
+    is TelegramAuthStep.WaitCode -> AccountAuthState.CODE_REQUIRED
+    is TelegramAuthStep.WaitQrCode -> AccountAuthState.QR_WAITING
+    is TelegramAuthStep.WaitPassword -> AccountAuthState.PASSWORD_REQUIRED
+    is TelegramAuthStep.WaitEmail -> AccountAuthState.CODE_REQUIRED
+    is TelegramAuthStep.Authorized -> AccountAuthState.AUTHORIZED
+    TelegramAuthStep.LoggingOut, TelegramAuthStep.Closed -> AccountAuthState.LOGGED_OUT
+    is TelegramAuthStep.Failed -> AccountAuthState.ERROR
+  }
+}
+
+/**
+ * Low-level per-account transport contract implemented by TdlibRealTransport in production
+ * and by fake transports in JVM/Robolectric tests.
+ */
+interface TelegramSessionTransport {
+  suspend fun start()
+  suspend fun setParameters(
+    apiId: Int,
+    apiHash: String,
+    dbDir: String,
+    filesDir: String,
+    dbEncryptionKey: ByteArray,
+    useTestDc: Boolean
+  ): Result<Unit>
+  suspend fun setPhoneNumber(phoneNumber: String): Result<Unit>
+  suspend fun checkCode(code: String): Result<Unit>
+  suspend fun resendCode(): Result<Unit>
+  suspend fun checkPassword(password: String): Result<Unit>
+  suspend fun requestQrCode(): Result<Unit>
+  suspend fun fetchCurrentUser(): Result<TelegramUserProfile>
+  suspend fun reconnectNetwork(): Result<Unit>
+  suspend fun logOut(): Result<Unit>
+  suspend fun close()
+}
+
+internal fun parseTdlibError(code: Int, message: String?): AuthErrorInfo =
+  TelegramErrorParser.parse(code, message)

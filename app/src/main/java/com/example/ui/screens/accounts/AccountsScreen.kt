@@ -2,6 +2,8 @@ package com.example.ui.screens.accounts
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,13 +16,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -28,6 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,8 +47,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.model.AccountAuthState
 import com.example.domain.model.ApiCredentialProfile
 import com.example.domain.model.TelegramAccountModel
+import com.example.domain.model.TelegramAccountSessionSnapshot
+import com.example.domain.model.TelegramConnectionState
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.PhaseNoticeBanner
@@ -55,6 +63,7 @@ import com.example.ui.theme.ConduitThemeExtras
 import com.example.ui.theme.MonoDataStyle
 import com.example.ui.viewmodel.AccountsViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AccountsScreen(
   viewModel: AccountsViewModel,
@@ -63,12 +72,15 @@ fun AccountsScreen(
 ) {
   val apiProfiles by viewModel.apiProfiles.collectAsStateWithLifecycle()
   val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+  val sessions by viewModel.sessions.collectAsStateWithLifecycle()
   val readiness by viewModel.engineReadiness.collectAsStateWithLifecycle()
 
   var showAddApiDialog by remember { mutableStateOf(false) }
   var showAddAccountDialog by remember { mutableStateOf(false) }
   var pendingDeleteApi by remember { mutableStateOf<ApiCredentialProfile?>(null) }
   var pendingDeleteAccount by remember { mutableStateOf<TelegramAccountModel?>(null) }
+  var pendingLogoutAccount by remember { mutableStateOf<TelegramAccountModel?>(null) }
+  var activeAuthAccountId by remember { mutableStateOf<Long?>(null) }
 
   val semantic = ConduitThemeExtras.colors
 
@@ -80,7 +92,7 @@ fun AccountsScreen(
     item {
       PhaseNoticeBanner(
         badge = readiness.phaseLabel.uppercase(),
-        message = "API ID & API Hash are application credentials encrypted with Android Keystore AES-256-GCM. Phone, SMS code, QR, and 2FA sign-in activate when TDLib links in Phase 2."
+        message = "API ID & API Hash identify your Telegram application (never hardcoded). Each account uses an isolated TDLib database encrypted by a random 32-byte key wrapped with Android Keystore AES-256-GCM."
       )
     }
 
@@ -154,8 +166,8 @@ fun AccountsScreen(
     item {
       Spacer(modifier = Modifier.height(4.dp))
       SectionHeader(
-        title = "Telegram Account Slots",
-        actionLabel = "Add Slot",
+        title = "Telegram Accounts",
+        actionLabel = "Add Account",
         onActionClick = { showAddAccountDialog = true }
       )
     }
@@ -164,47 +176,145 @@ fun AccountsScreen(
       item {
         EmptyStatePanel(
           icon = Icons.Filled.AccountCircle,
-          title = "No account slots created",
-          description = "Prepare isolated multi-account slots linked to an API profile. Live Phone, Code, QR, and 2FA authentication binds in Phase 2.",
-          actionLabel = "Create Account Slot",
+          title = "No Telegram accounts added",
+          description = "Create an isolated account profile linked to your API credentials, then sign in with Phone, Code, 2FA, or QR code.",
+          actionLabel = "Add Account",
           actionTestTag = "accounts_add_slot_button",
           onAction = { showAddAccountDialog = true }
         )
       }
     } else {
       items(accounts, key = { "acct_${it.id}" }) { account ->
-        TelemetryCard {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-              ) {
-                Text(account.label, style = MaterialTheme.typography.titleSmall)
-                if (account.isActive) {
-                  StatusPill(text = "SELECTED", tone = PillTone.PRIMARY)
+        val session = sessions[account.id]
+        val connectionState = session?.connectionState ?: account.lastConnectionState
+        val isAuthorized = account.authState == AccountAuthState.AUTHORIZED
+
+        TelemetryCard(modifier = Modifier.testTag("account_card_${account.id}")) {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.Top
+            ) {
+              Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FlowRow(
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                  Text(account.label, style = MaterialTheme.typography.titleSmall)
+                  if (account.isActive) {
+                    StatusPill(text = "ACTIVE", tone = PillTone.PRIMARY)
+                  }
+                  StatusPill(
+                    text = if (account.useTestDc) "TEST DC" else "PROD DC",
+                    tone = if (account.useTestDc) PillTone.WARNING else PillTone.NEUTRAL
+                  )
+                }
+
+                if (isAuthorized && !account.displayName.isNullOrBlank()) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                  ) {
+                    Icon(
+                      Icons.Filled.VerifiedUser,
+                      contentDescription = null,
+                      modifier = Modifier.size(14.dp),
+                      tint = semantic.success
+                    )
+                    Text(
+                      text = buildString {
+                        append(account.displayName)
+                        if (!account.username.isNullOrBlank()) append(" (@${account.username})")
+                      },
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = MaterialTheme.colorScheme.onSurface
+                    )
+                  }
+                  if (account.telegramUserId != null) {
+                    Text(
+                      text = "ID: ${account.telegramUserId} · ${account.maskedPhone}",
+                      style = MonoDataStyle,
+                      color = semantic.mutedText
+                    )
+                  }
+                } else {
+                  Text("Phone: ${account.maskedPhone}", style = MonoDataStyle, color = semantic.mutedText)
+                }
+
+                FlowRow(
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                  StatusPill(
+                    text = connectionState.label.uppercase(),
+                    tone = connectionStateTone(connectionState),
+                    showDot = true
+                  )
+                  StatusPill(
+                    text = account.authState.label.uppercase(),
+                    tone = if (isAuthorized) PillTone.SUCCESS else PillTone.NEUTRAL
+                  )
                 }
               }
-              Spacer(modifier = Modifier.height(4.dp))
-              Text("Phone: ${account.maskedPhone}", style = MonoDataStyle, color = semantic.mutedText)
-              Spacer(modifier = Modifier.height(6.dp))
-              StatusPill(text = account.authState.label.uppercase(), tone = PillTone.WARNING)
+
+              Row {
+                if (!account.isActive) {
+                  IconButton(onClick = {
+                    viewModel.setActiveAccount(account.id)
+                    onMessage("Switched active Telegram account")
+                  }) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = "Switch active account")
+                  }
+                }
+                IconButton(onClick = { pendingDeleteAccount = account }) {
+                  Icon(Icons.Filled.Delete, contentDescription = "Remove account", tint = semantic.danger)
+                }
+              }
             }
-            Row {
-              if (!account.isActive) {
-                IconButton(onClick = {
-                  viewModel.setActiveAccount(account.id)
-                  onMessage("Switched active account slot")
-                }) {
-                  Icon(Icons.Filled.CheckCircle, contentDescription = "Switch active account")
+
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              if (!isAuthorized) {
+                Button(
+                  onClick = {
+                    activeAuthAccountId = account.id
+                    viewModel.connectAccount(account) { res ->
+                      res.onFailure { err ->
+                        onMessage(err.message ?: "Unable to start TDLib session")
+                      }
+                    }
+                  },
+                  modifier = Modifier.testTag("account_signin_button_${account.id}")
+                ) {
+                  Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(6.dp))
+                  Text("Sign In")
                 }
-              }
-              IconButton(onClick = { pendingDeleteAccount = account }) {
-                Icon(Icons.Filled.Delete, contentDescription = "Remove account slot", tint = semantic.danger)
+              } else {
+                OutlinedButton(
+                  onClick = {
+                    viewModel.reconnectAccount(account.id) { res ->
+                      res.onSuccess { onMessage("Reconnecting ${account.label}…") }
+                        .onFailure { err -> onMessage(err.message ?: "Reconnect failed") }
+                    }
+                  },
+                  modifier = Modifier.testTag("account_reconnect_button_${account.id}")
+                ) {
+                  Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(6.dp))
+                  Text("Reconnect")
+                }
+                OutlinedButton(
+                  onClick = { pendingLogoutAccount = account },
+                  modifier = Modifier.testTag("account_logout_button_${account.id}")
+                ) {
+                  Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(6.dp))
+                  Text("Logout")
+                }
               }
             }
           }
@@ -212,30 +322,73 @@ fun AccountsScreen(
       }
     }
 
-    // Auth Methods Blueprint Card
+    // Security Summary Card
     item {
       TelemetryCard {
-        Text("Supported Login Flows (Phase 2 TDLib)", style = MaterialTheme.typography.titleSmall)
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedButton(
-            onClick = { onMessage("Phone + code login activates in Phase 2 with TDLib") },
-            modifier = Modifier.weight(1f)
-          ) {
-            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("Phone / 2FA")
-          }
-          OutlinedButton(
-            onClick = { onMessage("QR authentication activates in Phase 2 with TDLib") },
-            modifier = Modifier.weight(1f)
-          ) {
-            Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("QR Login")
-          }
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp), tint = semantic.success)
+          Text("Session Security & Isolation", style = MaterialTheme.typography.titleSmall)
         }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+          "Every account runs inside its own no-backup directory with a distinct Keystore-wrapped database key. Verification codes, 2FA passwords, API hashes, and QR tokens are never logged.",
+          style = MaterialTheme.typography.bodySmall,
+          color = semantic.mutedText
+        )
       }
+    }
+  }
+
+  // Active Sign-In Dialog
+  activeAuthAccountId?.let { targetId ->
+    val targetAccount = accounts.firstOrNull { it.id == targetId }
+    if (targetAccount != null) {
+      val snapshot = sessions[targetId] ?: TelegramAccountSessionSnapshot(accountId = targetId)
+      TelegramAuthDialog(
+        account = targetAccount,
+        session = snapshot,
+        onSubmitPhone = { e164 ->
+          viewModel.submitPhone(targetId, e164) { res ->
+            res.onFailure { onMessage(it.message ?: "Phone submission failed") }
+          }
+        },
+        onSubmitCode = { code ->
+          viewModel.submitCode(targetId, code) { res ->
+            res.onFailure { onMessage(it.message ?: "Code verification failed") }
+          }
+        },
+        onResendCode = {
+          viewModel.resendCode(targetId) { res ->
+            res.onFailure { onMessage(it.message ?: "Resend failed") }
+          }
+        },
+        onSubmitPassword = { password ->
+          viewModel.submitPassword(targetId, password) { res ->
+            res.onFailure { onMessage(it.message ?: "Password check failed") }
+          }
+        },
+        onRequestQr = {
+          viewModel.requestQr(targetId) { res ->
+            res.onFailure { onMessage(it.message ?: "QR login request failed") }
+          }
+        },
+        onCancelQr = {
+          viewModel.cancelQr(targetId)
+          activeAuthAccountId = null
+        },
+        onReconnect = {
+          viewModel.connectAccount(targetAccount) { res ->
+            res.onFailure { onMessage(it.message ?: "Reconnect failed") }
+          }
+        },
+        onMessage = onMessage,
+        onDismiss = { activeAuthAccountId = null }
+      )
+    } else {
+      activeAuthAccountId = null
     }
   }
 
@@ -259,13 +412,13 @@ fun AccountsScreen(
     AddAccountSlotDialog(
       activeApiProfileId = apiProfiles.firstOrNull { it.isActive }?.id,
       onDismiss = { showAddAccountDialog = false },
-      onSave = { label, phone, profileId ->
-        viewModel.createAccountSlot(label, phone, profileId) { result ->
+      onSave = { label, phone, profileId, useTestDc ->
+        viewModel.createAccountSlot(label, phone, profileId, useTestDc) { result ->
           result.onSuccess {
             showAddAccountDialog = false
-            onMessage("Account slot created")
+            onMessage("Account created — tap Sign In to authenticate")
           }.onFailure { err ->
-            onMessage(err.message ?: "Could not create account slot")
+            onMessage(err.message ?: "Could not create account")
           }
         }
       }
@@ -286,19 +439,45 @@ fun AccountsScreen(
     )
   }
 
+  pendingLogoutAccount?.let { account ->
+    ConfirmActionDialog(
+      title = "Log out account?",
+      message = "Sign out '${account.label}' from Telegram and wipe its local encrypted session database?",
+      confirmLabel = "Logout",
+      onConfirm = {
+        viewModel.logoutAccount(account.id) { res ->
+          res.onSuccess { onMessage("Logged out and wiped session for ${account.label}") }
+            .onFailure { onMessage(it.message ?: "Logout encountered an error") }
+        }
+        pendingLogoutAccount = null
+      },
+      onDismiss = { pendingLogoutAccount = null }
+    )
+  }
+
   pendingDeleteAccount?.let { account ->
     ConfirmActionDialog(
-      title = "Remove account slot?",
-      message = "Remove account slot '${account.label}'?",
+      title = "Remove account?",
+      message = "Log out and remove '${account.label}' along with its isolated local session?",
       confirmLabel = "Remove",
       onConfirm = {
         viewModel.deleteAccount(account)
         pendingDeleteAccount = null
-        onMessage("Account slot removed")
+        onMessage("Account removed")
       },
       onDismiss = { pendingDeleteAccount = null }
     )
   }
+}
+
+private fun connectionStateTone(state: TelegramConnectionState): PillTone = when (state) {
+  TelegramConnectionState.CONNECTED -> PillTone.SUCCESS
+  TelegramConnectionState.INITIALIZING,
+  TelegramConnectionState.CONNECTING,
+  TelegramConnectionState.RECONNECTING -> PillTone.PRIMARY
+  TelegramConnectionState.WAITING_FOR_AUTH -> PillTone.WARNING
+  TelegramConnectionState.DISCONNECTED -> PillTone.NEUTRAL
+  TelegramConnectionState.FAILED -> PillTone.DANGER
 }
 
 @Composable
@@ -317,7 +496,7 @@ private fun AddApiProfileDialog(
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-          "Your API Hash is encrypted with Android Keystore AES-256-GCM before storage.",
+          "Your API ID and API Hash identify this Telegram application. They are obtained from my.telegram.org and encrypted with Android Keystore AES-256-GCM before storage.",
           style = MaterialTheme.typography.bodySmall,
           color = ConduitThemeExtras.colors.mutedText
         )
@@ -371,15 +550,16 @@ private fun AddApiProfileDialog(
 private fun AddAccountSlotDialog(
   activeApiProfileId: Long?,
   onDismiss: () -> Unit,
-  onSave: (String, String, Long?) -> Unit
+  onSave: (String, String, Long?, Boolean) -> Unit
 ) {
   var label by remember { mutableStateOf("") }
   var phone by remember { mutableStateOf("") }
+  var useTestDc by remember { mutableStateOf(false) }
   var error by remember { mutableStateOf<String?>(null) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Create Account Slot", style = MaterialTheme.typography.headlineSmall) },
+    title = { Text("Add Telegram Account", style = MaterialTheme.typography.headlineSmall) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedTextField(
@@ -395,14 +575,37 @@ private fun AddAccountSlotDialog(
         OutlinedTextField(
           value = phone,
           onValueChange = { phone = it },
-          label = { Text("Phone number (optional, masked)") },
+          label = { Text("Phone hint (optional, masked)") },
           placeholder = { Text("+1...") },
           singleLine = true,
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
           modifier = Modifier.fillMaxWidth()
         )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Use Telegram Test DC", style = MaterialTheme.typography.bodyMedium)
+            Text(
+              "Off = Production DCs (recommended)",
+              style = MaterialTheme.typography.bodySmall,
+              color = ConduitThemeExtras.colors.mutedText
+            )
+          }
+          Switch(
+            checked = useTestDc,
+            onCheckedChange = { useTestDc = it },
+            modifier = Modifier.testTag("account_test_dc_switch")
+          )
+        }
         Text(
-          text = if (activeApiProfileId != null) "Linked to active API credential profile." else "Tip: Add an API credential profile first before Phase 2 login.",
+          text = if (activeApiProfileId != null) {
+            "Linked to active API credential profile."
+          } else {
+            "Tip: Add an API credential profile first before signing in."
+          },
           style = MaterialTheme.typography.bodySmall,
           color = ConduitThemeExtras.colors.mutedText
         )
@@ -412,13 +615,14 @@ private fun AddAccountSlotDialog(
       Button(
         onClick = {
           if (label.isBlank()) error = "Account label is required."
-          else onSave(label, phone, activeApiProfileId)
+          else onSave(label, phone, activeApiProfileId, useTestDc)
         },
         modifier = Modifier.testTag("save_account_slot_button")
       ) {
-        Text("Create Slot")
+        Text("Add Account")
       }
     },
     dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
   )
 }
+

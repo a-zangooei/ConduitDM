@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     DailyStatEntity::class,
     AppSettingEntity::class
   ],
-  version = 2,
+  version = 3,
   exportSchema = false
 )
 abstract class ConduitDatabase : RoomDatabase() {
@@ -59,6 +59,18 @@ abstract class ConduitDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_2_3 = object : Migration(2, 3) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `accounts` ADD COLUMN `dbKeyEncrypted` TEXT")
+        db.execSQL("ALTER TABLE `accounts` ADD COLUMN `useTestDc` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `accounts` ADD COLUMN `telegramUserId` INTEGER")
+        db.execSQL("ALTER TABLE `accounts` ADD COLUMN `displayName` TEXT")
+        db.execSQL("ALTER TABLE `accounts` ADD COLUMN `username` TEXT")
+        db.execSQL("ALTER TABLE `accounts` ADD COLUMN `lastConnectionState` TEXT NOT NULL DEFAULT 'DISCONNECTED'")
+        db.execSQL("ALTER TABLE `accounts` ADD COLUMN `lastConnectedAtMillis` INTEGER")
+      }
+    }
+
     @Volatile
     private var instance: ConduitDatabase? = null
 
@@ -69,7 +81,7 @@ abstract class ConduitDatabase : RoomDatabase() {
           ConduitDatabase::class.java,
           DB_NAME
         )
-          .addMigrations(MIGRATION_1_2)
+          .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
           .build()
           .also { instance = it }
       }
