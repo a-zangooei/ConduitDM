@@ -2,26 +2,34 @@
 
 ## Strategy
 
-Conduit DM uses fast local JVM unit tests (and optional Robolectric tests for Android components) rather than slow instrumented tests requiring an emulator.
+Conduit DM uses fast local JVM unit tests and **Robolectric 4.16.1** (`@Config(sdk = [36])`) tests — never slow instrumented emulator tests.
 
-## Phase 1 Unit Test Coverage
+## Test Suites
 
-`ConduitCoreUnitTest` covers pure domain and security logic:
+### 1. `ConduitCoreUnitTest` (Pure JVM)
+- `LogRedactor`: Scrubbing of hex hashes, passwords, secrets, auth codes, bearer tokens, phone numbers, and URI credentials.
+- `ProxyUriParser`: `tg://proxy`, `t.me/proxy`, `socks5://`, `http://`, `vless://`, error rejection.
+- `CredentialValidator`: API ID, 32-char hex API Hash, host, and port bounds.
+- `PathConfinement`: Safe child resolution vs traversal rejection.
+- `ScheduleEvaluator`: Same-day windows, overnight windows, and day masks.
+- `Formatters`: Byte/speed/minute/mask formatting and masking helpers.
 
-- **`LogRedactor`**: Verifies scrubbing of 32-char hex API hashes, `password=`, `secret=`, `auth_code=`, `Bearer` tokens, phone numbers (`+1...`), and URI userinfo credentials (`scheme://user:pass@host`).
-- **`ProxyUriParser`**: Verifies `tg://proxy`, `https://t.me/proxy`, `socks5://`, `http://`, `vless://`, `vmess://`, missing schemes, and unsupported schemes.
-- **`CredentialValidator`**: Verifies API ID positive integers, 32-char hex API Hash checks, host validation, and port bounds (`1..65535`).
-- **`PathConfinement`**: Confirms normal relative filenames stay inside the managed folder and rejects `../`, absolute paths, and null bytes.
-- **`ScheduleEvaluator`**: Verifies same-day windows, overnight windows (`23:00 → 05:00`), and day-of-week masks.
-- **`Formatters`**: Verifies byte formatting, speed formatting, minute-of-day formatting, and secret/phone masking.
+### 2. `ConduitDatabaseTest` (Robolectric In-Memory Room)
+- CRUD across `api_profiles`, `accounts`, `downloads`, `download_chunks`, `download_history`, `proxies`, `schedules`, `logs`, `stats_daily`, and `app_settings`.
+- Foreign key `ON DELETE CASCADE` for `download_chunks` and `ON DELETE SET NULL` for `accounts.credentialProfileId`.
+- `MIGRATION_1_2` SQL verification creating `download_history` and its indexes.
+
+### 3. `ConduitRepositoryAndDiTest` (Robolectric)
+- Verifies every repository interface implementation (`AccountRepositoryContract`, `DownloadRepositoryContract`, `DownloadHistoryRepositoryContract`, `ProxyRepositoryContract`, `ScheduleRepositoryContract`, `LogRepositoryContract`, `StatsRepositoryContract`, `SettingsRepositoryContract`).
+- Verifies `ErrorHandler` typed mapping (`Validation`, `Network`, `EnginePending`, `Unknown`) and logging sink invocation.
+- Verifies `AppContainer` DI graph initialization and `ConduitViewModelFactory` creation for all 10 ViewModels.
+
+### 4. `ConduitNavigationTest` (Robolectric)
+- Verifies route uniqueness across all 9 `ConduitDestination` items, primary/secondary partition completeness, and fallback resolution.
+- Launches `MainActivity` via `ActivityScenario` and verifies clean creation and Dashboard startup without exceptions.
 
 ## Running Tests
 
 ```bash
 ./gradlew :app:testDebugUnitTest
 ```
-
-## Limitations
-
-- Android Keystore round-trip verification (`CredentialVault.checkHealth()`) requires a real Android device/emulator Keystore daemon and is verified at runtime via the Dashboard and Settings diagnostics cards.
-- Real TCP reachability probes require network access and are executed on demand inside the Proxies screen.

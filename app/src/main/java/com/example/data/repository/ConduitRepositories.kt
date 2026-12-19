@@ -7,6 +7,8 @@ import com.example.data.local.ApiProfileEntity
 import com.example.data.local.AppSettingEntity
 import com.example.data.local.DailyStatEntity
 import com.example.data.local.DownloadDao
+import com.example.data.local.DownloadHistoryDao
+import com.example.data.local.DownloadHistoryEntity
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.LogDao
 import com.example.data.local.LogEntryEntity
@@ -20,6 +22,7 @@ import com.example.domain.model.AccountAuthState
 import com.example.domain.model.ApiCredentialProfile
 import com.example.domain.model.AppSettings
 import com.example.domain.model.DailyStatModel
+import com.example.domain.model.DownloadHistoryModel
 import com.example.domain.model.DownloadPriority
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.DownloadTaskModel
@@ -34,6 +37,14 @@ import com.example.domain.model.RetryBackoffMode
 import com.example.domain.model.ScheduleRuleModel
 import com.example.domain.model.TelegramAccountModel
 import com.example.domain.model.ThemeMode
+import com.example.domain.repository.AccountRepositoryContract
+import com.example.domain.repository.DownloadHistoryRepositoryContract
+import com.example.domain.repository.DownloadRepositoryContract
+import com.example.domain.repository.LogRepositoryContract
+import com.example.domain.repository.ProxyRepositoryContract
+import com.example.domain.repository.ScheduleRepositoryContract
+import com.example.domain.repository.SettingsRepositoryContract
+import com.example.domain.repository.StatsRepositoryContract
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -43,8 +54,8 @@ private inline fun <reified T : Enum<T>> enumOrDefault(name: String, default: T)
 class AccountRepository(
   private val apiProfileDao: ApiProfileDao,
   private val accountDao: AccountDao
-) {
-  val apiProfiles: Flow<List<ApiCredentialProfile>> = apiProfileDao.observeAll().map { list ->
+) : AccountRepositoryContract {
+  override val apiProfiles: Flow<List<ApiCredentialProfile>> = apiProfileDao.observeAll().map { list ->
     list.map {
       ApiCredentialProfile(
         id = it.id,
@@ -58,7 +69,7 @@ class AccountRepository(
     }
   }
 
-  val accounts: Flow<List<TelegramAccountModel>> = accountDao.observeAll().map { list ->
+  override val accounts: Flow<List<TelegramAccountModel>> = accountDao.observeAll().map { list ->
     list.map {
       TelegramAccountModel(
         id = it.id,
@@ -73,7 +84,7 @@ class AccountRepository(
     }
   }
 
-  suspend fun saveApiProfile(profile: ApiCredentialProfile): Long {
+  override suspend fun saveApiProfile(profile: ApiCredentialProfile): Long {
     val entity = ApiProfileEntity(
       id = profile.id,
       label = profile.label,
@@ -90,10 +101,10 @@ class AccountRepository(
     }
   }
 
-  suspend fun setActiveApiProfile(id: Long) = apiProfileDao.setActive(id)
-  suspend fun deleteApiProfile(id: Long) = apiProfileDao.deleteById(id)
+  override suspend fun setActiveApiProfile(id: Long) = apiProfileDao.setActive(id)
+  override suspend fun deleteApiProfile(id: Long) = apiProfileDao.deleteById(id)
 
-  suspend fun saveAccount(account: TelegramAccountModel): Long {
+  override suspend fun saveAccount(account: TelegramAccountModel): Long {
     val entity = AccountEntity(
       id = account.id,
       label = account.label,
@@ -111,18 +122,18 @@ class AccountRepository(
     }
   }
 
-  suspend fun setActiveAccount(id: Long) = accountDao.setActive(id)
-  suspend fun deleteAccount(id: Long) = accountDao.deleteById(id)
+  override suspend fun setActiveAccount(id: Long) = accountDao.setActive(id)
+  override suspend fun deleteAccount(id: Long) = accountDao.deleteById(id)
 }
 
-class DownloadRepository(private val downloadDao: DownloadDao) {
-  val tasks: Flow<List<DownloadTaskModel>> = downloadDao.observeAll().map { list ->
+class DownloadRepository(private val downloadDao: DownloadDao) : DownloadRepositoryContract {
+  override val tasks: Flow<List<DownloadTaskModel>> = downloadDao.observeAll().map { list ->
     list.map { it.toDomain() }
   }
 
-  suspend fun getById(id: Long): DownloadTaskModel? = downloadDao.getById(id)?.toDomain()
+  override suspend fun getById(id: Long): DownloadTaskModel? = downloadDao.getById(id)?.toDomain()
 
-  suspend fun saveTask(task: DownloadTaskModel): Long {
+  override suspend fun saveTask(task: DownloadTaskModel): Long {
     val now = System.currentTimeMillis()
     val entity = DownloadTaskEntity(
       id = task.id,
@@ -151,18 +162,18 @@ class DownloadRepository(private val downloadDao: DownloadDao) {
     }
   }
 
-  suspend fun updateStatus(id: Long, status: DownloadStatus, reason: String? = null) =
+  override suspend fun updateStatus(id: Long, status: DownloadStatus, reason: String?) =
     downloadDao.updateStatus(id, status.name, System.currentTimeMillis(), reason)
 
-  suspend fun updatePriority(id: Long, priority: DownloadPriority) =
+  override suspend fun updatePriority(id: Long, priority: DownloadPriority) =
     downloadDao.updatePriority(id, priority.name, System.currentTimeMillis())
 
-  suspend fun retryTask(id: Long) =
+  override suspend fun retryTask(id: Long) =
     downloadDao.incrementRetry(id, DownloadStatus.QUEUED.name, System.currentTimeMillis())
 
-  suspend fun deleteTask(id: Long) = downloadDao.deleteById(id)
+  override suspend fun deleteTask(id: Long) = downloadDao.deleteById(id)
 
-  suspend fun clearFinished() = downloadDao.clearFinished()
+  override suspend fun clearFinished() = downloadDao.clearFinished()
 
   private fun DownloadTaskEntity.toDomain() = DownloadTaskModel(
     id = id,
@@ -186,8 +197,48 @@ class DownloadRepository(private val downloadDao: DownloadDao) {
   )
 }
 
-class ProxyRepository(private val proxyDao: ProxyDao) {
-  val proxies: Flow<List<ProxyProfileModel>> = proxyDao.observeAll().map { list ->
+class DownloadHistoryRepository(
+  private val historyDao: DownloadHistoryDao
+) : DownloadHistoryRepositoryContract {
+  override val history: Flow<List<DownloadHistoryModel>> = historyDao.observeAll().map { list ->
+    list.map {
+      DownloadHistoryModel(
+        id = it.id,
+        taskId = it.taskId,
+        fileName = it.fileName,
+        totalBytes = it.totalBytes,
+        finalStatus = enumOrDefault(it.finalStatus, DownloadStatus.COMPLETED),
+        destinationRelativePath = it.destinationRelativePath,
+        sha256Checksum = it.sha256Checksum,
+        durationMillis = it.durationMillis,
+        completedAtMillis = it.completedAtMillis
+      )
+    }
+  }
+
+  override suspend fun record(entry: DownloadHistoryModel): Long {
+    return historyDao.insert(
+      DownloadHistoryEntity(
+        id = entry.id,
+        taskId = entry.taskId,
+        fileName = entry.fileName,
+        totalBytes = entry.totalBytes,
+        finalStatus = entry.finalStatus.name,
+        destinationRelativePath = entry.destinationRelativePath,
+        sha256Checksum = entry.sha256Checksum,
+        durationMillis = entry.durationMillis,
+        completedAtMillis = entry.completedAtMillis
+      )
+    )
+  }
+
+  override suspend fun deleteById(id: Long) = historyDao.deleteById(id)
+
+  override suspend fun clearAll() = historyDao.clearAll()
+}
+
+class ProxyRepository(private val proxyDao: ProxyDao) : ProxyRepositoryContract {
+  override val proxies: Flow<List<ProxyProfileModel>> = proxyDao.observeAll().map { list ->
     list.map {
       ProxyProfileModel(
         id = it.id,
@@ -210,7 +261,7 @@ class ProxyRepository(private val proxyDao: ProxyDao) {
     }
   }
 
-  suspend fun saveProxy(proxy: ProxyProfileModel): Long {
+  override suspend fun saveProxy(proxy: ProxyProfileModel): Long {
     val entity = ProxyProfileEntity(
       id = proxy.id,
       label = proxy.label,
@@ -236,22 +287,22 @@ class ProxyRepository(private val proxyDao: ProxyDao) {
     }
   }
 
-  suspend fun updateProbeResult(
+  override suspend fun updateProbeResult(
     id: Long,
     status: ProxyHealthStatus,
     latencyMs: Long?,
     error: String?
   ) = proxyDao.updateProbeResult(id, status.name, latencyMs, System.currentTimeMillis(), error)
 
-  suspend fun setEnabled(id: Long, enabled: Boolean) = proxyDao.setEnabled(id, enabled)
+  override suspend fun setEnabled(id: Long, enabled: Boolean) = proxyDao.setEnabled(id, enabled)
 
-  suspend fun updatePriority(id: Long, priority: Int) = proxyDao.updatePriority(id, priority)
+  override suspend fun updatePriority(id: Long, priority: Int) = proxyDao.updatePriority(id, priority)
 
-  suspend fun deleteProxy(id: Long) = proxyDao.deleteById(id)
+  override suspend fun deleteProxy(id: Long) = proxyDao.deleteById(id)
 }
 
-class ScheduleRepository(private val scheduleDao: ScheduleDao) {
-  val rules: Flow<List<ScheduleRuleModel>> = scheduleDao.observeAll().map { list ->
+class ScheduleRepository(private val scheduleDao: ScheduleDao) : ScheduleRepositoryContract {
+  override val rules: Flow<List<ScheduleRuleModel>> = scheduleDao.observeAll().map { list ->
     list.map {
       ScheduleRuleModel(
         id = it.id,
@@ -270,7 +321,7 @@ class ScheduleRepository(private val scheduleDao: ScheduleDao) {
     }
   }
 
-  suspend fun saveRule(rule: ScheduleRuleModel): Long {
+  override suspend fun saveRule(rule: ScheduleRuleModel): Long {
     val entity = ScheduleRuleEntity(
       id = rule.id,
       label = rule.label,
@@ -292,12 +343,12 @@ class ScheduleRepository(private val scheduleDao: ScheduleDao) {
     }
   }
 
-  suspend fun setEnabled(id: Long, enabled: Boolean) = scheduleDao.setEnabled(id, enabled)
-  suspend fun deleteRule(id: Long) = scheduleDao.deleteById(id)
+  override suspend fun setEnabled(id: Long, enabled: Boolean) = scheduleDao.setEnabled(id, enabled)
+  override suspend fun deleteRule(id: Long) = scheduleDao.deleteById(id)
 }
 
-class LogRepository(private val logDao: LogDao) {
-  fun observeRecent(limit: Int = 500): Flow<List<LogEntryModel>> =
+class LogRepository(private val logDao: LogDao) : LogRepositoryContract {
+  override fun observeRecent(limit: Int): Flow<List<LogEntryModel>> =
     logDao.observeRecent(limit).map { list ->
       list.map {
         LogEntryModel(
@@ -310,9 +361,9 @@ class LogRepository(private val logDao: LogDao) {
       }
     }
 
-  val count: Flow<Int> = logDao.observeCount()
+  override val count: Flow<Int> = logDao.observeCount()
 
-  suspend fun insert(entry: LogEntryModel, retentionLimit: Int = 500) {
+  override suspend fun insert(entry: LogEntryModel, retentionLimit: Int) {
     logDao.insert(
       LogEntryEntity(
         timestampMillis = entry.timestampMillis,
@@ -326,11 +377,11 @@ class LogRepository(private val logDao: LogDao) {
     }
   }
 
-  suspend fun clearAll() = logDao.clearAll()
+  override suspend fun clearAll() = logDao.clearAll()
 }
 
-class StatsRepository(private val statsDao: StatsDao) {
-  val recentDays: Flow<List<DailyStatModel>> = statsDao.observeRecentDays().map { list ->
+class StatsRepository(private val statsDao: StatsDao) : StatsRepositoryContract {
+  override val recentDays: Flow<List<DailyStatModel>> = statsDao.observeRecentDays().map { list ->
     list.map {
       DailyStatModel(
         dateIso = it.dateIso,
@@ -341,7 +392,7 @@ class StatsRepository(private val statsDao: StatsDao) {
     }
   }
 
-  suspend fun upsert(stat: DailyStatModel) {
+  override suspend fun upsert(stat: DailyStatModel) {
     statsDao.upsert(
       DailyStatEntity(
         dateIso = stat.dateIso,
@@ -353,8 +404,8 @@ class StatsRepository(private val statsDao: StatsDao) {
   }
 }
 
-class SettingsRepository(private val settingsDao: SettingsDao) {
-  val settings: Flow<AppSettings> = settingsDao.observeAll().map { rows ->
+class SettingsRepository(private val settingsDao: SettingsDao) : SettingsRepositoryContract {
+  override val settings: Flow<AppSettings> = settingsDao.observeAll().map { rows ->
     val map = rows.associate { it.key to it.value }
     AppSettings(
       themeMode = map[KEY_THEME_MODE]?.let { enumOrDefault(it, ThemeMode.DARK) } ?: ThemeMode.DARK,
@@ -371,7 +422,7 @@ class SettingsRepository(private val settingsDao: SettingsDao) {
     )
   }
 
-  suspend fun update(settings: AppSettings) {
+  override suspend fun update(settings: AppSettings) {
     settingsDao.putAll(
       listOf(
         AppSettingEntity(KEY_THEME_MODE, settings.themeMode.name),

@@ -23,10 +23,10 @@ import com.example.domain.model.ProxyProtocol
 import com.example.domain.model.ScheduleRuleModel
 import com.example.domain.model.StorageSnapshot
 import com.example.domain.model.TelegramAccountModel
+import com.example.domain.contracts.SecretCipher
 import com.example.domain.util.CredentialValidator
 import com.example.domain.util.Formatters
 import com.example.domain.util.ProxyUriParser
-import com.example.security.CredentialVault
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -87,8 +87,8 @@ class DashboardViewModel(private val container: AppContainer) : ViewModel() {
   private val _storage = MutableStateFlow(StorageSnapshot())
   val storage: StateFlow<StorageSnapshot> = _storage.asStateFlow()
 
-  private val _vaultHealth = MutableStateFlow(CredentialVault.VaultHealth(true, "Checking…"))
-  val vaultHealth: StateFlow<CredentialVault.VaultHealth> = _vaultHealth.asStateFlow()
+  private val _vaultHealth = MutableStateFlow(SecretCipher.VaultHealth(true, "Checking…"))
+  val vaultHealth: StateFlow<SecretCipher.VaultHealth> = _vaultHealth.asStateFlow()
 
   init {
     refreshSystemTelemetry()
@@ -565,6 +565,8 @@ data class StatisticsSnapshot(
 class StatisticsViewModel(private val container: AppContainer) : ViewModel() {
   val downloads = container.downloadRepository.tasks
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+  val downloadHistory = container.downloadHistoryRepository.history
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
   val proxies = container.proxyRepository.proxies
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
   val dailyStats = container.statsRepository.recentDays
@@ -600,8 +602,8 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
   val downloadReadiness = container.downloadEngine.readiness
   val tunnelReadiness = container.tunnelEngine.readiness
 
-  private val _vaultHealth = MutableStateFlow(CredentialVault.VaultHealth(true, "Checking…"))
-  val vaultHealth: StateFlow<CredentialVault.VaultHealth> = _vaultHealth.asStateFlow()
+  private val _vaultHealth = MutableStateFlow(SecretCipher.VaultHealth(true, "Checking…"))
+  val vaultHealth: StateFlow<SecretCipher.VaultHealth> = _vaultHealth.asStateFlow()
 
   private val _dbReady = MutableStateFlow(true)
   val dbReady: StateFlow<Boolean> = _dbReady.asStateFlow()

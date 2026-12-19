@@ -1,0 +1,203 @@
+package com.example
+
+import android.content.Context
+import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.AccountEntity
+import com.example.data.local.ApiProfileEntity
+import com.example.data.local.AppSettingEntity
+import com.example.data.local.ConduitDatabase
+import com.example.data.local.DailyStatEntity
+import com.example.data.local.DownloadChunkEntity
+import com.example.data.local.DownloadHistoryEntity
+import com.example.data.local.DownloadTaskEntity
+import com.example.data.local.LogEntryEntity
+import com.example.data.local.ProxyProfileEntity
+import com.example.data.local.ScheduleRuleEntity
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class ConduitDatabaseTest {
+
+  private lateinit var db: ConduitDatabase
+
+  @Before
+  fun setUp() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    db = Room.inMemoryDatabaseBuilder(context, ConduitDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+  }
+
+  @After
+  fun tearDown() {
+    db.close()
+  }
+
+  @Test
+  fun accountsAndApiProfiles_respectSetNullForeignKey() = runTest {
+    val profileId = db.apiProfileDao().insert(
+      ApiProfileEntity(
+        label = "Personal",
+        apiId = 12345,
+        apiHashEncrypted = "v1:encrypted",
+        apiHashMasked = "abcd••••wxyz",
+        isActive = true
+      )
+    )
+    val accountId = db.accountDao().insert(
+      AccountEntity(
+        label = "Main",
+        maskedPhone = "+12••••89",
+        credentialProfileId = profileId,
+        authState = "AWAITING_ENGINE",
+        isActive = true,
+        sessionDirName = "session_1"
+      )
+    )
+
+    assertEquals(1, db.accountDao().observeAll().first().size)
+    db.apiProfileDao().deleteById(profileId)
+    val remaining = db.accountDao().observeAll().first()
+    assertEquals(1, remaining.size)
+    assertEquals(accountId, remaining.first().id)
+    assertNull(remaining.first().credentialProfileId)
+  }
+
+  @Test
+  fun downloadsAndChunks_respectCascadeDelete() = runTest {
+    val now = System.currentTimeMillis()
+    val taskId = db.downloadDao().insert(
+      DownloadTaskEntity(
+        fileName = "archive.tar",
+        mimeType = "application/x-tar",
+        sourceReference = "t.me/test/1",
+        totalBytes = 4096,
+        downloadedBytes = 0,
+        status = "QUEUED",
+        priority = "HIGH",
+        chunkLimit = 2,
+        speedLimitKbps = 0,
+        retryCount = 0,
+        maxRetries = 5,
+        destinationRelativePath = "archive.tar",
+        sha256Checksum = null,
+        failureReason = null,
+        createdAtMillis = now,
+        updatedAtMillis = now
+      )
+    )
+    db.downloadDao().insertChunk(
+      DownloadChunkEntity(taskId, 0, 0, 2047, 0, isComplete = false, checksumVerified = false)
+    )
+    db.downloadDao().insertChunk(
+      DownloadChunkEntity(taskId, 1, 2048, 4095, 0, isComplete = false, checksumVerified = false)
+    )
+
+    assertEquals(2, db.downloadDao().observeChunksForTask(taskId).first().size)
+    db.downloadDao().deleteById(taskId)
+    assertTrue(db.downloadDao().observeChunksForTask(taskId).first().isEmpty())
+  }
+
+  @Test
+  fun remainingEntities_persistAndQueryCorrectly() = runTest {
+    val now = System.currentTimeMillis()
+    db.downloadHistoryDao().insert(
+      DownloadHistoryEntity(
+        taskId = 10L,
+        fileName = "release.bin",
+        totalBytes = 1024L,
+        finalStatus = "COMPLETED",
+        destinationRelativePath = "release.bin",
+        sha256Checksum = "abc123",
+        durationMillis = 5000L,
+        completedAtMillis = now
+      )
+    )
+    db.proxyDao().insert(
+      ProxyProfileEntity(
+        label = "EU SOCKS5",
+        category = "TELEGRAM_PROXY",
+        protocol = "SOCKS5",
+        host = "127.0.0.1",
+        port = 1080,
+        username = "",
+        secretEncrypted = null,
+        hasSecret = false,
+        lastLatencyMs = 42L,
+        healthStatus = "REACHABLE",
+        lastTestedAtMillis = now,
+        lastError = null,
+        failoverPriority = 10,
+        isEnabled = true,
+        createdAtMillis = now
+      )
+    )
+    db.scheduleDao().insert(
+      ScheduleRuleEntity(
+        label = "Night",
+        isEnabled = true,
+        startMinuteOfDay = 60,
+        endMinuteOfDay = 360,
+        daysOfWeekMask = 0b1111111,
+        requireUnmeteredWifi = true,
+        requireCharging = false,
+        maxConcurrent = 2,
+        speedCapKbps = 0,
+        autoPauseOutsideWindow = true,
+        createdAtMillis = now
+      )
+    )
+    db.logDao().insert(LogEntryEntity(timestampMillis = now, severity = "INFO", tag = "ENGINE", message = "Boot"))
+    db.statsDao().upsert(DailyStatEntity("2026-12-19", 2048L, 1, 0))
+    db.settingsDao().put(AppSettingEntity("theme_mode", "LIGHT"))
+
+    assertEquals(1, db.downloadHistoryDao().observeAll().first().size)
+    assertEquals(1, db.proxyDao().observeAll().first().size)
+    assertEquals(1, db.scheduleDao().observeAll().first().size)
+    assertEquals(1, db.logDao().observeRecent(10).first().size)
+    assertEquals(1, db.statsDao().observeRecentDays().first().size)
+    assertEquals("LIGHT", db.settingsDao().observeAll().first().first().value)
+  }
+
+  @Test
+  fun migration1To2_createsDownloadHistoryTableAndIndexes() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val helper = FrameworkSQLiteOpenHelperFactory().create(
+      SupportSQLiteOpenHelper.Configuration.builder(context)
+        .name(null)
+        .callback(object : SupportSQLiteOpenHelper.Callback(1) {
+          override fun onCreate(db: SupportSQLiteDatabase) {
+            // Minimal v1 placeholder
+          }
+
+          override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        })
+        .build()
+    )
+    val sqliteDb = helper.writableDatabase
+    ConduitDatabase.MIGRATION_1_2.migrate(sqliteDb)
+
+    sqliteDb.query("SELECT name FROM sqlite_master WHERE type='table' AND name='download_history'").use { cursor ->
+      assertTrue("download_history table must exist after MIGRATION_1_2", cursor.moveToFirst())
+    }
+    sqliteDb.query("SELECT name FROM sqlite_master WHERE type='index' AND name='index_download_history_completedAtMillis'").use { cursor ->
+      assertTrue("completedAtMillis index must exist after MIGRATION_1_2", cursor.moveToFirst())
+    }
+    helper.close()
+  }
+}

@@ -5,14 +5,13 @@
 
 ## Completed Features (Phase 1)
 - Project branding (`Conduit DM`), synced `metadata.json` / `strings.xml` / `settings.gradle.kts`, unique `applicationId`, custom adaptive launcher icon (all 5 densities + adaptive layers), bundled offline Google Fonts (`Space Grotesk`, `Inter`, `JetBrains Mono`).
-- Modular architecture boundaries (`ui`, `domain`, `data`, `security`, `engine`, `storage`, `monitoring`).
-- Room database v1 with 9 entities, reactive `Flow` DAOs, and repositories.
-- Android Keystore AES-256-GCM `CredentialVault` with health probe and `LogRedactor`.
-- Real `StorageMonitor` (`StatFs`, app-scoped directory listing & path-confined deletion).
-- Real `NetworkMonitor` (`ConnectivityManager.NetworkCallback`).
-- Real `TcpProxyProbe` (TCP socket connect RTT probing on `Dispatchers.IO`).
-- Complete adaptive Material 3 UI shell for all 9 sections (Dashboard, Downloads, Telegram Accounts, Proxies, Scheduler, File Manager, Statistics, Logs, Settings) with Dark/Light/System themes and dynamic color toggle.
-- Required 9 documentation files and Phase 1 JVM unit tests.
+- Modular package boundaries mapping `app`, `core`, `core-database`, `core-network`, `core-storage`, `core-security`, `core-logging`, and all feature screens inside a single lean `:app` Gradle module.
+- Infrastructure contracts & lifecycle: Repository interfaces (`*RepositoryContract`), `StorageProvider`, `SecretCipher`, immutable `AppConfig`, centralized `ErrorHandler`/`AppError`, and `AppContainer.release()` / `NetworkMonitor.close()`.
+- Room database **v2** (`MIGRATION_1_2`) with 10 entities (`api_profiles`, `accounts`, `downloads`, `download_chunks`, `download_history`, `proxies`, `schedules`, `logs`, `stats_daily`, `app_settings`), reactive `Flow` DAOs, and repositories.
+- Android Keystore AES-256-GCM `CredentialVault` (implementing `SecretCipher`) with health probe and `LogRedactor`.
+- Real `StorageMonitor` (`StatFs`, app-scoped directory listing & path-confined deletion), `NetworkMonitor` (`ConnectivityManager.NetworkCallback`), and `TcpProxyProbe` (TCP socket RTT probing on `Dispatchers.IO`).
+- Complete adaptive Material 3 UI shell for all 9 sections (Dashboard, Downloads, Telegram Accounts, Proxies, Scheduler, File Manager, Statistics with download history, Logs, Settings) with Dark/Light/System themes and dynamic color toggle.
+- Required 9 documentation files and full JVM + Robolectric test suite.
 
 ## Incomplete / Deferred Features (By Design)
 - **Live Telegram Authentication & Downloads (Phase 2):** Phone/code/QR/2FA auth and actual chunked MTProto file downloads await `io.github.tdlib-android:core` linking.
@@ -25,13 +24,17 @@
 - Android Keystore round-trip checks require an Android runtime (not executable inside pure JVM unit tests).
 
 ## Known Bugs
-- None identified in Phase 1 compilation or unit tests.
+- None identified in Phase 1 compilation or test suites.
 
 ## Current Build Status
 - **PASSING** — Debug APK compiled cleanly via `compile_applet` (Kotlin 2.4.21, AGP 9.1.1, KSP 2.3.14, Room 2.7.0, Compose BOM 2026.06.01).
 
 ## Test Results
-- **PASSING** — `ConduitCoreUnitTest` executed via `./gradlew :app:testDebugUnitTest --tests "com.example.ConduitCoreUnitTest"` (`BUILD SUCCESSFUL in 15s`, all 6 unit test suites passed covering `LogRedactor`, `ProxyUriParser`, `CredentialValidator`, `PathConfinement`, `ScheduleEvaluator`, and `Formatters`).
+- **PASSING** — `./gradlew :app:testDebugUnitTest` (`BUILD SUCCESSFUL in 27s`):
+  - `ConduitCoreUnitTest` (domain parsers, validators, redactor, confinement, scheduler, formatters)
+  - `ConduitDatabaseTest` (Robolectric Room v2 CRUD, foreign key cascade/set-null, `MIGRATION_1_2`)
+  - `ConduitRepositoryAndDiTest` (all 8 repository contracts, `ErrorHandler`, `AppContainer` DI, all 10 ViewModels)
+  - `ConduitNavigationTest` (9-route contract uniqueness & `MainActivity` clean launch)
 
 ## Next Recommended Tasks (Phase 2 Entry)
 1. Approve bumping `minSdk` from `24` to `26` for prebuilt `io.github.tdlib-android:core`.

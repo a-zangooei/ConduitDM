@@ -44,13 +44,18 @@ fun StatisticsScreen(
   modifier: Modifier = Modifier
 ) {
   val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+  val downloadHistory by viewModel.downloadHistory.collectAsStateWithLifecycle()
   val proxies by viewModel.proxies.collectAsStateWithLifecycle()
   val dailyStats by viewModel.dailyStats.collectAsStateWithLifecycle()
 
   val semantic = ConduitThemeExtras.colors
-  val totalDownloadedBytes = downloads.sumOf { it.downloadedBytes } + dailyStats.sumOf { it.bytesDownloaded }
-  val completedCount = downloads.count { it.status == DownloadStatus.COMPLETED }
-  val failedCount = downloads.count { it.status == DownloadStatus.FAILED }
+  val totalDownloadedBytes = downloads.sumOf { it.downloadedBytes } +
+    downloadHistory.sumOf { it.totalBytes } +
+    dailyStats.sumOf { it.bytesDownloaded }
+  val completedCount = downloads.count { it.status == DownloadStatus.COMPLETED } +
+    downloadHistory.count { it.finalStatus == DownloadStatus.COMPLETED }
+  val failedCount = downloads.count { it.status == DownloadStatus.FAILED } +
+    downloadHistory.count { it.finalStatus == DownloadStatus.FAILED }
   val reachableProxies = proxies.filter {
     it.category == ProxyCategory.TELEGRAM_PROXY &&
       it.healthStatus == ProxyHealthStatus.REACHABLE &&
@@ -86,7 +91,7 @@ fun StatisticsScreen(
           MetricTile(
             label = "Completed",
             value = "$completedCount",
-            subtitle = "${downloads.size} total records",
+            subtitle = "${downloadHistory.size} history · ${downloads.size} queue",
             icon = Icons.Filled.CheckCircle,
             accent = semantic.success,
             modifier = Modifier.weight(1f)
@@ -146,6 +151,38 @@ fun StatisticsScreen(
                   )
                 }
               }
+            }
+          }
+        }
+      }
+    }
+
+    item {
+      SectionHeader(title = "Download History")
+      Spacer(modifier = Modifier.height(6.dp))
+      if (downloadHistory.isEmpty()) {
+        EmptyStatePanel(
+          icon = Icons.Filled.CheckCircle,
+          title = "No completed download history",
+          description = "History records will persist automatically once real TDLib transfers complete in Phase 2."
+        )
+      } else {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          downloadHistory.take(10).forEach { item ->
+            TelemetryCard {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+              ) {
+                Text(item.fileName, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                Text(Formatters.formatBytes(item.totalBytes), style = MonoDataStyle, color = semantic.mutedText)
+              }
+              Spacer(modifier = Modifier.height(4.dp))
+              Text(
+                "${item.finalStatus.label} · ${Formatters.formatDateTime(item.completedAtMillis)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = semantic.mutedText
+              )
             }
           }
         }

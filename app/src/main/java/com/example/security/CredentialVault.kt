@@ -3,6 +3,7 @@ package com.example.security
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.example.domain.contracts.SecretCipher
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -16,7 +17,7 @@ import javax.crypto.spec.GCMParameterSpec
  */
 class CredentialVault(
   private val keyAlias: String = DEFAULT_KEY_ALIAS
-) {
+) : SecretCipher {
   private val keyStore: KeyStore by lazy {
     KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
   }
@@ -38,7 +39,7 @@ class CredentialVault(
     return keyGenerator.generateKey()
   }
 
-  fun encrypt(plaintext: String): Result<String> = runCatching {
+  override fun encrypt(plaintext: String): Result<String> = runCatching {
     val cipher = Cipher.getInstance(TRANSFORMATION)
     cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
     val iv = cipher.iv
@@ -50,7 +51,7 @@ class CredentialVault(
     "$FORMAT_PREFIX${Base64.encodeToString(combined, Base64.NO_WRAP)}"
   }
 
-  fun decrypt(encoded: String): Result<String> = runCatching {
+  override fun decrypt(encoded: String): Result<String> = runCatching {
     require(encoded.startsWith(FORMAT_PREFIX)) { "Unsupported ciphertext format." }
     val payload = encoded.removePrefix(FORMAT_PREFIX)
     val combined = Base64.decode(payload, Base64.NO_WRAP)
@@ -63,21 +64,19 @@ class CredentialVault(
     String(cipher.doFinal(ciphertext), Charsets.UTF_8)
   }
 
-  fun checkHealth(): VaultHealth {
+  override fun checkHealth(): SecretCipher.VaultHealth {
     return try {
       val roundTrip = encrypt("conduit_vault_probe")
         .mapCatching { decrypt(it).getOrThrow() }
       if (roundTrip.getOrNull() == "conduit_vault_probe") {
-        VaultHealth(isHealthy = true, detail = "Android Keystore AES-256-GCM active")
+        SecretCipher.VaultHealth(isHealthy = true, detail = "Android Keystore AES-256-GCM active")
       } else {
-        VaultHealth(isHealthy = false, detail = "Keystore round-trip mismatch")
+        SecretCipher.VaultHealth(isHealthy = false, detail = "Keystore round-trip mismatch")
       }
     } catch (e: Exception) {
-      VaultHealth(isHealthy = false, detail = "Keystore unavailable: ${e.javaClass.simpleName}")
+      SecretCipher.VaultHealth(isHealthy = false, detail = "Keystore unavailable: ${e.javaClass.simpleName}")
     }
   }
-
-  data class VaultHealth(val isHealthy: Boolean, val detail: String)
 
   companion object {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"

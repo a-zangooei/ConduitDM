@@ -1,19 +1,27 @@
 # Architecture — Conduit DM
 
-## Modular Layer Boundaries
+## Modular Layer & Conceptual Module Mapping
 
-Conduit DM separates UI from persistence, security, storage, and network engine concerns:
+Conduit DM keeps a single fast-building `:app` Gradle module optimized for AGP 9.1.1 built-in Kotlin and KSP, with strict internal package boundaries matching the planned multi-module architecture (zero empty placeholder modules):
 
-1. **Presentation (`com.example.ui.*`)**: Jetpack Compose Material 3 screens, reusable components, theme tokens, adaptive navigation shell (`NavigationBar` / `NavigationRail`), and per-feature `ViewModel`s observing `StateFlow` with `collectAsStateWithLifecycle()`. The UI never performs direct socket or database calls.
-2. **Domain (`com.example.domain.*`)**: Pure Kotlin models, sealed results (`ProbeResult`), library-agnostic engine contracts (`TelegramEngine`, `DownloadEngine`, `ProxyEngine`, `TunnelEngine`), and tested validators/parsers (`ProxyUriParser`, `CredentialValidator`, `PathConfinement`, `ScheduleEvaluator`).
-3. **Data (`com.example.data.*`)**: Room database (`ConduitDatabase`, KSP-generated), 9 normalized entities, reactive `Flow` DAOs, and repositories (`AccountRepository`, `DownloadRepository`, `ProxyRepository`, `ScheduleRepository`, `LogRepository`, `StatsRepository`, `SettingsRepository`).
-4. **Security (`com.example.security.*`)**: `CredentialVault` (Android Keystore `AES/GCM/NoPadding`) and `LogRedactor` (regex-based secret scrubber).
-5. **Telegram / Download / Tunnel Engines (`com.example.engine.*`)**:
-   - `TcpProxyProbe`: Real non-blocking IO TCP connect RTT probe on `Dispatchers.IO`.
-   - `Phase1TelegramEngine`, `Phase1DownloadEngine`, `Phase1TunnelEngine`: Honest readiness-reporting implementations keeping phase boundaries explicit.
-6. **Storage (`com.example.storage.*`)**: `StorageMonitor` managing app-scoped downloads (`getExternalFilesDir(DIRECTORY_DOWNLOADS)/ConduitDM`) via `StatFs` and `PathConfinement`.
-7. **Monitoring & Logging (`com.example.monitoring.*`)**: `NetworkMonitor` (`ConnectivityManager.NetworkCallback`) and `ConduitLogger` (automatically redacted asynchronous Room persistence with retention trimming).
-8. **Dependency Injection**: Simple constructor injection rooted in `AppContainer` owned by `ConduitApplication`.
+| Conceptual Module | Package Boundary | Responsibility |
+| --- | --- | --- |
+| `app` | `com.example` | `ConduitApplication`, `AppContainer` DI root, `MainActivity`, adaptive navigation shell |
+| `core` | `com.example.domain.*` | Domain models, `AppConfig`, `ErrorHandler`/`AppError`, `RepositoryInterfaces`, `EngineContracts`, pure utilities |
+| `core-database` | `com.example.data.local`, `com.example.data.repository` | Room `ConduitDatabase` (v2 with `MIGRATION_1_2`), 10 entities, reactive `Flow` DAOs, repository implementations |
+| `core-network` | `com.example.engine`, `com.example.monitoring` | `TcpProxyProbe` (`Dispatchers.IO`), `NetworkMonitor` (`ConnectivityManager`), Phase 1 engine readiness stubs |
+| `core-storage` | `com.example.storage` | `StorageProvider` contract & `StorageMonitor` (`StatFs`, app-scoped folder, `PathConfinement`) |
+| `core-security` | `com.example.security` | `SecretCipher` contract, Android Keystore AES-256-GCM `CredentialVault`, `LogRedactor` |
+| `core-logging` | `com.example.monitoring.ConduitLogger` | Automatically redacted asynchronous structured logger persisting to Room with retention trimming |
+| `feature-dashboard` | `com.example.ui.screens.dashboard` | Live storage, network, vault health, queue counts, engine readiness |
+| `feature-downloads` | `com.example.ui.screens.downloads` | Persistent queue management, filtering, sorting, priority & retry controls |
+| `feature-accounts` | `com.example.ui.screens.accounts` | Encrypted API ID/Hash profiles & multi-account slots |
+| `feature-proxies` | `com.example.ui.screens.proxies` | Telegram proxies (`MTProto`, `SOCKS5`, `HTTP`, `HTTPS`), tunnel profiles tab, URI import, failover priority, TCP probe |
+| `feature-scheduler` | `com.example.ui.screens.scheduler` | Recurring/overnight windows, Wi-Fi/charging constraints, speed caps |
+| `feature-files` | `com.example.ui.screens.files` | App-scoped directory browser & path-confined deletion |
+| `feature-statistics` | `com.example.ui.screens.statistics` | DB-derived totals, measured TCP RTT chart, download history records |
+| `feature-logs` | `com.example.ui.screens.logs` | Filterable, redacted diagnostic stream with clipboard snapshot export |
+| `feature-settings` | `com.example.ui.screens.settings` | Theme, concurrency/chunk/speed/retry defaults, retention, vault & license diagnostics |
 
 ## Engine Evaluation Summary
 
@@ -21,23 +29,24 @@ Conduit DM separates UI from persistence, security, storage, and network engine 
 
 | Option | Status / Compatibility | Size | License | Assessment |
 | --- | --- | --- | --- | --- |
-| **`io.github.tdlib-android:core` + `ktx`** | Prebuilt Maven Central AAR, 4 ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`), 16 KB page-aligned, **requires `minSdk 26`** | ~38.9 MB universal AAR (much smaller via AAB ABI splits) | Boost Software License 1.0 | **Recommended for Phase 2** after confirming `minSdk 24 → 26` bump |
+| **`io.github.tdlib-android:core` + `ktx`** | Prebuilt Maven Central AAR, 4 ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`), 16 KB page-aligned, **requires `minSdk 26`** | ~38.9 MB universal AAR (smaller via AAB ABI splits) | Boost Software License 1.0 | **Recommended for Phase 2** after confirming `minSdk 24 → 26` bump |
 | **`kotlin-telegram/ktproto`** | Pure Kotlin/JVM | Small | MIT | Experimental/WIP; lacks production CDN redirects, full TL schema, and hardened session management |
 
 ### Embedded Tunnel Engine (Phase 3 Gate)
 
 | Option | Protocol Coverage | Size | License | Assessment |
 | --- | --- | --- | --- | --- |
-| **`sing-box` (`libbox.aar`)** | VLESS, VMess, Shadowsocks, Trojan, Hysteria2, TUIC, WireGuard | ~20–40+ MB compressed | **GNU GPLv3** (strong copyleft) | Requires public source-code disclosure obligation review and Android `VpnService` integration before Phase 3 |
+| **`sing-box` (`libbox.aar`)** | VLESS, VMess, Shadowsocks, Trojan, Hysteria2, TUIC, WireGuard | ~20–40+ MB compressed | **GNU GPLv3** (strong copyleft) | Requires public source-code disclosure review and Android `VpnService` integration before Phase 3 |
 
-## Room Schema Overview (v1)
+## Room Schema Overview (v2)
 
-- `api_profiles`: Reusable Telegram API ID & Keystore-encrypted API Hash metadata.
-- `accounts`: Multi-account isolation slots referencing `api_profiles(id)` with `ON DELETE SET NULL`.
-- `downloads`: Persistent queue tasks, state enum, priority, chunk limit, speed cap, retry counts, checksum.
-- `download_chunks`: Byte-range chunk tracking (`taskId`, `chunkIndex` composite PK, `ON DELETE CASCADE`) preventing overlapping writes.
-- `proxies`: Telegram proxy and tunnel endpoint records with encrypted secrets, failover priority, and measured probe results.
-- `schedules`: Time-of-day windows, day-of-week bitmask, Wi-Fi/charging flags, concurrency & speed caps.
-- `logs`: Redacted structured diagnostic entries indexed by timestamp, severity, and tag.
-- `stats_daily`: Real daily bytes/completed/failed rollups.
-- `app_settings`: Typed key-value configuration persistence.
+1. `api_profiles` — Reusable Telegram API ID & Keystore-encrypted API Hash metadata.
+2. `accounts` — Multi-account isolation slots referencing `api_profiles(id)` (`ON DELETE SET NULL`).
+3. `downloads` — Persistent queue tasks, status, priority, chunk limit, speed cap, retry counts, checksum.
+4. `download_chunks` — Byte-range chunk tracking (`taskId`, `chunkIndex` composite PK, `ON DELETE CASCADE`).
+5. `download_history` — Completed/finalized download history records (added in `MIGRATION_1_2`).
+6. `proxies` — Telegram proxy and tunnel endpoint records with encrypted secrets, failover priority, and probe results.
+7. `schedules` — Time-of-day windows, day-of-week bitmask, Wi-Fi/charging flags, concurrency & speed caps.
+8. `logs` — Redacted structured diagnostic entries indexed by timestamp, severity, and tag.
+9. `stats_daily` — Real daily bytes/completed/failed rollups.
+10. `app_settings` — Typed key-value configuration persistence.

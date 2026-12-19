@@ -3,6 +3,7 @@ package com.example.storage
 import android.content.Context
 import android.os.Environment
 import android.os.StatFs
+import com.example.domain.contracts.StorageProvider
 import com.example.domain.model.ManagedFileInfo
 import com.example.domain.model.StorageSnapshot
 import com.example.domain.util.PathConfinement
@@ -14,7 +15,7 @@ import java.io.File
  * Manages Conduit DM's app-scoped download directory without requesting broad storage permissions.
  * Reports real StatFs capacity and directory entries on Dispatchers.IO.
  */
-class StorageMonitor(context: Context) {
+class StorageMonitor(context: Context) : StorageProvider {
   private val appContext = context.applicationContext
 
   val downloadRoot: File
@@ -26,7 +27,7 @@ class StorageMonitor(context: Context) {
       }
     }
 
-  suspend fun readSnapshot(): StorageSnapshot = withContext(Dispatchers.IO) {
+  override suspend fun readSnapshot(): StorageSnapshot = withContext(Dispatchers.IO) {
     val root = downloadRoot
     val stat = runCatching { StatFs(root.absolutePath) }.getOrNull()
     val files = root.walkTopDown().filter { it.isFile }.toList()
@@ -39,7 +40,7 @@ class StorageMonitor(context: Context) {
     )
   }
 
-  suspend fun listManagedFiles(): List<ManagedFileInfo> = withContext(Dispatchers.IO) {
+  override suspend fun listManagedFiles(): List<ManagedFileInfo> = withContext(Dispatchers.IO) {
     val root = downloadRoot
     val rootPrefix = root.canonicalPath.trimEnd(File.separatorChar) + File.separatorChar
     root.walkTopDown()
@@ -58,7 +59,7 @@ class StorageMonitor(context: Context) {
       .toList()
   }
 
-  suspend fun deleteManagedFile(relativePath: String): Result<Unit> = withContext(Dispatchers.IO) {
+  override suspend fun deleteManagedFile(relativePath: String): Result<Unit> = withContext(Dispatchers.IO) {
     PathConfinement.resolveSafeChild(downloadRoot, relativePath).mapCatching { file ->
       if (!file.exists()) {
         throw IllegalStateException("File no longer exists.")

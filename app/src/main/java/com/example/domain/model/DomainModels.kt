@@ -229,6 +229,18 @@ data class DailyStatModel(
   val filesFailed: Int = 0
 )
 
+data class DownloadHistoryModel(
+  val id: Long = 0,
+  val taskId: Long? = null,
+  val fileName: String,
+  val totalBytes: Long = 0L,
+  val finalStatus: DownloadStatus,
+  val destinationRelativePath: String = "",
+  val sha256Checksum: String? = null,
+  val durationMillis: Long = 0L,
+  val completedAtMillis: Long = System.currentTimeMillis()
+)
+
 sealed interface ProbeResult {
   data class Reachable(val latencyMs: Long) : ProbeResult
   data class Unreachable(val reason: String) : ProbeResult

@@ -145,6 +145,22 @@ data class DailyStatEntity(
   val filesFailed: Int
 )
 
+@Entity(
+  tableName = "download_history",
+  indices = [Index("completedAtMillis"), Index("finalStatus")]
+)
+data class DownloadHistoryEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val taskId: Long?,
+  val fileName: String,
+  val totalBytes: Long,
+  val finalStatus: String,
+  val destinationRelativePath: String,
+  val sha256Checksum: String?,
+  val durationMillis: Long,
+  val completedAtMillis: Long
+)
+
 @Entity(tableName = "app_settings")
 data class AppSettingEntity(
   @PrimaryKey val key: String,

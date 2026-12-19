@@ -75,6 +75,24 @@ interface DownloadDao {
 
   @Query("SELECT * FROM download_chunks WHERE taskId = :taskId ORDER BY chunkIndex ASC")
   fun observeChunksForTask(taskId: Long): Flow<List<DownloadChunkEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertChunk(chunk: DownloadChunkEntity)
+}
+
+@Dao
+interface DownloadHistoryDao {
+  @Query("SELECT * FROM download_history ORDER BY completedAtMillis DESC")
+  fun observeAll(): Flow<List<DownloadHistoryEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(entity: DownloadHistoryEntity): Long
+
+  @Query("DELETE FROM download_history WHERE id = :id")
+  suspend fun deleteById(id: Long)
+
+  @Query("DELETE FROM download_history")
+  suspend fun clearAll()
 }
 
 @Dao

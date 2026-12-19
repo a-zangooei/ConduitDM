@@ -9,7 +9,7 @@
 ## Key Capabilities (Phase 1)
 
 - **Standalone Modular Architecture**: Clean boundaries across Presentation, Domain, Data, Engine Contracts, Security, Storage, Monitoring, and Logging.
-- **Persistent Room Database**: 9 relational tables (`api_profiles`, `accounts`, `downloads`, `download_chunks`, `proxies`, `schedules`, `logs`, `stats_daily`, `app_settings`) backed by reactive Kotlin `Flow`.
+- **Persistent Room Database (v2)**: 10 relational tables (`api_profiles`, `accounts`, `downloads`, `download_chunks`, `download_history`, `proxies`, `schedules`, `logs`, `stats_daily`, `app_settings`) with explicit `MIGRATION_1_2` and reactive Kotlin `Flow`.
 - **Android Keystore Vault**: Hardware/OS-backed `AES/GCM/NoPadding` encryption with random per-value IVs for API hashes, proxy passwords, MTProto secrets, and tunnel URIs.
 - **Real Telemetry & Diagnostics**:
   - Live `StatFs` storage capacity and app-scoped managed download folder listing/deletion.

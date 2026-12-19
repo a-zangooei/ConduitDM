@@ -56,6 +56,10 @@ class NetworkMonitor(context: Context) {
     _snapshot.value = readCurrentSnapshot()
   }
 
+  fun close() {
+    runCatching { cm.unregisterNetworkCallback(callback) }
+  }
+
   private fun readCurrentSnapshot(): NetworkSnapshot {
     val active = cm.activeNetwork ?: return NetworkSnapshot()
     val caps = cm.getNetworkCapabilities(active) ?: return NetworkSnapshot()
@@ -90,7 +94,7 @@ class NetworkMonitor(context: Context) {
  * before persisting entries to Room.
  */
 class ConduitLogger(
-  private val logRepository: LogRepository,
+  private val logRepository: com.example.domain.repository.LogRepositoryContract,
   private val retentionLimitProvider: () -> Int = { 500 }
 ) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
