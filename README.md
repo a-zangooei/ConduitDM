@@ -40,3 +40,27 @@
 - `SECURITY.md` — Keystore encryption, VPN routing scope, `protect(fd)`, subscription hardening, FGS compliance
 - `THIRD_PARTY_LICENSES.md` — Bundled dependency licenses (TDLib Boost 1.0, `libbox` **GNU GPLv3**, WorkManager Apache 2.0)
 - `DEVELOPMENT_STATUS.md` — Live phase progress, limitations, build/test status, and next tasks
+
+## انتشار نسخه (Release Signing & GitHub Actions)
+
+برای انتشار رسمی نسخهٔ امضاشده (`release.yml`)، یک کلید امضای اختصاصی با alias برابر `upload` بسازید و مقادیر آن را در **GitHub Repository Secrets** قرار دهید:
+
+### ۱. ساخت کلید امضای انتشار
+
+```bash
+keytool -genkeypair -v -keystore release.p12 -storetype PKCS12 -alias upload -keyalg RSA -keysize 4096 -validity 10000
+```
+
+> ⚠️ **هشدار پشتیبان‌گیری:** از فایل `release.p12` و رمزهای آن در جای امن خارج از مخزن نسخه پشتیبان نگه دارید. در صورت گم شدن این کلید، امکان به‌روزرسانی مستقیم نسخه‌های نصب‌شده روی دستگاه کاربران وجود نخواهد داشت.
+
+### ۲. تبدیل به Base64 و ثبت در GitHub Secrets
+
+مقدار Base64 فایل keystore را بدون شکست خط تولید کنید (در لینوکس `base64 -w 0 release.p12`) و سپس چهار secret زیر را در بخش `Settings > Secrets and variables > Actions` مخزن ثبت کنید:
+
+- `RELEASE_KEYSTORE_BASE64`: محتوای Base64 فایل `release.p12` (الزامی برای `release.yml`)
+- `RELEASE_STORE_PASSWORD`: رمز keystore (الزامی برای `release.yml`)
+- `RELEASE_KEY_PASSWORD`: رمز کلید `upload` (الزامی برای `release.yml`)
+- `DEBUG_KEYSTORE_BASE64`: *(اختیاری برای `ci.yml`)* نسخه Base64 فایل `debug.keystore` برای ثابت ماندن امضای بیلدهای دیباگ rolling
+
+> ⚠️ **هشدار ناسازگاری امضا (AI Studio در برابر کلید انتشار جدید):** بیلدهای آزمایشی که مستقیماً از AI Studio یا کلید موقت CI نصب شده‌اند با `debug.keystore` امضا می‌شوند و امضای آن‌ها با `release.p12` متفاوت است. پیش از نصب نسخهٔ رسمی روی گوشی، ابتدا نسخهٔ دیباگ قبلی را حذف (`Uninstall`) کنید.
+

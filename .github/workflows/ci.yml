@@ -1,0 +1,318 @@
+name: CI - بررسی و بیلد دیباگ
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GRADLE_OPTS: -Xmx4g -Dfile.encoding=UTF-8
+
+jobs:
+  test:
+    name: اجرای تست‌های واحد
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    steps:
+      - name: دریافت کد مخزن
+        uses: actions/checkout@v4
+
+      - name: تنظیم JDK 21 و کش Gradle
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: تایید لایسنس‌های Android SDK
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+
+      - name: اجرای تست‌های واحد پروژه
+        shell: bash
+        run: |
+          touch .env
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: ثبت خلاصه تست‌ها در Step Summary
+        if: always()
+        shell: bash
+        run: |
+          python3 scripts/parse_test_results.py \
+            --results-dir app/build/test-results/testDebugUnitTest \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: آپلود گزارش‌های تست
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/testDebugUnitTest/
+          retention-days: 14
+          if-no-files-found: warn
+
+  build:
+    name: بیلد APK دیباگ
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      apk_name: ${{ steps.package.outputs.apk_name }}
+      apk_sha256: ${{ steps.package.outputs.apk_sha256 }}
+      apk_size: ${{ steps.package.outputs.apk_size }}
+      version_code: ${{ steps.version.outputs.version_code }}
+      version_name: ${{ steps.version.outputs.version_name }}
+
+    steps:
+      - name: دریافت کد مخزن با تاریخچه تگ‌ها
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: تنظیم JDK 21 و کش Gradle
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: تایید لایسنس‌های Android SDK
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+
+      - name: آماده‌سازی debug.keystore
+        shell: bash
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
+            echo "debug.keystore از secret مخزن بازیابی شد."
+          else
+            echo "::warning::Secret DEBUG_KEYSTORE_BASE64 تنظیم نشده است؛ یک debug.keystore موقت ساخته می‌شود و APK خروجی روی بیلدهای قبلی به‌صورت مستقیم آپدیت نخواهد شد."
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
+
+      - name: محاسبه نسخه و نام فایل خروجی
+        id: version
+        shell: bash
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          REF_NAME: ${{ github.ref_name }}
+          PR_HEAD_REF: ${{ github.head_ref }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          version_code="$RUN_NUMBER"
+          latest_tag="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+          if [ -n "$latest_tag" ]; then
+            version_name="${latest_tag#v}"
+          else
+            version_name="0.1.0-dev"
+          fi
+          raw_branch="${PR_HEAD_REF:-$REF_NAME}"
+          safe_branch="$(printf '%s' "$raw_branch" | sed 's|[^A-Za-z0-9._-]|-|g')"
+          sha7="${COMMIT_SHA:0:7}"
+          apk_name="ConduitDM-build-${version_code}-debug-${safe_branch}-${sha7}.apk"
+
+          {
+            echo "version_code=${version_code}"
+            echo "version_name=${version_name}"
+            echo "apk_name=${apk_name}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: بیلد APK دیباگ
+        shell: bash
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          touch .env
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug \
+            -PversionCode="$VERSION_CODE" \
+            -PversionName="$VERSION_NAME" \
+            --no-daemon --stacktrace
+
+      - name: بسته‌بندی و محاسبه هش APK
+        id: package
+        shell: bash
+        env:
+          APK_NAME: ${{ steps.version.outputs.apk_name }}
+        run: |
+          set -euo pipefail
+          src_apk="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$src_apk" ]; then
+            echo "::error::فایل خروجی $src_apk یافت نشد."
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$src_apk" "dist/${APK_NAME}"
+          apk_sha256="$(sha256sum "dist/${APK_NAME}" | awk '{print $1}')"
+          apk_size="$(du -h "dist/${APK_NAME}" | awk '{print $1}')"
+          {
+            echo "apk_name=${APK_NAME}"
+            echo "apk_sha256=${apk_sha256}"
+            echo "apk_size=${apk_size}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: پاک‌سازی debug.keystore
+        if: always()
+        shell: bash
+        run: rm -f debug.keystore
+
+      - name: آپلود APK دیباگ به‌عنوان Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: conduitdm-debug-apk
+          path: dist/*.apk
+          compression-level: 0
+          retention-days: 14
+
+      - name: ثبت خلاصه بیلد در Step Summary
+        if: always()
+        shell: bash
+        env:
+          APK_NAME: ${{ steps.package.outputs.apk_name }}
+          APK_SHA256: ${{ steps.package.outputs.apk_sha256 }}
+          APK_SIZE: ${{ steps.package.outputs.apk_size }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          {
+            echo "## خلاصه بیلد دیباگ (Debug APK)"
+            echo ""
+            echo "| ویژگی | مقدار |"
+            echo "| :--- | :--- |"
+            echo "| نام فایل | \`${APK_NAME:-نامشخص}\` |"
+            echo "| کد نسخه (versionCode) | \`${VERSION_CODE:-نامشخص}\` |"
+            echo "| نام نسخه (versionName) | \`${VERSION_NAME:-نامشخص}\` |"
+            echo "| حجم فایل | \`${APK_SIZE:-نامشخص}\` |"
+            echo "| هش SHA-256 | \`${APK_SHA256:-نامشخص}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  rolling-release:
+    name: به‌روزرسانی پیش‌انتشار Rolling (debug-build)
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: دریافت کد مخزن
+        uses: actions/checkout@v4
+
+      - name: دانلود APK دیباگ از Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: conduitdm-debug-apk
+          path: dist
+
+      - name: حذف فایل‌های قبلی از پیش‌انتشار debug-build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view debug-build >/dev/null 2>&1; then
+            assets="$(gh release view debug-build --json assets -q '.assets[].name' || true)"
+            while IFS= read -r asset; do
+              [ -z "$asset" ] && continue
+              gh release delete-asset debug-build "$asset" --yes
+            done <<< "$assets"
+          fi
+
+      - name: جابه‌جایی تگ debug-build به کامیت فعلی
+        shell: bash
+        env:
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f debug-build "$TARGET_SHA"
+          git push origin refs/tags/debug-build --force
+
+      - name: ساخت یادداشت پیش‌انتشار فارسی
+        shell: bash
+        env:
+          APK_NAME: ${{ needs.build.outputs.apk_name }}
+          APK_SHA256: ${{ needs.build.outputs.apk_sha256 }}
+          APK_SIZE: ${{ needs.build.outputs.apk_size }}
+          VERSION_CODE: ${{ needs.build.outputs.version_code }}
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          cat > dist/rolling-notes.md <<EOF
+          ## بیلد دیباگ خودکار (Rolling Debug Build)
+
+          این پیش‌انتشار به‌صورت خودکار پس از هر پوش موفق روی شاخه \`main\` به‌روزرسانی می‌شود و فقط برای آزمایش و بررسی است.
+
+          - **نام فایل:** \`${APK_NAME}\`
+          - **نسخه:** \`${VERSION_NAME}\` (کد نسخه \`${VERSION_CODE}\`)
+          - **کامیت:** \`${COMMIT_SHA}\`
+          - **حجم:** \`${APK_SIZE}\`
+          - **هش SHA-256:** \`${APK_SHA256}\`
+
+          کد منبع: https://github.com/${REPOSITORY} — مجوز انتشار: **GNU GPLv3**
+          EOF
+
+      - name: انتشار در تگ debug-build
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: debug-build
+          name: ConduitDM - Debug Rolling Build
+          prerelease: true
+          body_path: dist/rolling-notes.md
+          files: dist/*.apk
+
+      - name: ثبت خلاصه پیش‌انتشار در Step Summary
+        shell: bash
+        env:
+          APK_NAME: ${{ needs.build.outputs.apk_name }}
+          APK_SHA256: ${{ needs.build.outputs.apk_sha256 }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          {
+            echo "## پیش‌انتشار Rolling به‌روزرسانی شد"
+            echo ""
+            echo "- **تگ:** \`debug-build\`"
+            echo "- **فایل:** \`${APK_NAME}\`"
+            echo "- **SHA-256:** \`${APK_SHA256}\`"
+            echo "- **لینک پیش‌انتشار:** https://github.com/${REPOSITORY}/releases/tag/debug-build"
+          } >> "$GITHUB_STEP_SUMMARY"
