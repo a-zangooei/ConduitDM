@@ -2,6 +2,17 @@
 
 All notable changes to **Conduit DM** are documented here.
 
+## [6.0.0-phase6] — 2026-12-19
+
+### Added
+- **Two-Stage Proxy & Telegram Health Monitoring**: Extended `TcpProxyProbe` and `CompositeProxyEngine.probeDetailed()` to classify Stage 1 DNS/socket/timeout failures (`DNS_FAILURE`, `TIMEOUT`, `PROXY_UNREACHABLE`) separately from Stage 2 actual Telegram connectivity (`TELEGRAM_VERIFIED` vs `REACHABLE` / `TELEGRAM_UNREACHABLE`).
+- **Multi-Strategy Proxy Selection (`ProxySelectorEngine`)**: Implemented `AUTO_BEST` (default), `LOWEST_LATENCY`, `HIGHEST_RELIABILITY`, `MANUAL_PRIORITY`, and `PREFERRED_GROUP` with Bayesian reliability smoothing, EMA latency averaging, latency sample confidence factors, and configurable cross-fallback scopes (`PREFER_TELEGRAM_ALLOW_FALLBACK`, `TELEGRAM_ONLY`, `UNIFIED_POOL`).
+- **7-Step Automatic Failover & Download Recovery (`IntelligentProxyCoordinator` + `ConduitDownloadEngine`)**: Integrated `DownloadFailoverGate` hold/resume coordination so active transfers pause cleanly with `FAILOVER_HOLD_PREFIX` preserving all completed chunks in Room + `.part`, switch and verify Telegram connectivity on replacement proxies (or consented `libbox` tunnels as fallback), and auto-resume incomplete chunks with zero duplicate writes.
+- **Rotation Policies & Anti-Flap Guard (`RotationPolicyEvaluator`)**: Configurable rotation on failure, repeated timeouts (`2` default), optional time interval and transferred-data caps (disabled by default), manual rotation, and cooldown protection (`20s` default).
+- **Room Database v7 (`MIGRATION_6_7`)**: Added 10 proxy telemetry columns to `proxies` plus the indexed `proxy_health_events` audit table (`ON DELETE CASCADE`).
+- **UI & Telemetry**: Added `IntelligentFailoverBanner`, manual Rotate action, strategy selector, and `ProxyHealthHistoryDialog` on `ProxiesScreen`; failover summary tile on `DashboardScreen`; smoothed RTT, success/data/uptime stats, and failure history on `StatisticsScreen`; and the **Intelligent Proxy & Failover** section in `SettingsScreen`.
+- **Tests & Docs**: Added `ConduitProxyFailoverTest` (6 end-to-end failover & recovery simulation tests) and `migration6To7_addsProxyStatsColumnsAndHealthEventsTable` in `ConduitDatabaseTest` (**63 / 63 tests passing**), and updated `DEVELOPMENT_STATUS.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `TESTING.md`, `SECURITY.md`, `README.md`, and `CHANGELOG.md`.
+
 ## [5.0.0-phase5] — 2026-12-19
 
 ### Added

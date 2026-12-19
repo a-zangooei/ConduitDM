@@ -138,8 +138,44 @@ data class ProxyProfileEntity(
   val subscriptionUrlEncrypted: String? = null,
   val tdlibProxyId: Int? = null,
   val isActiveTunnel: Boolean = false,
+  val totalConnections: Int = 0,
+  val successfulConnections: Int = 0,
+  val failedConnections: Int = 0,
+  val consecutiveTimeouts: Int = 0,
+  val averageLatencyMs: Long? = null,
+  val latencySamplesCount: Int = 0,
+  val totalTransferredBytes: Long = 0L,
+  val totalUptimeMillis: Long = 0L,
+  val lastConnectedAtMillis: Long? = null,
+  val lastFailureKind: String = "NONE",
   val createdAtMillis: Long,
   val updatedAtMillis: Long = createdAtMillis
+)
+
+@Entity(
+  tableName = "proxy_health_events",
+  indices = [Index("proxyId"), Index("timestampMillis")],
+  foreignKeys = [
+    ForeignKey(
+      entity = ProxyProfileEntity::class,
+      parentColumns = ["id"],
+      childColumns = ["proxyId"],
+      onDelete = ForeignKey.CASCADE
+    )
+  ]
+)
+data class ProxyHealthEventEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val proxyId: Long,
+  val proxyLabel: String,
+  val eventType: String,
+  val failureKind: String,
+  val reachabilityOk: Boolean,
+  val telegramOk: Boolean,
+  val latencyMs: Long?,
+  val transferredBytesDelta: Long,
+  val detail: String,
+  val timestampMillis: Long
 )
 
 @Entity(tableName = "schedules")

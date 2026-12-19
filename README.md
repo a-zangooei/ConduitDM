@@ -2,41 +2,42 @@
 
 **Independent Android Telegram Download Manager** built with Kotlin, Jetpack Compose, Material 3, Room, Android Keystore, TDLib, and WorkManager.
 
-> **Current Phase:** Phase 5 — Embedded Proxy & Tunnel Engine (TDLib proxy adapters for `MTProto`/`SOCKS5`/`HTTP`/`HTTPS`; embedded `libbox` `sing-box` tunnel for `VLESS`/`VMess`/`Shadowsocks`/`Trojan`/`Hysteria2`/`TUIC`/`WireGuard`; per-app `VpnService` routing Conduit DM only by default with dual-stack IPv4/IPv6 & configurable DNS; Photo Picker QR + file + HTTPS subscription import; Room DB **v6**).
+> **Current Phase:** Phase 6 — Intelligent Proxy Management & Automatic Failover (two-stage proxy vs Telegram connectivity health monitoring; multi-sample composite scoring across 5 selection strategies; 7-step automatic failover with hold → switch → verify Telegram → auto-resume download recovery; cross-fallback to consented embedded `libbox` tunnels; repeated-timeout/interval/data-cap rotation policies with anti-flap cooldown; Room DB **v7**).
 >
-> **License & Scope Notice:** `net.clever-vpn:libbox-android:2.1.6` is licensed under **GNU GPLv3** (strong copyleft). Automatic proxy rotation is intentionally **not** implemented in Phase 5. Locally computed SHA-256 hashes are explicitly labeled as local because Telegram does not provide a source checksum.
+> **License & Scope Notice:** `net.clever-vpn:libbox-android:2.1.6` is licensed under **GNU GPLv3** (strong copyleft). Existing TCP/MTProto sockets cannot seamlessly migrate mid-connection; during failover, transfers pause cleanly while preserving completed chunks, verify Telegram connectivity on the replacement route, and auto-resume incomplete chunks. Locally computed SHA-256 hashes are explicitly labeled as local because Telegram does not provide a source checksum.
 
-## Key Capabilities (Phase 1 – Phase 5)
+## Key Capabilities (Phase 1 – Phase 6)
 
-- **Embedded Proxy & Tunnel Engine (Phase 5)**: Real TDLib proxy testing/apply (`MTProto`, `SOCKS5`, `HTTP`, `HTTPS`) and bundled `libbox` tunnel engine (`VLESS`, `VMess`, `Shadowsocks`, `Trojan`, `Hysteria2`, `TUIC`, `WireGuard`) inside non-exported `ConduitVpnService` scoped to Conduit DM traffic only by default, with `protect(fd)`, dual-stack IPv4/IPv6, configurable DNS/MTU, Photo Picker QR decoding, hardened HTTPS-only subscription preview, redacted/full export, and Keystore-encrypted config storage (no automatic proxy rotation).
+- **Intelligent Proxy Failover & Health Monitoring (Phase 6)**: Separates proxy socket/DNS reachability (`REACHABLE`, `DNS_FAILURE`, `TIMEOUT`) from real Telegram connectivity (`TELEGRAM_VERIFIED` / `TELEGRAM_UNREACHABLE`), maintains EMA-smoothed latency and `ProxyHealthEventEntity` audit logs, ranks routes with multi-sample confidence (`AUTO_BEST`, `LOWEST_LATENCY`, `HIGHEST_RELIABILITY`, `MANUAL_PRIORITY`, `PREFERRED_GROUP`), guards against thrashing via anti-flap cooldowns, supports optional fallback from failed Telegram proxies into consented `libbox` VPN tunnels, and integrates directly with `ConduitDownloadEngine` (`DownloadFailoverGate`) so interrupted transfers resume incomplete chunks without corruption or duplicate writes.
+- **Embedded Proxy & Tunnel Engine (Phase 5)**: Real TDLib proxy testing/apply (`MTProto`, `SOCKS5`, `HTTP`, `HTTPS`) and bundled `libbox` tunnel engine (`VLESS`, `VMess`, `Shadowsocks`, `Trojan`, `Hysteria2`, `TUIC`, `WireGuard`) inside non-exported `ConduitVpnService` scoped to Conduit DM traffic only by default, with `protect(fd)`, dual-stack IPv4/IPv6, configurable DNS/MTU, Photo Picker QR decoding, hardened HTTPS-only subscription preview, redacted/full export, and Keystore-encrypted config storage.
 - **Advanced Download Management**: Persistent queue order with `TOP` / `UP` / `DOWN` reordering, global Pause/Resume Queue, Retry Failed, Clear Done, age-boosted fair scheduling preventing low-priority starvation, global chunk request cap (`2–32`), explicit Unlimited Speed toggle, dual current/average speed telemetry, live per-task speed/chunk editing (`DownloadDetailsSheet`), and reliable duplicate detection (never matching by filename alone).
 - **Categories, File Manager & Safe Sharing**: Automatic classification (`Video`, `Audio`, `Documents`, `Archives`, `Images`, `Other`) into app-scoped subfolders with optional persistable SAF copy folders (`OpenDocumentTree`), searchable/filterable File Manager, non-exported `FileProvider` Open & Share, zero-permission `MediaStore.Downloads` export (API 29+), and safe orphaned `.part` cleanup protecting resumable tasks.
 - **High-Performance Download Engine**: Aligned TDLib `offset`/`limit` chunk planning (4 KiB aligned, capped at `<= 1024` DB rows), positional `FileChannel` writes to `.part` files, dynamic per-file concurrency, `TokenBucketRateLimiter`, retry backoff, `StatFs` storage guards, pause/resume without re-downloading completed chunks, and restart recovery via `remoteFileId`.
 - **Foreground Execution & Recovery**: `DownloadForegroundService` (`foregroundServiceType="dataSync"`) with live progress/speed notification & Pause All action, and constrained `DownloadRecoveryWorker` (`WorkManager`).
 - **Real TDLib Multi-Account Authentication**: Phone login (country picker, dynamic delivery channel messaging, resend timer, expired/invalid/FLOOD_WAIT handling), 2FA password step, ZXing QR login, per-account Production/Test DC toggle, session restore, reconnect, and isolated logout.
-- **Persistent Room Database (v6)**: 10 relational tables with explicit non-destructive migrations (`MIGRATION_1_2` through `MIGRATION_5_6`).
+- **Persistent Room Database (v7)**: 11 relational tables (`proxy_health_events` + proxy telemetry added in v7) with explicit non-destructive migrations (`MIGRATION_1_2` through `MIGRATION_6_7`).
 - **Android Keystore Vault & Hardened Security**: `AES/GCM/NoPadding` encryption with random per-value IVs, per-account 32-byte wrapped TDLib DB keys, `noBackupFilesDir/tdlib/` & `singbox/` isolation, `SetLogVerbosityLevel(0)`, `PathConfinement`, and automatic `LogRedactor`.
 - **Adaptive Material 3 UI**: Dual-mode Dark/Light/System themes with bundled `Space Grotesk`, `Inter`, and `JetBrains Mono` typography; `NavigationBar` + overflow sheet on phones and `NavigationRail` on tablets/foldables.
 
 ## Navigation Sections
 
-1. Dashboard (active Telegram account, live speed / queue paused / tunnel status, storage, network, vault health, engine readiness)
+1. Dashboard (active Telegram account, live speed / queue paused / failover & tunnel status, storage, network, vault health, engine readiness)
 2. Downloads (`t.me` Link / Saved Messages picker, queue controls, reordering, status/category filters, duplicate warning dialog, `DownloadDetailsSheet`, `ChunkProgressStrip`)
 3. Telegram Accounts (encrypted API ID/Hash profiles, isolated TDLib sessions, Phone/2FA/QR login, Test DC toggle)
-4. Proxies (manual Telegram proxies & embedded tunnels, Add/Edit/Duplicate/Delete/Search/Group, share link/clipboard/Photo Picker QR/file/HTTPS subscription import, redacted/full export, DNS/IPv6/MTU dialog, live TDLib & tunnel status)
+4. Proxies (live `IntelligentFailoverBanner` with manual Rotate & strategy chips, Telegram proxies & embedded tunnels, `ProxyHealthHistoryDialog`, Add/Edit/Duplicate/Delete/Import/Export/DNS-IPv6-MTU dialogs)
 5. Scheduler (recurring time windows, overnight support, Wi-Fi/charging constraints)
 6. File Manager (search, sort, category/partial filters, `FileProvider` Open/Share, file details, orphaned `.part` cleanup, export to `Downloads/ConduitDM/`, path-confined deletion)
-7. Statistics (real DB-derived counters, download history & measured TCP RTT bars)
+7. Statistics (real DB-derived counters, smoothed proxy RTT bars, proxy success/data/uptime stats, health & failure history, download history)
 8. Logs (filterable, automatically redacted diagnostic log stream)
-9. Settings (theme, global file/chunk/request caps, unlimited speed, priority aging, duplicate policy, category SAF copy folders, tunnel DNS/IPv6/MTU & manual-only notice, `libbox` GPLv3 notice, retention, vault diagnostics)
+9. Settings (theme, global file/chunk/request caps, unlimited speed, priority aging, duplicate policy, Intelligent Proxy & Failover strategy/scope/rotation policies, category SAF copy folders, `libbox` GPLv3 notice, retention, vault diagnostics)
 
 ## Documentation Index
 
-- `ARCHITECTURE.md` — Layered design, download & tunnel flows, Room v6 schema
-- `ROADMAP.md` — Phased execution plan (Phase 1 – Phase 5 complete, Phase 6 planned)
+- `ARCHITECTURE.md` — Layered design, failover & download recovery flows, Room v7 schema
+- `ROADMAP.md` — Phased execution plan (Phase 1 – Phase 6 complete, Phase 7 planned)
 - `CHANGELOG.md` — Version history
 - `BUILD.md` — Build requirements, `libbox` AAR size/16 KB notes, Gradle configuration
-- `TESTING.md` — Test suites, offline benchmarks, and live-test disclaimer
+- `TESTING.md` — Test suites (**63 / 63**), offline benchmarks, and live-test disclaimer
 - `SECURITY.md` — Keystore encryption, VPN routing scope, `protect(fd)`, subscription hardening, FGS compliance
 - `THIRD_PARTY_LICENSES.md` — Bundled dependency licenses (TDLib Boost 1.0, `libbox` **GNU GPLv3**, WorkManager Apache 2.0)
 - `DEVELOPMENT_STATUS.md` — Live phase progress, limitations, build/test status, and next tasks

@@ -8,6 +8,8 @@ import com.example.domain.model.DownloadPriority
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.DownloadTaskModel
 import com.example.domain.model.LogEntryModel
+import com.example.domain.model.ProxyFailureKind
+import com.example.domain.model.ProxyHealthEventModel
 import com.example.domain.model.ProxyHealthStatus
 import com.example.domain.model.ProxyProfileModel
 import com.example.domain.model.ScheduleRuleModel
@@ -98,9 +100,26 @@ interface DownloadHistoryRepositoryContract {
 
 interface ProxyRepositoryContract {
   val proxies: Flow<List<ProxyProfileModel>>
+  fun observeHealthEvents(limit: Int = 200): Flow<List<ProxyHealthEventModel>>
+  fun observeHealthEventsForProxy(proxyId: Long, limit: Int = 50): Flow<List<ProxyHealthEventModel>>
   suspend fun getById(id: Long): ProxyProfileModel?
   suspend fun saveProxy(proxy: ProxyProfileModel): Long
   suspend fun updateProbeResult(id: Long, status: ProxyHealthStatus, latencyMs: Long?, error: String?)
+  suspend fun recordHealthTelemetry(
+    id: Long,
+    status: ProxyHealthStatus,
+    latencyMs: Long?,
+    isSuccess: Boolean,
+    isTimeout: Boolean,
+    failureKind: ProxyFailureKind,
+    error: String?,
+    countAsConnectionAttempt: Boolean = true,
+    connectedAtMillis: Long? = null
+  )
+  suspend fun addTransferredBytes(id: Long, bytesDelta: Long)
+  suspend fun addUptimeMillis(id: Long, uptimeDeltaMs: Long)
+  suspend fun recordHealthEvent(event: ProxyHealthEventModel, retentionLimit: Int = 200)
+  suspend fun clearHealthEventsForProxy(proxyId: Long)
   suspend fun setEnabled(id: Long, enabled: Boolean)
   suspend fun updatePriority(id: Long, priority: Int)
   suspend fun updateTdlibProxyId(id: Long, tdlibProxyId: Int?)

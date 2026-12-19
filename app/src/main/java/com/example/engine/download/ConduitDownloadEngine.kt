@@ -1,6 +1,7 @@
 package com.example.engine.download
 
 import com.example.domain.engine.DownloadEngine
+import com.example.domain.engine.DownloadFailoverGate
 import com.example.domain.model.AppSettings
 import com.example.domain.model.ChunkState
 import com.example.domain.model.DailyStatModel
@@ -49,6 +50,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -77,8 +79,13 @@ class ConduitDownloadEngine(
   private val storageSafetyHeadroomBytes: Long = 16L * 1024L * 1024L,
   private val nowMillisProvider: () -> Long = { System.currentTimeMillis() },
   private val onPostFinalizeCategoryCopy: (suspend (DownloadTaskModel, File, String?) -> String?)? = null,
-  private val onActiveStateChanged: ((Boolean) -> Unit)? = null
+  private val onActiveStateChanged: ((Boolean) -> Unit)? = null,
+  private val failoverGate: DownloadFailoverGate? = null
 ) : DownloadEngine {
+
+  companion object {
+    const val FAILOVER_HOLD_PREFIX = "Held for proxy failover: "
+  }
 
   private val engineScope = CoroutineScope(SupervisorJob() + ioDispatcher)
   private val schedulerMutex = Mutex()
@@ -372,6 +379,64 @@ class ConduitDownloadEngine(
     refreshActiveFlag()
   }
 
+  override suspend fun holdForProxyFailover(reason: String) = withContext(ioDispatcher) {
+    val activeIds = activeJobs.keys.toList()
+    activeIds.forEach { taskId ->
+      val job = activeJobs.remove(taskId)
+      downloadRepository.updateStatus(
+        taskId,
+        DownloadStatus.PAUSED,
+        "${FAILOVER_HOLD_PREFIX}$reason".take(240)
+      )
+      job?.cancel()
+      withTimeoutOrNull(2_000L) { job?.join() }
+      val task = downloadRepository.getById(taskId)
+      if (task?.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
+        runCatching { gateway.cancelFileDownload(task.accountId, task.telegramFileId) }
+      }
+      clearMetricsSpeed(taskId)
+    }
+    refreshActiveFlag()
+    if (activeIds.isNotEmpty()) {
+      logger?.info(
+        LogTag.DOWNLOAD,
+        "Held ${activeIds.size} active transfer(s) during proxy failover ($reason); completed chunks preserved."
+      )
+    }
+  }
+
+  override suspend fun resumeAfterProxyFailover(reason: String) = withContext(ioDispatcher) {
+    val allTasks = downloadRepository.tasks.first()
+    val heldTasks = allTasks.filter { task ->
+      task.hasTelegramSource &&
+        task.status == DownloadStatus.PAUSED &&
+        task.failureReason?.startsWith(FAILOVER_HOLD_PREFIX) == true
+    }
+    heldTasks.forEach { task ->
+      downloadRepository.updateStatus(task.id, DownloadStatus.QUEUED, null)
+    }
+    if (heldTasks.isNotEmpty()) {
+      logger?.info(
+        LogTag.DOWNLOAD,
+        "Auto-resuming ${heldTasks.size} held transfer(s) after route verification ($reason)."
+      )
+      dispatchPendingTasks()
+    }
+  }
+
+  override suspend fun pauseOnFailoverExhausted(reason: String) = withContext(ioDispatcher) {
+    val allTasks = downloadRepository.tasks.first()
+    allTasks
+      .filter { it.status == DownloadStatus.PAUSED && it.failureReason?.startsWith(FAILOVER_HOLD_PREFIX) == true }
+      .forEach { task ->
+        downloadRepository.updateStatus(
+          task.id,
+          DownloadStatus.PAUSED,
+          "Proxy failover exhausted: $reason".take(240)
+        )
+      }
+  }
+
   override suspend fun shutdown() {
     isShutDown = true
     val running = activeJobs.values.toList()
@@ -392,6 +457,7 @@ class ConduitDownloadEngine(
       globalRateLimiter.updateLimitBytesPerSecond(settings.globalSpeedLimitKbps * 1024L)
       globalMaxRequests.set(settings.globalMaxChunkRequests.coerceIn(2, 32))
       if (settings.queuePaused) return
+      if (failoverGate?.isHolding?.value == true) return
 
       val maxConcurrent = settings.maxConcurrentDownloads.coerceIn(1, 8)
       val slotsAvailable = maxConcurrent - activeJobs.size
@@ -409,11 +475,11 @@ class ConduitDownloadEngine(
         }
         activeJobs[task.id] = job
         job.invokeOnCompletion {
-          activeJobs.remove(task.id)
+          activeJobs.remove(task.id, job)
           taskRateLimiters.remove(task.id)
           taskConcurrencyControllers.remove(task.id)
           refreshActiveFlag()
-          if (!isShutDown && engineScope.isActive) {
+          if (!isShutDown && engineScope.isActive && failoverGate?.isHolding?.value != true) {
             engineScope.launch {
               runCatching { dispatchPendingTasks() }
                 .onFailure { err ->
@@ -664,14 +730,33 @@ class ConduitDownloadEngine(
         }
       }
     } catch (_: CancellationException) {
-      // Status already set by pauseTask / cancelTask / pauseAll
+      // Status already set by pauseTask / cancelTask / pauseAll / holdForProxyFailover
+    } catch (fe: FailoverInterruptedException) {
+      downloadRepository.updateStatus(
+        taskId,
+        DownloadStatus.PAUSED,
+        "${FAILOVER_HOLD_PREFIX}${fe.message}".take(240)
+      )
     } catch (e: StorageExhaustedException) {
       downloadRepository.updateStatus(taskId, DownloadStatus.PAUSED, e.message)
       logger?.warn(LogTag.STORAGE, "Paused task #$taskId: ${e.message}")
     } catch (e: Exception) {
       val msg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
-      if (isTransientNetworkError(msg) && task.retryCount < task.maxRetries) {
-        downloadRepository.updateStatus(taskId, DownloadStatus.PAUSED, "Interrupted: $msg")
+      if (isTransientNetworkError(msg)) {
+        val isTimeout = msg.contains("TIMEOUT", ignoreCase = true) || msg.contains("TIMED OUT", ignoreCase = true)
+        failoverGate?.onTransferError(msg, isTimeout)
+        if (failoverGate?.isHolding?.value == true || (settings.autoFailoverProxy && failoverGate != null)) {
+          downloadRepository.updateStatus(
+            taskId,
+            DownloadStatus.PAUSED,
+            "${FAILOVER_HOLD_PREFIX}$msg".take(240)
+          )
+        } else if (task.retryCount < task.maxRetries) {
+          downloadRepository.updateStatus(taskId, DownloadStatus.PAUSED, "Interrupted: $msg")
+        } else {
+          failTask(taskId, msg)
+          recordDailyStat(bytesDelta = 0L, completedDelta = 0, failedDelta = 1)
+        }
       } else {
         failTask(taskId, msg)
         recordDailyStat(bytesDelta = 0L, completedDelta = 0, failedDelta = 1)
@@ -697,6 +782,7 @@ class ConduitDownloadEngine(
     var attempt = 0
     while (true) {
       currentCoroutineContext().ensureActive()
+      failoverGate?.awaitReadyIfHolding()
       try {
         // Re-check disk headroom before writing chunk
         val freeBytes = availableBytesProvider()
@@ -718,6 +804,7 @@ class ConduitDownloadEngine(
         var cursor = 0L
         while (cursor < chunk.length) {
           currentCoroutineContext().ensureActive()
+          failoverGate?.awaitReadyIfHolding()
           val want = minOf(ChunkPlanner.READ_BUFFER_BYTES.toLong(), chunk.length - cursor).toInt()
           val bytes = gateway.readRangePart(
             accountId = accountId,
@@ -741,6 +828,7 @@ class ConduitDownloadEngine(
           }
 
           cursor += bytes.size
+          failoverGate?.onBytesTransferred(bytes.size.toLong())
           onBytesWritten(bytes.size.toLong())
         }
 
@@ -758,11 +846,20 @@ class ConduitDownloadEngine(
         return
       } catch (ce: CancellationException) {
         throw ce
+      } catch (fe: FailoverInterruptedException) {
+        throw fe
       } catch (se: StorageExhaustedException) {
         throw se
       } catch (e: Exception) {
         attempt++
         val msg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+        val isTimeout = msg.contains("TIMEOUT", ignoreCase = true) || msg.contains("TIMED OUT", ignoreCase = true)
+        if (isTransientNetworkError(msg)) {
+          failoverGate?.onTransferError(msg, isTimeout)
+          if (failoverGate?.isHolding?.value == true) {
+            throw FailoverInterruptedException(msg)
+          }
+        }
         if (msg.contains("FLOOD_WAIT", ignoreCase = true)) {
           concurrencyCtrl.onRateLimited()
         } else {
@@ -906,11 +1003,15 @@ class ConduitDownloadEngine(
     val upper = message.uppercase(Locale.US)
     return upper.contains("NETWORK") ||
       upper.contains("TIMEOUT") ||
+      upper.contains("TIMED OUT") ||
       upper.contains("CONNECTION") ||
       upper.contains("SOCKET") ||
+      upper.contains("DNS") ||
+      upper.contains("UNREACHABLE") ||
       upper.contains("FLOOD_WAIT") ||
       upper.contains("DISCONNECTED")
   }
 
   private class StorageExhaustedException(message: String) : Exception(message)
+  private class FailoverInterruptedException(message: String) : Exception(message)
 }

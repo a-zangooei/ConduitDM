@@ -1,6 +1,6 @@
 # Security Policy & Architecture — Conduit DM
 
-## Protections Implemented (Phase 1 – Phase 5)
+## Protections Implemented (Phase 1 – Phase 6)
 
 1. **Android Keystore Credential & Session Key Encryption**
    - Telegram API Hashes, MTProto secrets, proxy passwords, full tunnel configurations (`configEncrypted`), and subscription URLs (`subscriptionUrlEncrypted`) are encrypted via `CredentialVault` using `AndroidKeyStore` and `AES/GCM/NoPadding` (256-bit key, random per-value IV, 128-bit GCM auth tag).
@@ -30,7 +30,7 @@
    - **Dual-Stack & Configurable DNS:** Configures IPv4 (`172.19.0.1/30`) + optional IPv6 (`fdfe:dcba:9876::1/126`) and user-configured primary/fallback DNS (with safe IP bootstrap for DoH/DoT hostnames). No `external_controller` listener or script hooks are emitted by `SingBoxConfigBuilder`.
    - **Strict Import & Subscription Validation:** `ProxyConfigCodec` performs pure data parsing only (zero script execution) and rejects null bytes, script markers (`<script`, `javascript:`, `eval(`, `exec(`, `runtime.getruntime`), malformed hosts/UUIDs/MTProto secrets, and payloads > `1 MiB` or > `200` entries. `SubscriptionFetcher` enforces **HTTPS-only**, blocks loopback/private/link-local targets (`localhost`, `127.0.0.1`, `::1`, `0.0.0.0`, `169.254.x.x`, `10.x.x.x`, `172.16–31.x.x`, `192.168.x.x`), and re-validates every redirect (max 3).
    - **Export Redaction:** Proxy exports default to a redacted summary (`[redacted]`); exporting full credentials requires explicit user selection.
-   - **Manual Proxy Routing Only:** Automatic proxy rotation/failover is intentionally **not** implemented in Phase 5.
+   - **Failover Integrity & Truthfulness (Phase 6):** Active TCP/UDP/MTProto sockets never claim seamless mid-stream migration; during failover, new chunk requests hold via `DownloadFailoverGate`, in-flight transfers cancel cleanly without losing completed chunks, Telegram connectivity is verified (`TELEGRAM_VERIFIED`) before resuming incomplete chunks, and anti-flap cooldowns guard against rotation thrashing. Telemetry and failure history (`proxy_health_events`) reflect real measured events only.
    - **No Fork CRM Calls:** `net.clever-vpn:libbox-android:2.1.6` fork-specific CRM/provider APIs are never invoked.
 
 7. **Zero-Permission Media, FileProvider Sharing & Least-Privilege Permissions**

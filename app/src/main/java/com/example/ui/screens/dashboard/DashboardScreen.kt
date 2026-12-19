@@ -48,8 +48,10 @@ import com.example.domain.model.AccountAuthState
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.EngineReadiness
 import com.example.domain.model.ProxyCategory
+import com.example.domain.model.ProxyFailoverPhase
 import com.example.domain.model.ProxyHealthStatus
 import com.example.domain.model.TelegramConnectionState
+import com.example.domain.model.TunnelState
 import com.example.domain.util.Formatters
 import com.example.domain.util.ScheduleEvaluator
 import com.example.ui.components.MetricTile
@@ -87,6 +89,7 @@ fun DashboardScreen(
   val schedules by viewModel.schedules.collectAsStateWithLifecycle()
 
   val tunnelState by viewModel.tunnelState.collectAsStateWithLifecycle()
+  val proxyFailoverState by viewModel.proxyFailoverState.collectAsStateWithLifecycle()
 
   val semantic = ConduitThemeExtras.colors
   val activeDownloads = downloads.count { it.status == DownloadStatus.ACTIVE || it.status == DownloadStatus.PREPARING }
@@ -140,7 +143,7 @@ fun DashboardScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
               StatusPill(
-                text = "PHASE 5 · PROXY & TUNNEL",
+                text = "PHASE 6 · AUTO FAILOVER",
                 tone = PillTone.PRIMARY,
                 showDot = true
               )
@@ -169,7 +172,7 @@ fun DashboardScreen(
           )
           Spacer(modifier = Modifier.height(4.dp))
           Text(
-            text = "TDLib 1.8.72 proxy adapters, embedded libbox 2.1.6 per-app VpnService tunnel (dual-stack IPv4/IPv6 + custom DNS), fair download queue, and Room DB v6 are active.",
+            text = "TDLib 1.8.72 adaptive failover, multi-sample proxy health scoring, embedded libbox 2.1.6 per-app VpnService fallback, fair download queue recovery, and Room DB v7 are active.",
             style = MaterialTheme.typography.bodyMedium,
             color = semantic.mutedText
           )
@@ -214,16 +217,46 @@ fun DashboardScreen(
             accent = if (isQueuePaused) semantic.warning else MaterialTheme.colorScheme.primary,
             modifier = Modifier.weight(1f)
           )
+          val proxyTileValue = when {
+            proxyFailoverState.phase == ProxyFailoverPhase.HOLDING_TRANSFERS ||
+              proxyFailoverState.phase == ProxyFailoverPhase.SWITCHING ||
+              proxyFailoverState.phase == ProxyFailoverPhase.VERIFYING_TELEGRAM -> "SWITCH"
+            proxyFailoverState.phase == ProxyFailoverPhase.EXHAUSTED -> "ALERT"
+            tunnelState is TunnelState.Connected -> "TUN"
+            proxyFailoverState.telegramVerified -> "TG OK"
+            else -> "$reachableProxies/$tgProxies"
+          }
+          val proxyTileSubtitle = when {
+            proxyFailoverState.phase == ProxyFailoverPhase.EXHAUSTED ->
+              proxyFailoverState.lastError ?: "No healthy proxy"
+            proxyFailoverState.isHoldingDownloads ||
+              proxyFailoverState.phase == ProxyFailoverPhase.SWITCHING ||
+              proxyFailoverState.phase == ProxyFailoverPhase.VERIFYING_TELEGRAM ->
+              proxyFailoverState.phase.label
+            tunnelState is TunnelState.Connected ->
+              "${(tunnelState as TunnelState.Connected).protocol.label} · ${proxyFailoverState.rotationCount} rot"
+            !proxyFailoverState.activeProxyLabel.isNullOrBlank() ->
+              buildString {
+                append(proxyFailoverState.activeProxyLabel)
+                proxyFailoverState.smoothedLatencyMs?.let { append(" · ${it}ms") }
+              }
+            tgProxies == 0 -> "Direct mode"
+            else -> "Verified / total"
+          }
+          val proxyTileAccent = when {
+            proxyFailoverState.phase == ProxyFailoverPhase.EXHAUSTED -> semantic.danger
+            proxyFailoverState.isHoldingDownloads ||
+              proxyFailoverState.phase == ProxyFailoverPhase.SWITCHING ||
+              proxyFailoverState.phase == ProxyFailoverPhase.VERIFYING_TELEGRAM -> semantic.warning
+            tunnelState is TunnelState.Connected || proxyFailoverState.telegramVerified || reachableProxies > 0 -> semantic.success
+            else -> MaterialTheme.colorScheme.primary
+          }
           MetricTile(
-            label = "Proxy / Tunnel",
-            value = if (tunnelState is com.example.domain.model.TunnelState.Connected) "TUN" else "$reachableProxies/$tgProxies",
-            subtitle = if (tunnelState is com.example.domain.model.TunnelState.Connected) {
-              (tunnelState as com.example.domain.model.TunnelState.Connected).protocol.label
-            } else if (tgProxies == 0) "Direct mode" else "Verified / total",
+            label = "Proxy / Failover",
+            value = proxyTileValue,
+            subtitle = proxyTileSubtitle,
             icon = Icons.Filled.Lan,
-            accent = if (tunnelState is com.example.domain.model.TunnelState.Connected || reachableProxies > 0) {
-              semantic.success
-            } else MaterialTheme.colorScheme.primary,
+            accent = proxyTileAccent,
             modifier = Modifier.weight(1f)
           )
         }

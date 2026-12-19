@@ -282,8 +282,68 @@ interface ProxyDao {
   @Query("UPDATE proxies SET isActiveTunnel = 0, updatedAtMillis = :updatedAt WHERE isActiveTunnel = 1")
   suspend fun clearAllActiveTunnels(updatedAt: Long = System.currentTimeMillis())
 
+  @Query(
+    """
+    UPDATE proxies
+    SET totalConnections = :totalConnections,
+        successfulConnections = :successfulConnections,
+        failedConnections = :failedConnections,
+        consecutiveTimeouts = :consecutiveTimeouts,
+        averageLatencyMs = :averageLatencyMs,
+        latencySamplesCount = :latencySamplesCount,
+        totalUptimeMillis = :totalUptimeMillis,
+        lastConnectedAtMillis = :lastConnectedAtMillis,
+        lastFailureKind = :lastFailureKind,
+        updatedAtMillis = :updatedAt
+    WHERE id = :id
+    """
+  )
+  suspend fun updateTelemetry(
+    id: Long,
+    totalConnections: Int,
+    successfulConnections: Int,
+    failedConnections: Int,
+    consecutiveTimeouts: Int,
+    averageLatencyMs: Long?,
+    latencySamplesCount: Int,
+    totalUptimeMillis: Long,
+    lastConnectedAtMillis: Long?,
+    lastFailureKind: String,
+    updatedAt: Long = System.currentTimeMillis()
+  )
+
+  @Query("UPDATE proxies SET totalTransferredBytes = totalTransferredBytes + :bytesDelta, updatedAtMillis = :updatedAt WHERE id = :id")
+  suspend fun addTransferredBytes(id: Long, bytesDelta: Long, updatedAt: Long = System.currentTimeMillis())
+
+  @Query("UPDATE proxies SET totalUptimeMillis = totalUptimeMillis + :uptimeDeltaMs, updatedAtMillis = :updatedAt WHERE id = :id")
+  suspend fun addUptimeMillis(id: Long, uptimeDeltaMs: Long, updatedAt: Long = System.currentTimeMillis())
+
   @Query("DELETE FROM proxies WHERE id = :id")
   suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface ProxyHealthEventDao {
+  @Query("SELECT * FROM proxy_health_events ORDER BY timestampMillis DESC, id DESC LIMIT :limit")
+  fun observeRecent(limit: Int = 200): Flow<List<ProxyHealthEventEntity>>
+
+  @Query("SELECT * FROM proxy_health_events WHERE proxyId = :proxyId ORDER BY timestampMillis DESC, id DESC LIMIT :limit")
+  fun observeForProxy(proxyId: Long, limit: Int = 50): Flow<List<ProxyHealthEventEntity>>
+
+  @Query("SELECT * FROM proxy_health_events WHERE proxyId = :proxyId ORDER BY timestampMillis DESC, id DESC LIMIT :limit")
+  suspend fun getForProxy(proxyId: Long, limit: Int = 50): List<ProxyHealthEventEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(entity: ProxyHealthEventEntity): Long
+
+  @Query("DELETE FROM proxy_health_events WHERE id NOT IN (SELECT id FROM proxy_health_events ORDER BY timestampMillis DESC, id DESC LIMIT :keepLimit)")
+  suspend fun trimToLimit(keepLimit: Int)
+
+  @Query("DELETE FROM proxy_health_events WHERE proxyId = :proxyId")
+  suspend fun deleteForProxy(proxyId: Long)
+
+  @Query("DELETE FROM proxy_health_events")
+  suspend fun clearAll()
 }
 
 @Dao

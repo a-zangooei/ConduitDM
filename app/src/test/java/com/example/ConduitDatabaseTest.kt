@@ -511,4 +511,118 @@ class ConduitDatabaseTest {
     }
     helper.close()
   }
+
+  @Test
+  fun migration6To7_addsProxyStatsColumnsAndHealthEventsTable() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val helper = FrameworkSQLiteOpenHelperFactory().create(
+      SupportSQLiteOpenHelper.Configuration.builder(context)
+        .name(null)
+        .callback(object : SupportSQLiteOpenHelper.Callback(6) {
+          override fun onCreate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+              """
+              CREATE TABLE IF NOT EXISTS `proxies` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `label` TEXT NOT NULL,
+                `category` TEXT NOT NULL,
+                `protocol` TEXT NOT NULL,
+                `host` TEXT NOT NULL,
+                `port` INTEGER NOT NULL,
+                `username` TEXT NOT NULL,
+                `secretEncrypted` TEXT,
+                `hasSecret` INTEGER NOT NULL,
+                `lastLatencyMs` INTEGER,
+                `healthStatus` TEXT NOT NULL,
+                `lastTestedAtMillis` INTEGER,
+                `lastError` TEXT,
+                `failoverPriority` INTEGER NOT NULL,
+                `isEnabled` INTEGER NOT NULL,
+                `groupName` TEXT NOT NULL,
+                `sourceType` TEXT NOT NULL,
+                `configSummary` TEXT NOT NULL,
+                `configMetadataJson` TEXT,
+                `configEncrypted` TEXT,
+                `subscriptionUrlEncrypted` TEXT,
+                `tdlibProxyId` INTEGER,
+                `isActiveTunnel` INTEGER NOT NULL,
+                `createdAtMillis` INTEGER NOT NULL,
+                `updatedAtMillis` INTEGER NOT NULL
+              )
+              """.trimIndent()
+            )
+            db.execSQL(
+              """
+              INSERT INTO `proxies` (
+                `id`, `label`, `category`, `protocol`, `host`, `port`, `username`,
+                `secretEncrypted`, `hasSecret`, `lastLatencyMs`, `healthStatus`,
+                `lastTestedAtMillis`, `lastError`, `failoverPriority`, `isEnabled`,
+                `groupName`, `sourceType`, `configSummary`, `configMetadataJson`,
+                `configEncrypted`, `subscriptionUrlEncrypted`, `tdlibProxyId`,
+                `isActiveTunnel`, `createdAtMillis`, `updatedAtMillis`
+              ) VALUES (
+                9, 'V6 Proxy', 'TELEGRAM_PROXY', 'MTPROTO', '198.51.100.2', 443, '',
+                NULL, 1, 55, 'TELEGRAM_VERIFIED',
+                1700000001000, NULL, 10, 1,
+                'Fast-EU', 'MANUAL', 'MTProto · 198.51.100.2:443', NULL,
+                NULL, NULL, 1,
+                0, 1700000000000, 1700000000000
+              )
+              """.trimIndent()
+            )
+          }
+
+          override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        })
+        .build()
+    )
+    val sqliteDb = helper.writableDatabase
+    ConduitDatabase.MIGRATION_6_7.migrate(sqliteDb)
+
+    val cols = mutableSetOf<String>()
+    sqliteDb.query("PRAGMA table_info(`proxies`)").use { cursor ->
+      val idx = cursor.getColumnIndex("name")
+      while (cursor.moveToNext()) cols += cursor.getString(idx)
+    }
+    listOf(
+      "totalConnections",
+      "successfulConnections",
+      "failedConnections",
+      "consecutiveTimeouts",
+      "averageLatencyMs",
+      "latencySamplesCount",
+      "totalTransferredBytes",
+      "totalUptimeMillis",
+      "lastConnectedAtMillis",
+      "lastFailureKind"
+    ).forEach { expected ->
+      assertTrue("Missing proxies column $expected after MIGRATION_6_7", expected in cols)
+    }
+
+    sqliteDb.query("SELECT name FROM sqlite_master WHERE type='table' AND name='proxy_health_events'").use { cursor ->
+      assertTrue("proxy_health_events table must exist after MIGRATION_6_7", cursor.moveToFirst())
+    }
+    sqliteDb.query("SELECT name FROM sqlite_master WHERE type='index' AND name='index_proxy_health_events_proxyId'").use { cursor ->
+      assertTrue("index_proxy_health_events_proxyId must exist after MIGRATION_6_7", cursor.moveToFirst())
+    }
+    sqliteDb.query("SELECT name FROM sqlite_master WHERE type='index' AND name='index_proxy_health_events_timestampMillis'").use { cursor ->
+      assertTrue("index_proxy_health_events_timestampMillis must exist after MIGRATION_6_7", cursor.moveToFirst())
+    }
+
+    sqliteDb.execSQL("PRAGMA foreign_keys = ON")
+    sqliteDb.execSQL(
+      """
+      INSERT INTO `proxy_health_events` (
+        `proxyId`, `proxyLabel`, `eventType`, `failureKind`, `reachabilityOk`,
+        `telegramOk`, `latencyMs`, `transferredBytesDelta`, `detail`, `timestampMillis`
+      ) VALUES (9, 'V6 Proxy', 'HEALTH_CHECK', 'NONE', 1, 1, 55, 0, 'OK', 1700000002000)
+      """.trimIndent()
+    )
+    sqliteDb.execSQL("DELETE FROM `proxies` WHERE `id` = 9")
+    sqliteDb.query("SELECT COUNT(*) FROM `proxy_health_events` WHERE `proxyId` = 9").use { cursor ->
+      assertTrue(cursor.moveToFirst())
+      assertEquals(0, cursor.getInt(0))
+    }
+    helper.close()
+  }
 }

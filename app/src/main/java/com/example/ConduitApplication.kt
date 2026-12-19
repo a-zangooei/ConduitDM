@@ -29,6 +29,8 @@ import com.example.domain.repository.SettingsRepositoryContract
 import com.example.domain.repository.StatsRepositoryContract
 import com.example.engine.CompositeProxyEngine
 import com.example.engine.TdlibEngineManager
+import com.example.engine.proxy.IntelligentProxyCoordinator
+import com.example.engine.proxy.RealProxyRouteActivator
 import com.example.engine.proxy.SingBoxTunnelEngine
 import com.example.engine.download.ConduitDownloadEngine
 import com.example.engine.download.TelegramFileGateway
@@ -57,7 +59,7 @@ class AppContainer(application: Application) {
   val downloadHistoryRepository: DownloadHistoryRepositoryContract =
     DownloadHistoryRepository(database.downloadHistoryDao())
   val proxyRepository: ProxyRepositoryContract =
-    ProxyRepository(database.proxyDao())
+    ProxyRepository(database.proxyDao(), database.proxyHealthEventDao())
   val scheduleRepository: ScheduleRepositoryContract =
     ScheduleRepository(database.scheduleDao())
   val logRepository: LogRepositoryContract =
@@ -91,6 +93,37 @@ class AppContainer(application: Application) {
   val telegramEngine: TelegramEngine = tdlibManager
   val telegramFileGateway: TelegramFileGateway = tdlibManager
 
+  val singBoxTunnelEngine = SingBoxTunnelEngine(
+    context = appContext,
+    proxyRepository = proxyRepository,
+    settingsRepository = settingsRepository,
+    secretCipher = credentialVault,
+    logger = logger
+  )
+  val tunnelEngine: TunnelEngine = singBoxTunnelEngine
+  val proxyEngine: ProxyEngine = CompositeProxyEngine(
+    tdlibManager = tdlibManager,
+    secretCipher = credentialVault,
+    tunnelEngine = singBoxTunnelEngine,
+    settingsRepository = settingsRepository
+  )
+  val tdlibProxyCoordinator: TdlibEngineManager = tdlibManager
+
+  private val routeActivator = RealProxyRouteActivator(
+    tdlibManager = tdlibManager,
+    tunnelEngine = singBoxTunnelEngine,
+    secretCipher = credentialVault,
+    proxyEngine = proxyEngine
+  )
+
+  val proxyCoordinator = IntelligentProxyCoordinator(
+    proxyRepository = proxyRepository,
+    settingsRepository = settingsRepository,
+    proxyEngine = proxyEngine,
+    routeActivator = routeActivator,
+    logger = logger
+  )
+
   val downloadEngine: DownloadEngine = ConduitDownloadEngine(
     downloadRootProvider = { storageMonitor.downloadRoot },
     availableBytesProvider = {
@@ -114,24 +147,16 @@ class AppContainer(application: Application) {
       } else {
         DownloadForegroundService.stopSafely(appContext)
       }
-    }
-  )
-
-  val singBoxTunnelEngine = SingBoxTunnelEngine(
-    context = appContext,
-    proxyRepository = proxyRepository,
-    settingsRepository = settingsRepository,
-    secretCipher = credentialVault,
-    logger = logger
-  )
-  val tunnelEngine: TunnelEngine = singBoxTunnelEngine
-  val proxyEngine: ProxyEngine = CompositeProxyEngine(
-    tdlibManager = tdlibManager,
-    secretCipher = credentialVault,
-    tunnelEngine = singBoxTunnelEngine,
-    settingsRepository = settingsRepository
-  )
-  val tdlibProxyCoordinator: TdlibEngineManager = tdlibManager
+    },
+    failoverGate = proxyCoordinator
+  ).also { engine ->
+    proxyCoordinator.attachDownloadCallbacks(
+      onHold = { reason -> engine.holdForProxyFailover(reason) },
+      onResume = { reason -> engine.resumeAfterProxyFailover(reason) },
+      onExhausted = { reason -> engine.pauseOnFailoverExhausted(reason) }
+    )
+    proxyCoordinator.startMonitoring()
+  }
 
   fun restoreSessionsAsync() {
     appScope.launch {
@@ -157,7 +182,9 @@ class AppContainer(application: Application) {
 
   fun release() {
     networkMonitor.close()
+    proxyCoordinator.shutdown()
     appScope.launch {
+      runCatching { proxyCoordinator.flushPendingTelemetry() }
       runCatching { tunnelEngine.stopTunnel() }
       runCatching { downloadEngine.shutdown() }
       runCatching { telegramEngine.shutdown() }
@@ -174,7 +201,7 @@ class ConduitApplication : Application() {
     container = AppContainer(this)
     container.logger.info(
       LogTag.ENGINE,
-      "Conduit DM Phase 5 initialized (TDLib 1.8.72, libbox 2.1.6, DB v6, per-app VpnService active)."
+      "Conduit DM Phase 6 initialized (TDLib 1.8.72, libbox 2.1.6, DB v7, intelligent proxy failover active)."
     )
     container.restoreSessionsAsync()
     container.reconcileDownloadsAsync()

@@ -53,10 +53,16 @@ import com.example.domain.model.AppSettings
 import com.example.domain.model.ParsedProxyConfig
 import com.example.domain.model.ProxyCategory
 import com.example.domain.model.ProxyExportMode
+import com.example.domain.model.ProxyFailureKind
+import com.example.domain.model.ProxyHealthEventModel
+import com.example.domain.model.ProxyProfileModel
 import com.example.domain.model.ProxyProtocol
 import com.example.domain.model.ProxySourceType
 import com.example.domain.model.SubscriptionPreviewItem
+import com.example.domain.util.Formatters
 import com.example.domain.util.ProxyConfigCodec
+import com.example.ui.components.PillTone
+import com.example.ui.components.StatusPill
 import com.example.ui.theme.ConduitThemeExtras
 import com.example.ui.theme.MonoDataStyle
 
@@ -892,3 +898,108 @@ internal fun TunnelNetworkDialog(
     dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
   )
 }
+
+@Composable
+internal fun ProxyHealthHistoryDialog(
+  proxy: ProxyProfileModel,
+  events: List<ProxyHealthEventModel>,
+  onClearHistory: () -> Unit,
+  onDismiss: () -> Unit
+) {
+  val semantic = ConduitThemeExtras.colors
+  val avgLatencyLabel = (proxy.averageLatencyMs ?: proxy.lastLatencyMs)?.let { "${it} ms" } ?: "--"
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Text(
+        "Health & Stats · ${proxy.label}",
+        style = MaterialTheme.typography.headlineSmall,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+      )
+    },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+          text = "Connections: ${proxy.successfulConnections}/${proxy.totalConnections} (${proxy.successRatePercent}%) · " +
+            "Failures: ${proxy.failedConnections} · Timeouts streak: ${proxy.consecutiveTimeouts}",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+          text = "Smoothed RTT: $avgLatencyLabel (${proxy.latencySamplesCount} sample${if (proxy.latencySamplesCount == 1) "" else "s"}) · " +
+            "Transferred: ${Formatters.formatBytes(proxy.totalTransferredBytes)} · " +
+            "Uptime: ${Formatters.formatDurationShort(proxy.totalUptimeMillis)}",
+          style = MaterialTheme.typography.labelSmall,
+          color = semantic.mutedText
+        )
+        HorizontalDivider()
+        if (events.isEmpty()) {
+          Text(
+            "No health checks or failover events recorded for this profile yet.",
+            style = MaterialTheme.typography.bodySmall,
+            color = semantic.mutedText
+          )
+        } else {
+          LazyColumn(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            items(events, key = { it.id }) { ev ->
+              Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically
+                ) {
+                  Text(ev.eventType.label, style = MaterialTheme.typography.labelMedium)
+                  Text(
+                    Formatters.formatTime(ev.timestampMillis),
+                    style = MonoDataStyle,
+                    color = semantic.mutedText
+                  )
+                }
+                Row(
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  verticalAlignment = Alignment.CenterVertically
+                ) {
+                  StatusPill(
+                    text = if (ev.reachabilityOk) "PROXY OK" else "UNREACHABLE",
+                    tone = if (ev.reachabilityOk) PillTone.SUCCESS else PillTone.DANGER
+                  )
+                  StatusPill(
+                    text = if (ev.telegramOk) "TG OK" else if (ev.failureKind == ProxyFailureKind.NONE) "TG UNCHECKED" else ev.failureKind.label.uppercase(),
+                    tone = if (ev.telegramOk) PillTone.SUCCESS else if (ev.failureKind == ProxyFailureKind.NONE) PillTone.NEUTRAL else PillTone.WARNING
+                  )
+                  ev.latencyMs?.let { lat ->
+                    Text("${lat} ms", style = MonoDataStyle, color = semantic.mutedText)
+                  }
+                }
+                if (ev.detail.isNotBlank()) {
+                  Text(
+                    ev.detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = semantic.mutedText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                  )
+                }
+              }
+              HorizontalDivider()
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = onDismiss) { Text("Close") }
+    },
+    dismissButton = {
+      if (events.isNotEmpty()) {
+        TextButton(onClick = onClearHistory) { Text("Clear") }
+      }
+    }
+  )
+}
+

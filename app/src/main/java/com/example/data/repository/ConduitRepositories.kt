@@ -14,6 +14,8 @@ import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.LogDao
 import com.example.data.local.LogEntryEntity
 import com.example.data.local.ProxyDao
+import com.example.data.local.ProxyHealthEventDao
+import com.example.data.local.ProxyHealthEventEntity
 import com.example.data.local.ProxyProfileEntity
 import com.example.data.local.ScheduleDao
 import com.example.data.local.ScheduleRuleEntity
@@ -34,9 +36,14 @@ import com.example.domain.model.LogEntryModel
 import com.example.domain.model.LogSeverity
 import com.example.domain.model.LogTag
 import com.example.domain.model.ProxyCategory
+import com.example.domain.model.ProxyFailoverScope
+import com.example.domain.model.ProxyFailureKind
+import com.example.domain.model.ProxyHealthEventModel
+import com.example.domain.model.ProxyHealthEventType
 import com.example.domain.model.ProxyHealthStatus
 import com.example.domain.model.ProxyProfileModel
 import com.example.domain.model.ProxyProtocol
+import com.example.domain.model.ProxySelectionStrategy
 import com.example.domain.model.ProxySourceType
 import com.example.domain.model.RetryBackoffMode
 import com.example.domain.model.ScheduleRuleModel
@@ -52,6 +59,7 @@ import com.example.domain.repository.ScheduleRepositoryContract
 import com.example.domain.repository.SettingsRepositoryContract
 import com.example.domain.repository.StatsRepositoryContract
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 private inline fun <reified T : Enum<T>> enumOrDefault(name: String, default: T): T =
@@ -440,10 +448,21 @@ class DownloadHistoryRepository(
   override suspend fun clearAll() = historyDao.clearAll()
 }
 
-class ProxyRepository(private val proxyDao: ProxyDao) : ProxyRepositoryContract {
+class ProxyRepository(
+  private val proxyDao: ProxyDao,
+  private val healthEventDao: ProxyHealthEventDao? = null
+) : ProxyRepositoryContract {
   override val proxies: Flow<List<ProxyProfileModel>> = proxyDao.observeAll().map { list ->
     list.map { it.toDomain() }
   }
+
+  override fun observeHealthEvents(limit: Int): Flow<List<ProxyHealthEventModel>> =
+    healthEventDao?.observeRecent(limit)?.map { list -> list.map { it.toDomain() } }
+      ?: flowOf(emptyList())
+
+  override fun observeHealthEventsForProxy(proxyId: Long, limit: Int): Flow<List<ProxyHealthEventModel>> =
+    healthEventDao?.observeForProxy(proxyId, limit)?.map { list -> list.map { it.toDomain() } }
+      ?: flowOf(emptyList())
 
   override suspend fun getById(id: Long): ProxyProfileModel? = proxyDao.getById(id)?.toDomain()
 
@@ -473,6 +492,16 @@ class ProxyRepository(private val proxyDao: ProxyDao) : ProxyRepositoryContract 
       subscriptionUrlEncrypted = proxy.subscriptionUrlEncrypted,
       tdlibProxyId = proxy.tdlibProxyId,
       isActiveTunnel = proxy.isActiveTunnel,
+      totalConnections = proxy.totalConnections,
+      successfulConnections = proxy.successfulConnections,
+      failedConnections = proxy.failedConnections,
+      consecutiveTimeouts = proxy.consecutiveTimeouts,
+      averageLatencyMs = proxy.averageLatencyMs,
+      latencySamplesCount = proxy.latencySamplesCount,
+      totalTransferredBytes = proxy.totalTransferredBytes,
+      totalUptimeMillis = proxy.totalUptimeMillis,
+      lastConnectedAtMillis = proxy.lastConnectedAtMillis,
+      lastFailureKind = proxy.lastFailureKind.name,
       createdAtMillis = if (proxy.id == 0L) now else proxy.createdAtMillis,
       updatedAtMillis = now
     )
@@ -489,6 +518,97 @@ class ProxyRepository(private val proxyDao: ProxyDao) : ProxyRepositoryContract 
     latencyMs: Long?,
     error: String?
   ) = proxyDao.updateProbeResult(id, status.name, latencyMs, System.currentTimeMillis(), error)
+
+  override suspend fun recordHealthTelemetry(
+    id: Long,
+    status: ProxyHealthStatus,
+    latencyMs: Long?,
+    isSuccess: Boolean,
+    isTimeout: Boolean,
+    failureKind: ProxyFailureKind,
+    error: String?,
+    countAsConnectionAttempt: Boolean,
+    connectedAtMillis: Long?
+  ) {
+    val existing = proxyDao.getById(id) ?: return
+    val now = System.currentTimeMillis()
+    proxyDao.updateProbeResult(id, status.name, latencyMs, now, error)
+
+    val newTotal = if (countAsConnectionAttempt) existing.totalConnections + 1 else existing.totalConnections
+    val newSuccess = if (countAsConnectionAttempt && isSuccess) existing.successfulConnections + 1 else existing.successfulConnections
+    val newFailed = if (countAsConnectionAttempt && !isSuccess) existing.failedConnections + 1 else existing.failedConnections
+    val newConsecutiveTimeouts = when {
+      isSuccess -> 0
+      isTimeout -> existing.consecutiveTimeouts + 1
+      else -> existing.consecutiveTimeouts
+    }
+
+    val (newAvgLatency, newSamples) = if (latencyMs != null && latencyMs > 0L) {
+      val prevAvg = existing.averageLatencyMs
+      val prevCount = existing.latencySamplesCount.coerceAtLeast(0)
+      val nextAvg = if (prevAvg == null || prevCount == 0) {
+        latencyMs
+      } else if (prevCount < 5) {
+        ((prevAvg * prevCount) + latencyMs) / (prevCount + 1)
+      } else {
+        // Exponential moving average (alpha = 0.30) to prevent single-sample spikes from whipping selection
+        ((prevAvg * 7L) + (latencyMs * 3L)) / 10L
+      }
+      nextAvg to (prevCount + 1)
+    } else {
+      existing.averageLatencyMs to existing.latencySamplesCount
+    }
+
+    proxyDao.updateTelemetry(
+      id = id,
+      totalConnections = newTotal,
+      successfulConnections = newSuccess,
+      failedConnections = newFailed,
+      consecutiveTimeouts = newConsecutiveTimeouts,
+      averageLatencyMs = newAvgLatency,
+      latencySamplesCount = newSamples,
+      totalUptimeMillis = existing.totalUptimeMillis,
+      lastConnectedAtMillis = connectedAtMillis ?: existing.lastConnectedAtMillis,
+      lastFailureKind = if (isSuccess) ProxyFailureKind.NONE.name else failureKind.name,
+      updatedAt = now
+    )
+  }
+
+  override suspend fun addTransferredBytes(id: Long, bytesDelta: Long) {
+    if (bytesDelta <= 0L) return
+    proxyDao.addTransferredBytes(id, bytesDelta, System.currentTimeMillis())
+  }
+
+  override suspend fun addUptimeMillis(id: Long, uptimeDeltaMs: Long) {
+    if (uptimeDeltaMs <= 0L) return
+    proxyDao.addUptimeMillis(id, uptimeDeltaMs, System.currentTimeMillis())
+  }
+
+  override suspend fun recordHealthEvent(event: ProxyHealthEventModel, retentionLimit: Int) {
+    val dao = healthEventDao ?: return
+    dao.insert(
+      ProxyHealthEventEntity(
+        id = event.id,
+        proxyId = event.proxyId,
+        proxyLabel = event.proxyLabel,
+        eventType = event.eventType.name,
+        failureKind = event.failureKind.name,
+        reachabilityOk = event.reachabilityOk,
+        telegramOk = event.telegramOk,
+        latencyMs = event.latencyMs,
+        transferredBytesDelta = event.transferredBytesDelta,
+        detail = event.detail,
+        timestampMillis = event.timestampMillis
+      )
+    )
+    if (retentionLimit > 0) {
+      dao.trimToLimit(retentionLimit)
+    }
+  }
+
+  override suspend fun clearHealthEventsForProxy(proxyId: Long) {
+    healthEventDao?.deleteForProxy(proxyId)
+  }
 
   override suspend fun setEnabled(id: Long, enabled: Boolean) = proxyDao.setEnabled(id, enabled)
 
@@ -527,8 +647,32 @@ class ProxyRepository(private val proxyDao: ProxyDao) : ProxyRepositoryContract 
     subscriptionUrlEncrypted = subscriptionUrlEncrypted,
     tdlibProxyId = tdlibProxyId,
     isActiveTunnel = isActiveTunnel,
+    totalConnections = totalConnections,
+    successfulConnections = successfulConnections,
+    failedConnections = failedConnections,
+    consecutiveTimeouts = consecutiveTimeouts,
+    averageLatencyMs = averageLatencyMs,
+    latencySamplesCount = latencySamplesCount,
+    totalTransferredBytes = totalTransferredBytes,
+    totalUptimeMillis = totalUptimeMillis,
+    lastConnectedAtMillis = lastConnectedAtMillis,
+    lastFailureKind = enumOrDefault(lastFailureKind, ProxyFailureKind.NONE),
     createdAtMillis = createdAtMillis,
     updatedAtMillis = if (updatedAtMillis <= 0L) createdAtMillis else updatedAtMillis
+  )
+
+  private fun ProxyHealthEventEntity.toDomain() = ProxyHealthEventModel(
+    id = id,
+    proxyId = proxyId,
+    proxyLabel = proxyLabel,
+    eventType = enumOrDefault(eventType, ProxyHealthEventType.HEALTH_CHECK),
+    failureKind = enumOrDefault(failureKind, ProxyFailureKind.NONE),
+    reachabilityOk = reachabilityOk,
+    telegramOk = telegramOk,
+    latencyMs = latencyMs,
+    transferredBytesDelta = transferredBytesDelta,
+    detail = detail,
+    timestampMillis = timestampMillis
   )
 }
 
@@ -653,6 +797,18 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
         ?: RetryBackoffMode.EXPONENTIAL,
       logRetentionLimit = map[KEY_LOG_RETENTION]?.toIntOrNull()?.coerceIn(100, 2000) ?: 500,
       autoFailoverProxy = map[KEY_AUTO_FAILOVER]?.toBooleanStrictOrNull() ?: true,
+      proxySelectionStrategy = map[KEY_PROXY_STRATEGY]
+        ?.let { enumOrDefault(it, ProxySelectionStrategy.AUTO_BEST) }
+        ?: ProxySelectionStrategy.AUTO_BEST,
+      proxyFailoverScope = map[KEY_PROXY_SCOPE]
+        ?.let { enumOrDefault(it, ProxyFailoverScope.PREFER_TELEGRAM_ALLOW_FALLBACK) }
+        ?: ProxyFailoverScope.PREFER_TELEGRAM_ALLOW_FALLBACK,
+      preferredProxyGroup = map[KEY_PREFERRED_GROUP].orEmpty(),
+      proxyRotationOnFailure = map[KEY_ROTATE_ON_FAILURE]?.toBooleanStrictOrNull() ?: true,
+      proxyTimeoutThreshold = map[KEY_TIMEOUT_THRESHOLD]?.toIntOrNull()?.coerceIn(1, 10) ?: 2,
+      proxyRotationIntervalMinutes = map[KEY_ROTATE_INTERVAL_MIN]?.toIntOrNull()?.coerceIn(0, 1440) ?: 0,
+      proxyRotationDataMb = map[KEY_ROTATE_DATA_MB]?.toIntOrNull()?.coerceIn(0, 100_000) ?: 0,
+      proxyCooldownSeconds = map[KEY_COOLDOWN_SEC]?.toIntOrNull()?.coerceIn(5, 300) ?: 20,
       requireWifiDefault = map[KEY_REQUIRE_WIFI]?.toBooleanStrictOrNull() ?: false,
       duplicatePolicy = map[KEY_DUPLICATE_POLICY]?.let { enumOrDefault(it, DuplicatePolicy.WARN) }
         ?: DuplicatePolicy.WARN,
@@ -680,6 +836,14 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
       AppSettingEntity(KEY_RETRY_BACKOFF, settings.retryBackoffMode.name),
       AppSettingEntity(KEY_LOG_RETENTION, settings.logRetentionLimit.toString()),
       AppSettingEntity(KEY_AUTO_FAILOVER, settings.autoFailoverProxy.toString()),
+      AppSettingEntity(KEY_PROXY_STRATEGY, settings.proxySelectionStrategy.name),
+      AppSettingEntity(KEY_PROXY_SCOPE, settings.proxyFailoverScope.name),
+      AppSettingEntity(KEY_PREFERRED_GROUP, settings.preferredProxyGroup.trim()),
+      AppSettingEntity(KEY_ROTATE_ON_FAILURE, settings.proxyRotationOnFailure.toString()),
+      AppSettingEntity(KEY_TIMEOUT_THRESHOLD, settings.proxyTimeoutThreshold.coerceIn(1, 10).toString()),
+      AppSettingEntity(KEY_ROTATE_INTERVAL_MIN, settings.proxyRotationIntervalMinutes.coerceIn(0, 1440).toString()),
+      AppSettingEntity(KEY_ROTATE_DATA_MB, settings.proxyRotationDataMb.coerceIn(0, 100_000).toString()),
+      AppSettingEntity(KEY_COOLDOWN_SEC, settings.proxyCooldownSeconds.coerceIn(5, 300).toString()),
       AppSettingEntity(KEY_REQUIRE_WIFI, settings.requireWifiDefault.toString()),
       AppSettingEntity(KEY_DUPLICATE_POLICY, settings.duplicatePolicy.name),
       AppSettingEntity(KEY_DUPLICATE_HASH, settings.duplicateUseContentHash.toString()),
@@ -708,6 +872,14 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
     private const val KEY_RETRY_BACKOFF = "retry_backoff"
     private const val KEY_LOG_RETENTION = "log_retention"
     private const val KEY_AUTO_FAILOVER = "auto_failover"
+    private const val KEY_PROXY_STRATEGY = "proxy_selection_strategy"
+    private const val KEY_PROXY_SCOPE = "proxy_failover_scope"
+    private const val KEY_PREFERRED_GROUP = "preferred_proxy_group"
+    private const val KEY_ROTATE_ON_FAILURE = "proxy_rotation_on_failure"
+    private const val KEY_TIMEOUT_THRESHOLD = "proxy_timeout_threshold"
+    private const val KEY_ROTATE_INTERVAL_MIN = "proxy_rotation_interval_minutes"
+    private const val KEY_ROTATE_DATA_MB = "proxy_rotation_data_mb"
+    private const val KEY_COOLDOWN_SEC = "proxy_cooldown_seconds"
     private const val KEY_REQUIRE_WIFI = "require_wifi"
     private const val KEY_DUPLICATE_POLICY = "duplicate_policy"
     private const val KEY_DUPLICATE_HASH = "duplicate_use_hash"

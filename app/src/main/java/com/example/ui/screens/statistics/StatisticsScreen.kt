@@ -14,25 +14,31 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.model.DownloadStatus
-import com.example.domain.model.ProxyCategory
+import com.example.domain.model.ProxyFailureKind
 import com.example.domain.model.ProxyHealthStatus
 import com.example.domain.util.Formatters
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.MetricTile
+import com.example.ui.components.PillTone
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPill
 import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.ConduitThemeExtras
 import com.example.ui.theme.MonoDataStyle
@@ -47,6 +53,8 @@ fun StatisticsScreen(
   val downloadHistory by viewModel.downloadHistory.collectAsStateWithLifecycle()
   val proxies by viewModel.proxies.collectAsStateWithLifecycle()
   val dailyStats by viewModel.dailyStats.collectAsStateWithLifecycle()
+  val proxyHealthEvents by viewModel.proxyHealthEvents.collectAsStateWithLifecycle()
+  val failoverState by viewModel.failoverState.collectAsStateWithLifecycle()
 
   val semantic = ConduitThemeExtras.colors
   val totalDownloadedBytes = downloads.sumOf { it.downloadedBytes } +
@@ -56,12 +64,20 @@ fun StatisticsScreen(
     downloadHistory.count { it.finalStatus == DownloadStatus.COMPLETED }
   val failedCount = downloads.count { it.status == DownloadStatus.FAILED } +
     downloadHistory.count { it.finalStatus == DownloadStatus.FAILED }
-  val reachableProxies = proxies.filter {
-    it.category == ProxyCategory.TELEGRAM_PROXY &&
-      it.healthStatus == ProxyHealthStatus.REACHABLE &&
-      it.lastLatencyMs != null
+  val measuredProxies = proxies.filter {
+    (it.healthStatus == ProxyHealthStatus.REACHABLE || it.healthStatus == ProxyHealthStatus.TELEGRAM_VERIFIED) &&
+      (it.averageLatencyMs ?: it.lastLatencyMs) != null
   }
-  val avgLatency = reachableProxies.mapNotNull { it.lastLatencyMs }.takeIf { it.isNotEmpty() }?.average()?.toLong()
+  val avgLatency = measuredProxies.mapNotNull { it.averageLatencyMs ?: it.lastLatencyMs }
+    .takeIf { it.isNotEmpty() }?.average()?.toLong()
+
+  val totalProxyConnections = proxies.sumOf { it.totalConnections }
+  val totalProxySuccess = proxies.sumOf { it.successfulConnections }
+  val overallSuccessRate = if (totalProxyConnections > 0) {
+    ((totalProxySuccess * 100.0) / totalProxyConnections.toDouble()).toInt().coerceIn(0, 100)
+  } else 0
+  val totalProxiedBytes = proxies.sumOf { it.totalTransferredBytes }
+  val totalProxyUptimeMillis = proxies.sumOf { it.totalUptimeMillis }
 
   LazyColumn(
     modifier = modifier.fillMaxSize(),
@@ -79,9 +95,9 @@ fun StatisticsScreen(
             modifier = Modifier.weight(1f)
           )
           MetricTile(
-            label = "Avg TCP RTT",
+            label = "Avg Smoothed RTT",
             value = if (avgLatency != null) "$avgLatency ms" else "—",
-            subtitle = "${reachableProxies.size} probed endpoint${if (reachableProxies.size == 1) "" else "s"}",
+            subtitle = "${measuredProxies.size} measured profile${if (measuredProxies.size == 1) "" else "s"}",
             icon = Icons.Filled.Speed,
             accent = semantic.success,
             modifier = Modifier.weight(1f)
@@ -105,34 +121,64 @@ fun StatisticsScreen(
             modifier = Modifier.weight(1f)
           )
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          MetricTile(
+            label = "Proxy Success",
+            value = if (totalProxyConnections > 0) "$overallSuccessRate%" else "—",
+            subtitle = "$totalProxySuccess/$totalProxyConnections attempts · ${failoverState.rotationCount} rot",
+            icon = Icons.Filled.SwapHoriz,
+            accent = if (totalProxyConnections > 0 && overallSuccessRate >= 80) semantic.success else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f)
+          )
+          MetricTile(
+            label = "Proxied Data",
+            value = Formatters.formatBytes(totalProxiedBytes),
+            subtitle = "Uptime ${Formatters.formatDurationShort(totalProxyUptimeMillis)}",
+            icon = Icons.Filled.Lan,
+            modifier = Modifier.weight(1f)
+          )
+        }
       }
     }
 
     item {
-      SectionHeader(title = "Measured Proxy Latency (TCP RTT)")
+      SectionHeader(title = "Measured Proxy Latency (Smoothed RTT)")
       Spacer(modifier = Modifier.height(6.dp))
-      if (reachableProxies.isEmpty()) {
+      if (measuredProxies.isEmpty()) {
         EmptyStatePanel(
           icon = Icons.Filled.Lan,
           title = "No latency probes recorded yet",
-          description = "Run a real TCP Test from the Proxies screen to populate measured round-trip latency bars here. No synthetic history is fabricated."
+          description = "Run a real Probe from the Proxies screen to populate smoothed round-trip latency bars here. No synthetic history is fabricated."
         )
       } else {
-        val maxLatency = (reachableProxies.maxOfOrNull { it.lastLatencyMs ?: 0L } ?: 1L).coerceAtLeast(1L)
+        val maxLatency = (measuredProxies.maxOfOrNull { it.averageLatencyMs ?: it.lastLatencyMs ?: 0L } ?: 1L).coerceAtLeast(1L)
         val barColor = MaterialTheme.colorScheme.primary
+        val verifiedBarColor = semantic.success
         val trackColor = MaterialTheme.colorScheme.surface
         TelemetryCard {
           Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            reachableProxies.take(8).forEach { proxy ->
-              val latency = proxy.lastLatencyMs ?: 0L
+            measuredProxies.take(8).forEach { proxy ->
+              val latency = proxy.averageLatencyMs ?: proxy.lastLatencyMs ?: 0L
               val ratio = (latency.toFloat() / maxLatency.toFloat()).coerceIn(0.05f, 1f)
+              val isTgOk = proxy.healthStatus == ProxyHealthStatus.TELEGRAM_VERIFIED
               Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                   modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.SpaceBetween
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically
                 ) {
-                  Text(proxy.label, style = MaterialTheme.typography.bodyMedium)
-                  Text("$latency ms", style = MonoDataStyle, color = MaterialTheme.colorScheme.primary)
+                  Text(
+                    "${proxy.label} (${proxy.successRatePercent}% · ${proxy.latencySamplesCount}s)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                  )
+                  Text(
+                    "$latency ms",
+                    style = MonoDataStyle,
+                    color = if (isTgOk) semantic.success else MaterialTheme.colorScheme.primary
+                  )
                 }
                 Canvas(
                   modifier = Modifier
@@ -144,7 +190,7 @@ fun StatisticsScreen(
                     cornerRadius = CornerRadius(8f, 8f)
                   )
                   drawRoundRect(
-                    color = barColor,
+                    color = if (isTgOk) verifiedBarColor else barColor,
                     topLeft = Offset.Zero,
                     size = Size(size.width * ratio, size.height),
                     cornerRadius = CornerRadius(8f, 8f)
@@ -158,13 +204,74 @@ fun StatisticsScreen(
     }
 
     item {
+      SectionHeader(title = "Proxy Health & Failure History")
+      Spacer(modifier = Modifier.height(6.dp))
+      if (proxyHealthEvents.isEmpty()) {
+        EmptyStatePanel(
+          icon = Icons.Filled.History,
+          title = "No proxy health events recorded",
+          description = "Probes, failover switches, and connection failures are persisted here automatically."
+        )
+      } else {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          proxyHealthEvents.take(12).forEach { event ->
+            val tone = when {
+              event.failureKind != ProxyFailureKind.NONE -> PillTone.DANGER
+              event.telegramOk -> PillTone.SUCCESS
+              event.reachabilityOk -> PillTone.WARNING
+              else -> PillTone.NEUTRAL
+            }
+            TelemetryCard {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Text(
+                  "${event.proxyLabel} · ${event.eventType.label}",
+                  style = MaterialTheme.typography.titleSmall,
+                  modifier = Modifier.weight(1f),
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+                StatusPill(
+                  text = if (event.failureKind != ProxyFailureKind.NONE) event.failureKind.label.uppercase() else if (event.telegramOk) "TG OK" else "PROXY OK",
+                  tone = tone
+                )
+              }
+              if (event.detail.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                  event.detail,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = semantic.mutedText,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis
+                )
+              }
+              Spacer(modifier = Modifier.height(4.dp))
+              Text(
+                buildString {
+                  append(Formatters.formatDateTime(event.timestampMillis))
+                  event.latencyMs?.let { append(" · $it ms") }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = semantic.mutedText
+              )
+            }
+          }
+        }
+      }
+    }
+
+    item {
       SectionHeader(title = "Download History")
       Spacer(modifier = Modifier.height(6.dp))
       if (downloadHistory.isEmpty()) {
         EmptyStatePanel(
           icon = Icons.Filled.CheckCircle,
           title = "No completed download history",
-          description = "History records will persist automatically once real TDLib transfers complete in Phase 2."
+          description = "History records persist automatically once transfers complete."
         )
       } else {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

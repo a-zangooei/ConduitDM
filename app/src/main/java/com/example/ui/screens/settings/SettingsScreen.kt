@@ -18,6 +18,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -36,6 +37,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.domain.model.DownloadCategory
 import com.example.domain.model.DuplicatePolicy
+import com.example.domain.model.ProxyFailoverScope
+import com.example.domain.model.ProxySelectionStrategy
 import com.example.domain.model.RetryBackoffMode
 import com.example.domain.model.ThemeMode
 import com.example.domain.util.Formatters
@@ -346,6 +349,177 @@ fun SettingsScreen(
       }
     }
 
+    // Intelligent Proxy & Automatic Failover (Phase 6)
+    item {
+      SectionHeader(title = "Intelligent Proxy & Failover")
+      Spacer(modifier = Modifier.height(6.dp))
+      TelemetryCard {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Automatic proxy failover", style = MaterialTheme.typography.titleSmall)
+            Text(
+              "Monitors active proxy & Telegram reachability and switches on failure or repeated timeouts.",
+              style = MaterialTheme.typography.bodySmall,
+              color = semantic.mutedText
+            )
+          }
+          Switch(
+            checked = settings.autoFailoverProxy,
+            onCheckedChange = { enabled ->
+              viewModel.updateSettings { it.copy(autoFailoverProxy = enabled) }
+            },
+            modifier = Modifier.testTag("settings_auto_failover_switch")
+          )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Text("Selection strategy", style = MaterialTheme.typography.titleSmall)
+        Text(
+          settings.proxySelectionStrategy.summary,
+          style = MaterialTheme.typography.bodySmall,
+          color = semantic.mutedText
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          items(ProxySelectionStrategy.entries) { strategy ->
+            FilterChip(
+              selected = settings.proxySelectionStrategy == strategy,
+              onClick = {
+                viewModel.updateSettings { it.copy(proxySelectionStrategy = strategy) }
+              },
+              label = { Text(strategy.label) },
+              modifier = Modifier.testTag("settings_strategy_${strategy.name.lowercase()}")
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Text("Failover routing scope", style = MaterialTheme.typography.titleSmall)
+        Text(
+          settings.proxyFailoverScope.summary,
+          style = MaterialTheme.typography.bodySmall,
+          color = semantic.mutedText
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          items(ProxyFailoverScope.entries) { scope ->
+            FilterChip(
+              selected = settings.proxyFailoverScope == scope,
+              onClick = {
+                viewModel.updateSettings { it.copy(proxyFailoverScope = scope) }
+              },
+              label = { Text(scope.label) },
+              modifier = Modifier.testTag("settings_scope_${scope.name.lowercase()}")
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedTextField(
+          value = settings.preferredProxyGroup,
+          onValueChange = { group ->
+            viewModel.updateSettings { it.copy(preferredProxyGroup = group.take(48)) }
+          },
+          label = { Text("Preferred proxy group (optional)") },
+          placeholder = { Text("e.g. Fast-EU") },
+          singleLine = true,
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_preferred_group_input")
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Rotate on connection failure", style = MaterialTheme.typography.bodyMedium)
+            Text(
+              "Switch immediately when DNS, proxy reachability, or Telegram verification fails.",
+              style = MaterialTheme.typography.bodySmall,
+              color = semantic.mutedText
+            )
+          }
+          Switch(
+            checked = settings.proxyRotationOnFailure,
+            onCheckedChange = { enabled ->
+              viewModel.updateSettings { it.copy(proxyRotationOnFailure = enabled) }
+            },
+            modifier = Modifier.testTag("settings_rotate_failure_switch")
+          )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+          "Repeated timeouts before rotation: ${settings.proxyTimeoutThreshold}",
+          style = MaterialTheme.typography.titleSmall
+        )
+        Slider(
+          value = settings.proxyTimeoutThreshold.toFloat(),
+          onValueChange = { value ->
+            viewModel.updateSettings { it.copy(proxyTimeoutThreshold = value.toInt().coerceIn(1, 10)) }
+          },
+          valueRange = 1f..10f,
+          steps = 8,
+          modifier = Modifier.testTag("settings_timeout_threshold_slider")
+        )
+
+        val intervalLabel = if (settings.proxyRotationIntervalMinutes <= 0) "Disabled" else "Every ${settings.proxyRotationIntervalMinutes} min"
+        Text("Interval rotation (optional): $intervalLabel", style = MaterialTheme.typography.titleSmall)
+        Slider(
+          value = (settings.proxyRotationIntervalMinutes / 5).toFloat().coerceIn(0f, 24f),
+          onValueChange = { step ->
+            val minutes = step.toInt() * 5
+            viewModel.updateSettings { it.copy(proxyRotationIntervalMinutes = minutes) }
+          },
+          valueRange = 0f..24f,
+          steps = 23,
+          modifier = Modifier.testTag("settings_rotation_interval_slider")
+        )
+
+        val dataCapLabel = if (settings.proxyRotationDataMb <= 0) "Disabled" else "${settings.proxyRotationDataMb} MB"
+        Text("Data-volume rotation (optional): $dataCapLabel", style = MaterialTheme.typography.titleSmall)
+        Slider(
+          value = (settings.proxyRotationDataMb / 64).toFloat().coerceIn(0f, 32f),
+          onValueChange = { step ->
+            val mb = step.toInt() * 64
+            viewModel.updateSettings { it.copy(proxyRotationDataMb = mb) }
+          },
+          valueRange = 0f..32f,
+          steps = 31,
+          modifier = Modifier.testTag("settings_rotation_data_slider")
+        )
+
+        Text(
+          "Anti-flap cooldown: ${settings.proxyCooldownSeconds}s",
+          style = MaterialTheme.typography.titleSmall
+        )
+        Slider(
+          value = (settings.proxyCooldownSeconds / 5).toFloat().coerceIn(1f, 24f),
+          onValueChange = { step ->
+            val sec = (step.toInt() * 5).coerceIn(5, 120)
+            viewModel.updateSettings { it.copy(proxyCooldownSeconds = sec) }
+          },
+          valueRange = 1f..24f,
+          steps = 22,
+          modifier = Modifier.testTag("settings_rotation_cooldown_slider")
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+          "Note: Existing TCP/MTProto sockets cannot seamlessly migrate mid-connection. During failover, new chunk requests hold safely, Telegram connectivity is verified on the replacement route, and incomplete chunks resume automatically without re-downloading completed chunks.",
+          style = MaterialTheme.typography.bodySmall,
+          color = semantic.mutedText
+        )
+      }
+    }
+
     // Network & Logging
     item {
       SectionHeader(title = "Network & Retention")
@@ -354,7 +528,7 @@ fun SettingsScreen(
         Column(modifier = Modifier.fillMaxWidth()) {
           Text("Proxy & Tunnel Routing", style = MaterialTheme.typography.bodyMedium)
           Text(
-            "Manual selection only — automatic proxy rotation is intentionally excluded in Phase 5. Configure DNS & dual-stack IPv6 in the Proxies tab.",
+            "Conduit DM uses multi-sample scoring, Telegram connectivity checks, and optional fallback to a consented embedded libbox tunnel. Configure DNS & dual-stack IPv6 in the Proxies tab.",
             style = MaterialTheme.typography.bodySmall,
             color = semantic.mutedText
           )

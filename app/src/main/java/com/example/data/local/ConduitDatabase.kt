@@ -15,12 +15,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     DownloadChunkEntity::class,
     DownloadHistoryEntity::class,
     ProxyProfileEntity::class,
+    ProxyHealthEventEntity::class,
     ScheduleRuleEntity::class,
     LogEntryEntity::class,
     DailyStatEntity::class,
     AppSettingEntity::class
   ],
-  version = 6,
+  version = 7,
   exportSchema = false
 )
 abstract class ConduitDatabase : RoomDatabase() {
@@ -29,6 +30,7 @@ abstract class ConduitDatabase : RoomDatabase() {
   abstract fun downloadDao(): DownloadDao
   abstract fun downloadHistoryDao(): DownloadHistoryDao
   abstract fun proxyDao(): ProxyDao
+  abstract fun proxyHealthEventDao(): ProxyHealthEventDao
   abstract fun scheduleDao(): ScheduleDao
   abstract fun logDao(): LogDao
   abstract fun statsDao(): StatsDao
@@ -117,6 +119,42 @@ abstract class ConduitDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `totalConnections` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `successfulConnections` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `failedConnections` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `consecutiveTimeouts` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `averageLatencyMs` INTEGER")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `latencySamplesCount` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `totalTransferredBytes` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `totalUptimeMillis` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `lastConnectedAtMillis` INTEGER")
+        db.execSQL("ALTER TABLE `proxies` ADD COLUMN `lastFailureKind` TEXT NOT NULL DEFAULT 'NONE'")
+
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `proxy_health_events` (
+            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            `proxyId` INTEGER NOT NULL,
+            `proxyLabel` TEXT NOT NULL,
+            `eventType` TEXT NOT NULL,
+            `failureKind` TEXT NOT NULL,
+            `reachabilityOk` INTEGER NOT NULL,
+            `telegramOk` INTEGER NOT NULL,
+            `latencyMs` INTEGER,
+            `transferredBytesDelta` INTEGER NOT NULL,
+            `detail` TEXT NOT NULL,
+            `timestampMillis` INTEGER NOT NULL,
+            FOREIGN KEY(`proxyId`) REFERENCES `proxies`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+          )
+          """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_proxy_health_events_proxyId` ON `proxy_health_events` (`proxyId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_proxy_health_events_timestampMillis` ON `proxy_health_events` (`timestampMillis`)")
+      }
+    }
+
     @Volatile
     private var instance: ConduitDatabase? = null
 
@@ -127,7 +165,7 @@ abstract class ConduitDatabase : RoomDatabase() {
           ConduitDatabase::class.java,
           DB_NAME
         )
-          .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+          .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
           .build()
           .also { instance = it }
       }

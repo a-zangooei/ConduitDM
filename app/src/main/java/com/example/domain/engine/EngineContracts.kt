@@ -64,18 +64,75 @@ interface DownloadEngine {
   suspend fun updateTaskChunkLimit(taskId: Long, chunkLimit: Int)
   suspend fun applySettingsNow()
   suspend fun reconcileAfterRestart()
+  suspend fun holdForProxyFailover(reason: String) = Unit
+  suspend fun resumeAfterProxyFailover(reason: String) = Unit
+  suspend fun pauseOnFailoverExhausted(reason: String) = Unit
   suspend fun shutdown()
 }
 
 /**
- * Contract for Telegram-compatible proxy probing & failover checks.
+ * Contract for Telegram-compatible proxy probing & two-stage failover checks.
  */
 interface ProxyEngine {
   suspend fun testProxy(proxy: ProxyProfileModel, timeoutMs: Int = 4500): ProbeResult
+
+  suspend fun probeDetailed(proxy: ProxyProfileModel, timeoutMs: Int = 4500): com.example.domain.model.TwoStageProbeResult {
+    return when (val r = testProxy(proxy, timeoutMs)) {
+      is ProbeResult.TelegramVerified -> com.example.domain.model.TwoStageProbeResult(
+        reachabilityOk = true,
+        dnsResolvedOk = true,
+        telegramOk = true,
+        latencyMs = r.latencyMs,
+        failureKind = com.example.domain.model.ProxyFailureKind.NONE
+      )
+      is ProbeResult.Reachable -> com.example.domain.model.TwoStageProbeResult(
+        reachabilityOk = true,
+        dnsResolvedOk = true,
+        telegramOk = false,
+        latencyMs = r.latencyMs,
+        failureKind = com.example.domain.model.ProxyFailureKind.NONE,
+        note = r.note
+      )
+      is ProbeResult.ConfigValid -> com.example.domain.model.TwoStageProbeResult(
+        reachabilityOk = true,
+        dnsResolvedOk = true,
+        telegramOk = false,
+        latencyMs = r.latencyMs,
+        failureKind = com.example.domain.model.ProxyFailureKind.NONE,
+        note = r.note
+      )
+      is ProbeResult.Unreachable -> com.example.domain.model.TwoStageProbeResult(
+        reachabilityOk = false,
+        dnsResolvedOk = false,
+        telegramOk = false,
+        failureKind = com.example.domain.model.ProxyFailureKind.PROXY_UNREACHABLE,
+        reason = r.reason
+      )
+      is ProbeResult.PendingEngine -> com.example.domain.model.TwoStageProbeResult(
+        reachabilityOk = false,
+        dnsResolvedOk = true,
+        telegramOk = false,
+        failureKind = com.example.domain.model.ProxyFailureKind.UNKNOWN,
+        reason = r.message
+      )
+    }
+  }
 }
 
 /**
- * Contract for embedded network tunnel protocols (Phase 3: sing-box libbox.aar).
+ * Coordinates holding new download chunk requests during proxy failover,
+ * reporting active connection failures/timeouts and transferred bytes,
+ * and releasing/resuming eligible transfers once the replacement route is verified.
+ */
+interface DownloadFailoverGate {
+  val isHolding: StateFlow<Boolean>
+  suspend fun awaitReadyIfHolding()
+  fun onBytesTransferred(bytesDelta: Long)
+  fun onTransferError(errorMessage: String, isTimeout: Boolean)
+}
+
+/**
+ * Contract for embedded network tunnel protocols (Phase 3/5: sing-box libbox.aar).
  */
 interface TunnelEngine {
   val readiness: StateFlow<EngineReadiness>

@@ -63,11 +63,53 @@ enum class ProxyProtocol(val label: String, val category: ProxyCategory, val def
 enum class ProxyHealthStatus(val label: String) {
   UNTESTED("Untested"),
   TESTING("Testing…"),
-  REACHABLE("TCP Reachable"),
+  REACHABLE("Proxy Reachable"),
   TELEGRAM_VERIFIED("Telegram Verified"),
   CONFIG_VALID("Config Valid"),
   UNREACHABLE("Unreachable"),
   ENGINE_PENDING("Engine Pending")
+}
+
+enum class ProxySelectionStrategy(val label: String, val summary: String) {
+  AUTO_BEST("Auto Best Score", "Combines reliability, multi-sample latency, priority & group"),
+  LOWEST_LATENCY("Lowest Latency", "Prefers lowest smoothed latency with sample confidence"),
+  HIGHEST_RELIABILITY("Highest Reliability", "Prefers highest connection success rate"),
+  MANUAL_PRIORITY("Manual Priority", "Follows explicit failover priority order"),
+  PREFERRED_GROUP("Preferred Group", "Prefers profiles inside the configured group first")
+}
+
+enum class ProxyFailoverScope(val label: String, val summary: String) {
+  PREFER_TELEGRAM_ALLOW_FALLBACK(
+    "Prefer Telegram Proxies",
+    "Use MTProto/SOCKS5/HTTP first; fall back to consented VPN tunnel if needed"
+  ),
+  TELEGRAM_ONLY(
+    "Telegram Proxies Only",
+    "Never switch into an embedded VPN tunnel automatically"
+  ),
+  UNIFIED_POOL(
+    "Unified Pool",
+    "Score enabled Telegram proxies and consented VPN tunnels together"
+  )
+}
+
+enum class ProxyFailureKind(val label: String) {
+  NONE("Healthy"),
+  DNS_FAILURE("DNS Failure"),
+  TIMEOUT("Timeout"),
+  PROXY_UNREACHABLE("Proxy Unreachable"),
+  TELEGRAM_UNREACHABLE("Telegram Unreachable"),
+  TUNNEL_ERROR("Tunnel Error"),
+  UNKNOWN("Unknown Failure")
+}
+
+enum class ProxyHealthEventType(val label: String) {
+  HEALTH_CHECK("Health Probe"),
+  CONNECTION_OPENED("Connected"),
+  CONNECTION_FAILED("Connection Failed"),
+  FAILOVER_SWITCH("Failover Switch"),
+  ROTATION("Policy Rotation"),
+  RECOVERY("Recovered")
 }
 
 enum class LogSeverity(val label: String, val level: Int) {
@@ -138,6 +180,14 @@ data class AppSettings(
   val retryBackoffMode: RetryBackoffMode = RetryBackoffMode.EXPONENTIAL,
   val logRetentionLimit: Int = 500,
   val autoFailoverProxy: Boolean = true,
+  val proxySelectionStrategy: ProxySelectionStrategy = ProxySelectionStrategy.AUTO_BEST,
+  val proxyFailoverScope: ProxyFailoverScope = ProxyFailoverScope.PREFER_TELEGRAM_ALLOW_FALLBACK,
+  val preferredProxyGroup: String = "",
+  val proxyRotationOnFailure: Boolean = true,
+  val proxyTimeoutThreshold: Int = 2,
+  val proxyRotationIntervalMinutes: Int = 0, // 0 = disabled by default
+  val proxyRotationDataMb: Int = 0, // 0 = disabled by default
+  val proxyCooldownSeconds: Int = 20,
   val requireWifiDefault: Boolean = false,
   val duplicatePolicy: DuplicatePolicy = DuplicatePolicy.WARN,
   val duplicateUseContentHash: Boolean = true,
@@ -244,8 +294,73 @@ data class ProxyProfileModel(
   val subscriptionUrlEncrypted: String? = null,
   val tdlibProxyId: Int? = null,
   val isActiveTunnel: Boolean = false,
+  val totalConnections: Int = 0,
+  val successfulConnections: Int = 0,
+  val failedConnections: Int = 0,
+  val consecutiveTimeouts: Int = 0,
+  val averageLatencyMs: Long? = null,
+  val latencySamplesCount: Int = 0,
+  val totalTransferredBytes: Long = 0L,
+  val totalUptimeMillis: Long = 0L,
+  val lastConnectedAtMillis: Long? = null,
+  val lastFailureKind: ProxyFailureKind = ProxyFailureKind.NONE,
   val createdAtMillis: Long = System.currentTimeMillis(),
   val updatedAtMillis: Long = System.currentTimeMillis()
+) {
+  val successRatePercent: Int
+    get() = if (totalConnections <= 0) 0
+    else ((successfulConnections * 100.0) / totalConnections.toDouble()).toInt().coerceIn(0, 100)
+}
+
+data class ProxyHealthEventModel(
+  val id: Long = 0L,
+  val proxyId: Long,
+  val proxyLabel: String,
+  val eventType: ProxyHealthEventType,
+  val failureKind: ProxyFailureKind = ProxyFailureKind.NONE,
+  val reachabilityOk: Boolean = false,
+  val telegramOk: Boolean = false,
+  val latencyMs: Long? = null,
+  val transferredBytesDelta: Long = 0L,
+  val detail: String = "",
+  val timestampMillis: Long = System.currentTimeMillis()
+)
+
+enum class ProxyFailoverPhase(val label: String) {
+  IDLE("Direct / Standby"),
+  ACTIVE_VERIFIED("Telegram Verified"),
+  ACTIVE_REACHABLE_ONLY("Proxy Reachable Only"),
+  HOLDING_TRANSFERS("Holding Transfers"),
+  SWITCHING("Switching Proxy…"),
+  VERIFYING_TELEGRAM("Verifying Telegram…"),
+  EXHAUSTED("No Healthy Proxy")
+}
+
+data class ProxyFailoverState(
+  val phase: ProxyFailoverPhase = ProxyFailoverPhase.IDLE,
+  val activeProxyId: Long? = null,
+  val activeProxyLabel: String? = null,
+  val activeCategory: ProxyCategory? = null,
+  val reachabilityOk: Boolean = false,
+  val telegramVerified: Boolean = false,
+  val smoothedLatencyMs: Long? = null,
+  val activeSessionStartedMillis: Long? = null,
+  val bytesSinceLastRotation: Long = 0L,
+  val rotationCount: Int = 0,
+  val lastRotationReason: String? = null,
+  val lastRotationAtMillis: Long? = null,
+  val lastError: String? = null,
+  val isHoldingDownloads: Boolean = false
+)
+
+data class TwoStageProbeResult(
+  val reachabilityOk: Boolean,
+  val dnsResolvedOk: Boolean,
+  val telegramOk: Boolean,
+  val latencyMs: Long? = null,
+  val failureKind: ProxyFailureKind = ProxyFailureKind.NONE,
+  val reason: String? = null,
+  val note: String? = null
 )
 
 data class ScheduleRuleModel(

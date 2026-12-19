@@ -57,6 +57,19 @@ object Formatters {
     }
   }
 
+  fun formatDurationShort(millis: Long): String {
+    if (millis <= 0L) return "0s"
+    val totalSec = millis / 1000L
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return when {
+      h > 0L -> String.format(Locale.US, "%dh %02dm", h, m)
+      m > 0L -> String.format(Locale.US, "%dm %02ds", m, s)
+      else -> "${s}s"
+    }
+  }
+
   fun formatMinuteOfDay(minuteOfDay: Int): String {
     val safe = ((minuteOfDay % 1440) + 1440) % 1440
     val h = safe / 60

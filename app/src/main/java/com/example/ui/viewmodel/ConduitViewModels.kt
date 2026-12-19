@@ -23,9 +23,13 @@ import com.example.domain.model.ManagedFileInfo
 import com.example.domain.model.NetworkSnapshot
 import com.example.domain.model.ProbeResult
 import com.example.domain.model.ProxyCategory
+import com.example.domain.model.ProxyFailoverState
+import com.example.domain.model.ProxyFailureKind
+import com.example.domain.model.ProxyHealthEventModel
 import com.example.domain.model.ProxyHealthStatus
 import com.example.domain.model.ProxyProfileModel
 import com.example.domain.model.ProxyProtocol
+import com.example.domain.model.ProxySelectionStrategy
 import com.example.domain.model.QueueReorderDirection
 import com.example.domain.model.ResolvedTelegramFile
 import com.example.domain.model.SavedMediaItem
@@ -100,6 +104,7 @@ class DashboardViewModel(private val container: AppContainer) : ViewModel() {
   val isQueuePaused: StateFlow<Boolean> = container.downloadEngine.isQueuePaused
   val tunnelEngineReadiness = container.tunnelEngine.readiness
   val tunnelState = container.tunnelEngine.tunnelState
+  val proxyFailoverState: StateFlow<ProxyFailoverState> = container.proxyCoordinator.state
 
   val accounts = container.accountRepository.accounts
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -669,9 +674,16 @@ class ProxiesViewModel(private val container: AppContainer) : ViewModel() {
 
   val tunnelReadiness = container.tunnelEngine.readiness
   val tunnelState = container.tunnelEngine.tunnelState
+  val failoverState: StateFlow<ProxyFailoverState> = container.proxyCoordinator.state
+  val recentHealthEvents: StateFlow<List<ProxyHealthEventModel>> =
+    container.proxyRepository.observeHealthEvents(100)
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   private val _testingIds = MutableStateFlow<Set<Long>>(emptySet())
   val testingIds: StateFlow<Set<Long>> = _testingIds.asStateFlow()
+
+  fun healthEventsForProxy(proxyId: Long): Flow<List<ProxyHealthEventModel>> =
+    container.proxyRepository.observeHealthEventsForProxy(proxyId, 40)
 
   private val _subscriptionLoading = MutableStateFlow(false)
   val subscriptionLoading: StateFlow<Boolean> = _subscriptionLoading.asStateFlow()
@@ -932,48 +944,24 @@ class ProxiesViewModel(private val container: AppContainer) : ViewModel() {
     viewModelScope.launch {
       _testingIds.value = _testingIds.value + proxy.id
       container.proxyRepository.updateProbeResult(proxy.id, ProxyHealthStatus.TESTING, null, null)
-      when (val result = container.proxyEngine.testProxy(proxy)) {
-        is ProbeResult.TelegramVerified -> {
-          container.proxyRepository.updateProbeResult(
-            proxy.id, ProxyHealthStatus.TELEGRAM_VERIFIED, result.latencyMs, null
-          )
-          container.logger.info(
-            LogTag.PROXY,
-            "Telegram verified '${proxy.label}' (${proxy.protocol.label}) — ${result.latencyMs} ms."
-          )
-        }
-        is ProbeResult.ConfigValid -> {
-          container.proxyRepository.updateProbeResult(
-            proxy.id, ProxyHealthStatus.CONFIG_VALID, result.latencyMs, result.note.ifBlank { null }
-          )
-          container.logger.info(
-            LogTag.PROXY,
-            "Tunnel config valid for '${proxy.label}' (${proxy.protocol.label}): ${result.note}"
-          )
-        }
-        is ProbeResult.Reachable -> {
-          container.proxyRepository.updateProbeResult(
-            proxy.id, ProxyHealthStatus.REACHABLE, result.latencyMs, result.note
-          )
-          container.logger.info(
-            LogTag.PROXY,
-            "TCP probe OK for '${proxy.label}' (${proxy.host}:${proxy.port}) — ${result.latencyMs} ms."
-          )
-        }
-        is ProbeResult.Unreachable -> {
-          container.proxyRepository.updateProbeResult(
-            proxy.id, ProxyHealthStatus.UNREACHABLE, null, result.reason
-          )
-          container.logger.warn(
-            LogTag.PROXY,
-            "Check failed for '${proxy.label}' (${proxy.host}:${proxy.port}): ${result.reason}"
-          )
-        }
-        is ProbeResult.PendingEngine -> {
-          container.proxyRepository.updateProbeResult(
-            proxy.id, ProxyHealthStatus.ENGINE_PENDING, null, result.message
-          )
-        }
+      val probe = container.proxyCoordinator.probeAndRecord(proxy.id, timeoutMs = 4500, countAsConnectionAttempt = true)
+      when {
+        probe.telegramOk -> container.logger.info(
+          LogTag.PROXY,
+          "Telegram verified '${proxy.label}' (${proxy.protocol.label}) — ${probe.latencyMs} ms."
+        )
+        probe.reachabilityOk && proxy.category == ProxyCategory.TUNNEL -> container.logger.info(
+          LogTag.PROXY,
+          "Tunnel validated '${proxy.label}' (${proxy.protocol.label}): ${probe.note ?: "OK"}"
+        )
+        probe.reachabilityOk -> container.logger.warn(
+          LogTag.PROXY,
+          "Proxy reachable but Telegram check failed for '${proxy.label}': ${probe.reason ?: probe.failureKind.label}"
+        )
+        else -> container.logger.warn(
+          LogTag.PROXY,
+          "Probe failed for '${proxy.label}' (${probe.failureKind.label}): ${probe.reason ?: "Unreachable"}"
+        )
       }
       _testingIds.value = _testingIds.value - proxy.id
     }
@@ -985,50 +973,69 @@ class ProxiesViewModel(private val container: AppContainer) : ViewModel() {
       .forEach { testProxy(it) }
   }
 
-  /**
-   * Manual enable/disable only — Phase 5 explicitly excludes automatic proxy rotation.
-   */
+  fun rotateNow(onResult: (Result<String>) -> Unit) {
+    viewModelScope.launch {
+      val res = container.proxyCoordinator.rotateNow(
+        reason = "Manual rotation",
+        ignoreCooldown = true,
+        excludeCurrent = true
+      )
+      onResult(
+        res.map { next -> "Switched active route to '${next.label}' (${next.protocol.label})" }
+      )
+    }
+  }
+
+  fun updateSelectionStrategy(strategy: ProxySelectionStrategy) {
+    viewModelScope.launch {
+      val current = settings.value
+      container.settingsRepository.update(current.copy(proxySelectionStrategy = strategy))
+      container.logger.info(LogTag.PROXY, "Proxy selection strategy updated to ${strategy.label}.")
+    }
+  }
+
+  fun toggleAutoFailover(enabled: Boolean) {
+    viewModelScope.launch {
+      val current = settings.value
+      container.settingsRepository.update(current.copy(autoFailoverProxy = enabled))
+      container.logger.info(LogTag.PROXY, "Automatic proxy failover ${if (enabled) "enabled" else "disabled"}.")
+    }
+  }
+
+  fun clearHealthHistory(proxyId: Long) {
+    viewModelScope.launch {
+      container.proxyRepository.clearHealthEventsForProxy(proxyId)
+    }
+  }
+
   fun toggleEnabled(proxy: ProxyProfileModel, enabled: Boolean, onMessage: (String) -> Unit = {}) {
     viewModelScope.launch {
       if (proxy.category == ProxyCategory.TELEGRAM_PROXY) {
         if (enabled) {
-          // Disable any previously enabled Telegram proxy in DB so active state stays explicit and manual.
-          proxies.value
-            .filter { it.category == ProxyCategory.TELEGRAM_PROXY && it.isEnabled && it.id != proxy.id }
-            .forEach { container.proxyRepository.setEnabled(it.id, false) }
           container.proxyRepository.setEnabled(proxy.id, true)
-
           if (container.tdlibProxyCoordinator.hasAnyTransport()) {
-            val cfg = decodeProfileForEdit(proxy)
-            val secretOrPass = if (proxy.protocol == ProxyProtocol.MTPROTO) cfg.secret else cfg.password
-            container.tdlibProxyCoordinator.applyTelegramProxyManually(
-              existingTdlibId = proxy.tdlibProxyId,
-              protocol = proxy.protocol,
-              host = proxy.host,
-              port = proxy.port,
-              username = proxy.username,
-              secretOrPassword = secretOrPass,
-              comment = proxy.label
-            ).onSuccess { tdId ->
-              container.proxyRepository.updateTdlibProxyId(proxy.id, tdId)
-              onMessage("Enabled ${proxy.protocol.label} proxy in Telegram")
+            val res = container.proxyCoordinator.activateProfile(proxy.id, verifyTelegram = true)
+            res.onSuccess {
+              onMessage("Verified & activated ${proxy.protocol.label} proxy '${proxy.label}'")
             }.onFailure { err ->
-              onMessage("Saved enabled locally: ${err.message ?: "TDLib not ready"}")
+              onMessage("Enabled candidate '${proxy.label}': ${err.message ?: "check Telegram connectivity"}")
             }
           } else {
             onMessage("Enabled '${proxy.label}' (connect a Telegram account to apply)")
           }
         } else {
           container.proxyRepository.setEnabled(proxy.id, false)
-          if (container.tdlibProxyCoordinator.hasAnyTransport()) {
+          if (failoverState.value.activeProxyId == proxy.id) {
+            container.proxyCoordinator.deactivateActiveRoute("Disabled '${proxy.label}'")
+          } else if (container.tdlibProxyCoordinator.hasAnyTransport()) {
             container.tdlibProxyCoordinator.disableTelegramProxyManually()
           }
           onMessage("Disabled '${proxy.label}'")
         }
       } else {
         container.proxyRepository.setEnabled(proxy.id, enabled)
-        if (!enabled && proxy.isActiveTunnel) {
-          container.tunnelEngine.stopTunnel()
+        if (!enabled && (proxy.isActiveTunnel || failoverState.value.activeProxyId == proxy.id)) {
+          container.proxyCoordinator.deactivateActiveRoute("Disabled tunnel '${proxy.label}'")
         }
       }
     }
@@ -1036,17 +1043,15 @@ class ProxiesViewModel(private val container: AppContainer) : ViewModel() {
 
   fun startTunnel(proxy: ProxyProfileModel, onResult: (Result<Unit>) -> Unit) {
     viewModelScope.launch {
-      val res = container.tunnelEngine.startTunnel(proxy)
-      if (res.isSuccess) {
-        container.proxyRepository.setEnabled(proxy.id, true)
-      }
-      onResult(res)
+      container.proxyRepository.setEnabled(proxy.id, true)
+      val res = container.proxyCoordinator.activateProfile(proxy.id, verifyTelegram = true)
+      onResult(res.map { Unit })
     }
   }
 
   fun stopTunnel(onDone: () -> Unit = {}) {
     viewModelScope.launch {
-      container.tunnelEngine.stopTunnel()
+      container.proxyCoordinator.deactivateActiveRoute("Tunnel stopped by user")
       onDone()
     }
   }
@@ -1298,6 +1303,9 @@ class StatisticsViewModel(private val container: AppContainer) : ViewModel() {
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
   val dailyStats = container.statsRepository.recentDays
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+  val proxyHealthEvents = container.proxyRepository.observeHealthEvents(100)
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+  val failoverState = container.proxyCoordinator.state
 }
 
 class LogsViewModel(private val container: AppContainer) : ViewModel() {

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.NetworkCheck
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VpnLock
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,13 +70,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.model.ParsedProxyConfig
 import com.example.domain.model.ProxyCategory
+import com.example.domain.model.ProxyFailoverPhase
+import com.example.domain.model.ProxyFailoverState
+import com.example.domain.model.ProxyFailureKind
 import com.example.domain.model.ProxyHealthStatus
 import com.example.domain.model.ProxyProfileModel
+import com.example.domain.model.ProxySelectionStrategy
 import com.example.domain.model.ProxySourceType
 import com.example.domain.model.TunnelState
+import com.example.domain.util.Formatters
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EmptyStatePanel
-import com.example.ui.components.PhaseNoticeBanner
 import com.example.ui.components.PillTone
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TelemetryCard
@@ -101,6 +107,7 @@ fun ProxiesScreen(
   val testingIds by viewModel.testingIds.collectAsStateWithLifecycle()
   val tunnelReadiness by viewModel.tunnelReadiness.collectAsStateWithLifecycle()
   val tunnelState by viewModel.tunnelState.collectAsStateWithLifecycle()
+  val failoverState by viewModel.failoverState.collectAsStateWithLifecycle()
   val subItems by viewModel.subscriptionPreview.collectAsStateWithLifecycle()
   val subLoading by viewModel.subscriptionLoading.collectAsStateWithLifecycle()
   val subError by viewModel.subscriptionError.collectAsStateWithLifecycle()
@@ -114,6 +121,7 @@ fun ProxiesScreen(
   var editingConfig by remember { mutableStateOf<ParsedProxyConfig?>(null) }
   var showImportDialog by remember { mutableStateOf(false) }
   var showDnsDialog by remember { mutableStateOf(false) }
+  var historyTarget by remember { mutableStateOf<ProxyProfileModel?>(null) }
   var exportTarget by remember { mutableStateOf<ProxyProfileModel?>(null) }
   var pendingDelete by remember { mutableStateOf<ProxyProfileModel?>(null) }
   var pendingTunnelProfile by remember { mutableStateOf<ProxyProfileModel?>(null) }
@@ -242,20 +250,26 @@ fun ProxiesScreen(
         contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 88.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
       ) {
-        // Live status summary banner
+        // Live intelligent route & failover banner
         item {
-          if (category == ProxyCategory.TELEGRAM_PROXY) {
-            val activeTg = allProxies.firstOrNull { it.category == ProxyCategory.TELEGRAM_PROXY && it.isEnabled }
-            PhaseNoticeBanner(
-              badge = if (activeTg != null) "MANUAL · ${activeTg.protocol.label.uppercase()}" else "DIRECT CONNECTION",
-              message = if (activeTg != null) {
-                "Active: ${activeTg.label} (${activeTg.host}:${activeTg.port}). Manual selection only — automatic rotation is disabled in Phase 5."
-              } else {
-                "MTProto, SOCKS5, HTTP, and HTTPS connect through TDLib proxy adapters. Automatic rotation is excluded in Phase 5."
-              },
-              tone = if (activeTg != null) PillTone.SUCCESS else PillTone.PRIMARY
-            )
-          } else {
+          IntelligentFailoverBanner(
+            failoverState = failoverState,
+            autoFailoverEnabled = settings.autoFailoverProxy,
+            strategy = settings.proxySelectionStrategy,
+            canRotate = allProxies.any { it.isEnabled },
+            onRotateNow = {
+              viewModel.rotateNow { res ->
+                res.onSuccess { onMessage(it) }
+                  .onFailure { err -> onMessage(err.message ?: "Rotation failed") }
+              }
+            },
+            onSelectStrategy = viewModel::updateSelectionStrategy,
+            onToggleAutoFailover = viewModel::toggleAutoFailover
+          )
+        }
+
+        if (category == ProxyCategory.TUNNEL) {
+          item {
             TunnelLiveBanner(
               tunnelState = tunnelState,
               readinessPhase = tunnelReadiness.phaseLabel,
@@ -286,7 +300,7 @@ fun ProxiesScreen(
               OutlinedButton(
                 onClick = {
                   viewModel.testAllTelegramProxies()
-                  onMessage("Testing Telegram proxies…")
+                  onMessage("Running two-stage health probes…")
                 },
                 enabled = categoryProxies.isNotEmpty(),
                 modifier = Modifier.weight(1f).testTag("proxies_test_all_button")
@@ -365,6 +379,7 @@ fun ProxiesScreen(
             ProxyProfileCard(
               proxy = proxy,
               isTesting = testingIds.contains(proxy.id),
+              isActiveRoute = failoverState.activeProxyId == proxy.id,
               isTunnelConnected = isConnectedHere,
               isTunnelStarting = isStartingHere,
               onTest = { viewModel.testProxy(proxy) },
@@ -376,6 +391,7 @@ fun ProxiesScreen(
                 editingConfig = viewModel.decodeProfileForEdit(proxy)
                 showAddEditDialog = true
               },
+              onHistory = { historyTarget = proxy },
               onDuplicate = { viewModel.duplicateProxy(proxy, onMessage) },
               onExport = { exportTarget = proxy },
               onMoveUp = { viewModel.movePriority(proxy, -10) },
@@ -500,6 +516,112 @@ fun ProxiesScreen(
       onDismiss = { pendingDelete = null }
     )
   }
+
+  historyTarget?.let { target ->
+    val events by viewModel.healthEventsForProxy(target.id).collectAsStateWithLifecycle(initialValue = emptyList())
+    ProxyHealthHistoryDialog(
+      proxy = target,
+      events = events,
+      onClearHistory = {
+        viewModel.clearHealthHistory(target.id)
+        onMessage("Cleared history for '${target.label}'")
+      },
+      onDismiss = { historyTarget = null }
+    )
+  }
+}
+
+@Composable
+private fun IntelligentFailoverBanner(
+  failoverState: ProxyFailoverState,
+  autoFailoverEnabled: Boolean,
+  strategy: ProxySelectionStrategy,
+  canRotate: Boolean,
+  onRotateNow: () -> Unit,
+  onSelectStrategy: (ProxySelectionStrategy) -> Unit,
+  onToggleAutoFailover: (Boolean) -> Unit
+) {
+  val semantic = ConduitThemeExtras.colors
+  val tone = when (failoverState.phase) {
+    ProxyFailoverPhase.ACTIVE_VERIFIED -> PillTone.SUCCESS
+    ProxyFailoverPhase.ACTIVE_REACHABLE_ONLY,
+    ProxyFailoverPhase.HOLDING_TRANSFERS,
+    ProxyFailoverPhase.SWITCHING,
+    ProxyFailoverPhase.VERIFYING_TELEGRAM -> PillTone.WARNING
+    ProxyFailoverPhase.EXHAUSTED -> PillTone.DANGER
+    ProxyFailoverPhase.IDLE -> PillTone.PRIMARY
+  }
+  TelemetryCard {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.weight(1f)
+      ) {
+        StatusPill(text = failoverState.phase.label.uppercase(), tone = tone, showDot = true)
+        if (failoverState.activeProxyId != null) {
+          StatusPill(
+            text = if (failoverState.telegramVerified) "TG OK" else if (failoverState.reachabilityOk) "PROXY ONLY" else "UNVERIFIED",
+            tone = if (failoverState.telegramVerified) PillTone.SUCCESS else PillTone.WARNING
+          )
+        }
+      }
+      OutlinedButton(
+        onClick = onRotateNow,
+        enabled = canRotate && failoverState.phase != ProxyFailoverPhase.SWITCHING,
+        modifier = Modifier.testTag("proxies_rotate_now_button")
+      ) {
+        Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(4.dp))
+        Text("Rotate", maxLines = 1)
+      }
+    }
+    Spacer(modifier = Modifier.height(6.dp))
+    val routeLine = if (failoverState.activeProxyLabel != null) {
+      buildString {
+        append("Active: ${failoverState.activeProxyLabel}")
+        failoverState.smoothedLatencyMs?.let { append(" · avg ${it} ms") }
+        if (failoverState.rotationCount > 0) append(" · ${failoverState.rotationCount} switch(es)")
+      }
+    } else {
+      "Direct mode · Enable multiple proxies for automatic failover and health monitoring."
+    }
+    Text(routeLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+    if (!failoverState.lastError.isNullOrBlank()) {
+      Spacer(modifier = Modifier.height(2.dp))
+      Text(failoverState.lastError, style = MaterialTheme.typography.labelSmall, color = semantic.danger)
+    } else if (!failoverState.lastRotationReason.isNullOrBlank()) {
+      Spacer(modifier = Modifier.height(2.dp))
+      Text(
+        "Last switch: ${failoverState.lastRotationReason}",
+        style = MaterialTheme.typography.labelSmall,
+        color = semantic.mutedText
+      )
+    }
+    Spacer(modifier = Modifier.height(8.dp))
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      item {
+        FilterChip(
+          selected = autoFailoverEnabled,
+          onClick = { onToggleAutoFailover(!autoFailoverEnabled) },
+          label = { Text(if (autoFailoverEnabled) "Auto-Failover On" else "Auto-Failover Off") },
+          modifier = Modifier.testTag("proxies_autofailover_chip")
+        )
+      }
+      items(ProxySelectionStrategy.entries) { s ->
+        FilterChip(
+          selected = strategy == s,
+          onClick = { onSelectStrategy(s) },
+          label = { Text(s.label) },
+          modifier = Modifier.testTag("proxies_strategy_${s.name.lowercase()}")
+        )
+      }
+    }
+  }
 }
 
 @Composable
@@ -565,6 +687,7 @@ private fun TunnelLiveBanner(
 private fun ProxyProfileCard(
   proxy: ProxyProfileModel,
   isTesting: Boolean,
+  isActiveRoute: Boolean,
   isTunnelConnected: Boolean,
   isTunnelStarting: Boolean,
   onTest: () -> Unit,
@@ -572,6 +695,7 @@ private fun ProxyProfileCard(
   onStartTunnel: () -> Unit,
   onStopTunnel: () -> Unit,
   onEdit: () -> Unit,
+  onHistory: () -> Unit,
   onDuplicate: () -> Unit,
   onExport: () -> Unit,
   onMoveUp: () -> Unit,
@@ -580,9 +704,9 @@ private fun ProxyProfileCard(
 ) {
   val semantic = ConduitThemeExtras.colors
   val tone = when {
-    isTunnelConnected -> PillTone.SUCCESS
+    isTunnelConnected || isActiveRoute -> PillTone.SUCCESS
     proxy.healthStatus == ProxyHealthStatus.TELEGRAM_VERIFIED -> PillTone.SUCCESS
-    proxy.healthStatus == ProxyHealthStatus.REACHABLE -> PillTone.SUCCESS
+    proxy.healthStatus == ProxyHealthStatus.REACHABLE -> PillTone.WARNING
     proxy.healthStatus == ProxyHealthStatus.CONFIG_VALID -> PillTone.PRIMARY
     proxy.healthStatus == ProxyHealthStatus.UNREACHABLE -> PillTone.DANGER
     proxy.healthStatus == ProxyHealthStatus.TESTING -> PillTone.PRIMARY
@@ -601,6 +725,9 @@ private fun ProxyProfileCard(
           horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
           StatusPill(text = proxy.protocol.label.uppercase(), tone = PillTone.PRIMARY)
+          if (isActiveRoute) {
+            StatusPill(text = "ACTIVE", tone = PillTone.SUCCESS, showDot = true)
+          }
           Text(
             text = proxy.label,
             style = MaterialTheme.typography.titleSmall,
@@ -635,15 +762,18 @@ private fun ProxyProfileCard(
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically
     ) {
+      val displayLatency = proxy.averageLatencyMs ?: proxy.lastLatencyMs
       val statusLabel = when {
         isTunnelConnected -> "CONNECTED"
         isTunnelStarting -> "CONNECTING…"
-        proxy.healthStatus == ProxyHealthStatus.TELEGRAM_VERIFIED && proxy.lastLatencyMs != null ->
-          "TELEGRAM ${proxy.lastLatencyMs} ms"
-        proxy.healthStatus == ProxyHealthStatus.REACHABLE && proxy.lastLatencyMs != null ->
-          "TCP ${proxy.lastLatencyMs} ms"
-        proxy.healthStatus == ProxyHealthStatus.CONFIG_VALID && proxy.lastLatencyMs != null ->
-          "VALID · ${proxy.lastLatencyMs} ms"
+        proxy.healthStatus == ProxyHealthStatus.TELEGRAM_VERIFIED && displayLatency != null ->
+          "TG VERIFIED · ${displayLatency} ms"
+        proxy.healthStatus == ProxyHealthStatus.REACHABLE && displayLatency != null ->
+          "PROXY ONLY · ${displayLatency} ms"
+        proxy.healthStatus == ProxyHealthStatus.CONFIG_VALID && displayLatency != null ->
+          "VALID · ${displayLatency} ms"
+        proxy.healthStatus == ProxyHealthStatus.UNREACHABLE && proxy.lastFailureKind != ProxyFailureKind.NONE ->
+          proxy.lastFailureKind.label.uppercase()
         else -> proxy.healthStatus.label.uppercase()
       }
       StatusPill(text = statusLabel, tone = tone, showDot = true)
@@ -651,6 +781,19 @@ private fun ProxyProfileCard(
         text = "${proxy.groupName} · #${proxy.failoverPriority}",
         style = MaterialTheme.typography.labelSmall,
         color = semantic.mutedText
+      )
+    }
+
+    if (proxy.totalConnections > 0 || proxy.totalTransferredBytes > 0L || proxy.totalUptimeMillis > 0L) {
+      Spacer(modifier = Modifier.height(4.dp))
+      Text(
+        text = "Rel ${proxy.successRatePercent}% (${proxy.successfulConnections}/${proxy.totalConnections}) · " +
+          "Data ${Formatters.formatBytes(proxy.totalTransferredBytes)} · " +
+          "Up ${Formatters.formatDurationShort(proxy.totalUptimeMillis)}",
+        style = MaterialTheme.typography.labelSmall,
+        color = semantic.mutedText,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
       )
     }
 
@@ -680,6 +823,12 @@ private fun ProxyProfileCard(
         }
         IconButton(onClick = onEdit) {
           Icon(Icons.Filled.Edit, contentDescription = "Edit profile")
+        }
+        IconButton(
+          onClick = onHistory,
+          modifier = Modifier.testTag("proxy_history_${proxy.id}")
+        ) {
+          Icon(Icons.Filled.History, contentDescription = "Health and failure history")
         }
         IconButton(onClick = onDuplicate) {
           Icon(Icons.Filled.ContentCopy, contentDescription = "Duplicate profile")
