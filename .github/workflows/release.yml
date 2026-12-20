@@ -71,7 +71,7 @@ jobs:
             exit 1
           fi
 
-          git fetch origin main --unshallow --quiet 2>/dev/null || git fetch origin main --quiet
+          git fetch origin main --unshallow --quiet 2>/dev/null || git fetch origin +refs/heads/main:refs/remotes/origin/main --quiet
           tag_commit="$(git rev-parse "${tag}^{commit}")"
           if ! git merge-base --is-ancestor "$tag_commit" origin/main; then
             echo "::error::Commit for tag '$tag' is not an ancestor of origin/main; releases must come from main."
@@ -108,6 +108,7 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
 
       - name: Run pre-release unit tests
+        id: run_tests
         shell: bash
         run: |
           touch .env
@@ -115,7 +116,7 @@ jobs:
           ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Write test summary to Step Summary
-        if: always()
+        if: always() && steps.run_tests.outcome != 'skipped' && !cancelled()
         shell: bash
         run: |
           python3 scripts/parse_test_results.py \
@@ -123,7 +124,7 @@ jobs:
             --summary-file "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test reports
-        if: always()
+        if: always() && steps.run_tests.outcome != 'skipped' && !cancelled()
         uses: actions/upload-artifact@v7
         with:
           name: release-verify-test-reports
@@ -270,7 +271,7 @@ jobs:
             exit 1
           fi
 
-          cert_sha256="$(printf '%s\n' "$verify_output" | awk -F': ' '/certificate SHA-256 digest/{print $2; exit}' | tr -d '[:space:]')"
+          cert_sha256="$(printf '%s\n' "$verify_output" | sed -n 's/.*certificate SHA-256 digest:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]')"
           if [ -z "$cert_sha256" ]; then
             echo "::error::Unable to extract signing certificate SHA-256 fingerprint."
             exit 1

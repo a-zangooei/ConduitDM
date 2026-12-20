@@ -78,6 +78,8 @@ def build_markdown(results_dir: Path) -> tuple[str, bool]:
             "## Unit Test Report",
             "",
             f"> ⚠️ No JUnit XML report files were found in `{results_dir}`.",
+            ">",
+            "> This usually means Gradle failed during project configuration, dependency resolution, or Kotlin compilation before unit tests could execute. Check the test step log above for details.",
             "",
         ]
         return "\n".join(lines), False
