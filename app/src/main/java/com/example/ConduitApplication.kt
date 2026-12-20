@@ -3,11 +3,13 @@ package com.example
 import android.app.Application
 import com.example.data.local.ConduitDatabase
 import com.example.data.repository.AccountRepository
+import com.example.data.repository.AutomationRuleRepository
 import com.example.data.repository.DownloadHistoryRepository
 import com.example.data.repository.DownloadRepository
 import com.example.data.repository.LogRepository
 import com.example.data.repository.ProxyRepository
 import com.example.data.repository.ScheduleRepository
+import com.example.data.repository.SchedulerHistoryRepository
 import com.example.data.repository.SettingsRepository
 import com.example.data.repository.StatsRepository
 import com.example.domain.contracts.AppConfig
@@ -20,11 +22,13 @@ import com.example.domain.engine.TunnelEngine
 import com.example.domain.error.ErrorHandler
 import com.example.domain.model.LogTag
 import com.example.domain.repository.AccountRepositoryContract
+import com.example.domain.repository.AutomationRuleRepositoryContract
 import com.example.domain.repository.DownloadHistoryRepositoryContract
 import com.example.domain.repository.DownloadRepositoryContract
 import com.example.domain.repository.LogRepositoryContract
 import com.example.domain.repository.ProxyRepositoryContract
 import com.example.domain.repository.ScheduleRepositoryContract
+import com.example.domain.repository.SchedulerHistoryRepositoryContract
 import com.example.domain.repository.SettingsRepositoryContract
 import com.example.domain.repository.StatsRepositoryContract
 import com.example.engine.CompositeProxyEngine
@@ -34,11 +38,14 @@ import com.example.engine.proxy.RealProxyRouteActivator
 import com.example.engine.proxy.SingBoxTunnelEngine
 import com.example.engine.download.ConduitDownloadEngine
 import com.example.engine.download.TelegramFileGateway
+import com.example.engine.scheduler.DownloadAutomationCoordinator
+import com.example.monitoring.BatteryStatusMonitor
 import com.example.monitoring.ConduitLogger
 import com.example.monitoring.NetworkMonitor
 import com.example.security.CredentialVault
 import com.example.service.DownloadForegroundService
 import com.example.service.DownloadRecoveryWorker
+import com.example.service.ScheduledDownloadWorker
 import com.example.storage.StorageMonitor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +69,10 @@ class AppContainer(application: Application) {
     ProxyRepository(database.proxyDao(), database.proxyHealthEventDao())
   val scheduleRepository: ScheduleRepositoryContract =
     ScheduleRepository(database.scheduleDao())
+  val automationRuleRepository: AutomationRuleRepositoryContract =
+    AutomationRuleRepository(database.automationRuleDao())
+  val schedulerHistoryRepository: SchedulerHistoryRepositoryContract =
+    SchedulerHistoryRepository(database.schedulerHistoryDao())
   val logRepository: LogRepositoryContract =
     LogRepository(database.logDao())
   val statsRepository: StatsRepositoryContract =
@@ -72,6 +83,7 @@ class AppContainer(application: Application) {
   val credentialVault: SecretCipher = CredentialVault()
   val storageMonitor = StorageMonitor(application)
   val networkMonitor = NetworkMonitor(application)
+  val batteryMonitor = BatteryStatusMonitor(application)
 
   @Volatile
   var cachedLogRetention: Int = 500
@@ -148,7 +160,10 @@ class AppContainer(application: Application) {
         DownloadForegroundService.stopSafely(appContext)
       }
     },
-    failoverGate = proxyCoordinator
+    failoverGate = proxyCoordinator,
+    onDailyBytesRecorded = {
+      automationCoordinator.evaluateNow("daily_stats_updated")
+    }
   ).also { engine ->
     proxyCoordinator.attachDownloadCallbacks(
       onHold = { reason -> engine.holdForProxyFailover(reason) },
@@ -156,6 +171,26 @@ class AppContainer(application: Application) {
       onExhausted = { reason -> engine.pauseOnFailoverExhausted(reason) }
     )
     proxyCoordinator.startMonitoring()
+  }
+
+  val automationCoordinator: DownloadAutomationCoordinator = DownloadAutomationCoordinator(
+    scheduleRepository = scheduleRepository,
+    automationRuleRepository = automationRuleRepository,
+    historyRepository = schedulerHistoryRepository,
+    statsRepository = statsRepository,
+    settingsRepository = settingsRepository,
+    downloadEngine = downloadEngine,
+    networkProvider = { networkMonitor.snapshot.value },
+    batteryProvider = { batteryMonitor.snapshot.value },
+    availableStorageBytesProvider = {
+      runCatching { android.os.StatFs(storageMonitor.downloadRoot.absolutePath).availableBytes }.getOrDefault(0L)
+    },
+    logger = logger,
+    onWorkRescheduleRequested = { nextMillis ->
+      ScheduledDownloadWorker.scheduleNextEvaluation(appContext, nextMillis)
+    }
+  ).also { coordinator ->
+    coordinator.startObserving(networkMonitor.snapshot, batteryMonitor.snapshot)
   }
 
   fun restoreSessionsAsync() {
@@ -180,8 +215,18 @@ class AppContainer(application: Application) {
     }
   }
 
+  fun reconcileSchedulerAsync() {
+    ScheduledDownloadWorker.ensurePeriodic(appContext)
+    appScope.launch {
+      runCatching { automationCoordinator.evaluateNow("app_start") }
+        .onFailure { logger.warn(LogTag.SCHEDULER, "Scheduler reconcile skipped: ${it.javaClass.simpleName}") }
+    }
+  }
+
   fun release() {
     networkMonitor.close()
+    batteryMonitor.close()
+    automationCoordinator.close()
     proxyCoordinator.shutdown()
     appScope.launch {
       runCatching { proxyCoordinator.flushPendingTelemetry() }
@@ -201,11 +246,12 @@ class ConduitApplication : Application() {
     container = AppContainer(this)
     container.logger.info(
       LogTag.ENGINE,
-      "Conduit DM Phase 6 initialized (TDLib 1.8.72, libbox 2.1.6, DB v7, intelligent proxy failover active)."
+      "Conduit DM Phase 7 initialized (TDLib 1.8.72, libbox 2.1.6, DB v8, scheduling & automation active)."
     )
     container.restoreSessionsAsync()
     container.reconcileDownloadsAsync()
     container.reconcileTunnelAsync()
+    container.reconcileSchedulerAsync()
   }
 
   override fun onTerminate() {

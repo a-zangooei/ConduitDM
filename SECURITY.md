@@ -37,12 +37,13 @@
    - Opening and sharing downloaded files with external apps uses a non-exported `androidx.core.content.FileProvider` (`${applicationId}.fileprovider`, `grantUriPermissions="true"`) scoped strictly to `Download/ConduitDM/` and `downloads/ConduitDM/` (`res/xml/file_paths.xml`).
    - QR code import uses Android's zero-permission Photo Picker (`ActivityResultContracts.PickVisualMedia`) + ZXing `MultiFormatReader` (safe `<= 1024px` downsampling) — **no `CAMERA` permission requested**.
    - Exporting completed downloads to public storage uses `MediaStore.Downloads` (`Downloads/ConduitDM/`, `IS_PENDING` atomic publish) on API 29+ and returns a Storage Access Framework (`ActivityResultContracts.CreateDocument`) fallback on API 26–28.
-   - Zero broad storage permissions (`READ_EXTERNAL_STORAGE`, `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `MANAGE_EXTERNAL_STORAGE`) and zero `CAMERA` permission are requested — verified automatically by `ConduitDownloadManagementTest` and `ConduitProxyTunnelTest`.
-   - Permissions requested: `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS`.
+   - Zero broad storage permissions (`READ_EXTERNAL_STORAGE`, `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `MANAGE_EXTERNAL_STORAGE`), zero `CAMERA` permission, and zero exact alarm permissions (`SCHEDULE_EXACT_ALARM`, `USE_EXACT_ALARM`) are requested — verified automatically by `ConduitDownloadManagementTest`, `ConduitProxyTunnelTest`, and `ConduitSchedulerAutomationTest`.
+   - Permissions requested: `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `FOREGROUND_SERVICE_SPECIAL_USE`, `RECEIVE_BOOT_COMPLETED`, `POST_NOTIFICATIONS`.
 
-8. **Android 14/15+ Foreground Service Compliance**
+8. **Android 14/15+ Foreground Service & Background Compliance**
    - `DownloadForegroundService` declares `android:foregroundServiceType="dataSync"`, `android:exported="false"`.
    - `ConduitVpnService` declares `android:foregroundServiceType="specialUse"` (`PROPERTY_SPECIAL_USE_FGS_SUBTYPE`), `android:exported="false"`, `android:permission="android.permission.BIND_VPN_SERVICE"`.
+   - `ScheduleSystemBroadcastReceiver` is declared `android:exported="false"` and delegates reboot/timezone/time-change reconciliation to deferrable `WorkManager` (`ScheduledDownloadWorker`).
    - On process restart, `SingBoxTunnelEngine.reconcileAfterRestart()` clears stale `isActiveTunnel` / `lastActiveTunnelId` flags so the UI never shows a false active tunnel.
 
 9. **Strict TLS, Zero Dynamic Code Loading & Zero Hardcoded Secrets**

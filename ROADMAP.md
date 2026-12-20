@@ -37,7 +37,12 @@
 - **Configurable Rotation Policies & Anti-Flap Guard (`RotationPolicyEvaluator`):** Failure + repeated-timeout threshold (`2` default), optional time interval & data-cap rotation, manual rotation, and cooldown protection.
 - **Simulation & Acceptance Tests:** Added `ConduitProxyFailoverTest` (6 simulation tests) and `MIGRATION_6_7` test (**63 / 63 tests passing**).
 
-## Phase 7 — Production Hardening & Release QA (Planned)
+## Phase 7 — Download Scheduling and Automation (Completed)
+- **Scheduler (`ScheduleCalculator` + Room v8 `MIGRATION_7_8`):** One-time, daily, weekly, and repeating (>=15 min) schedules with start/end windows (incl. overnight), timezone tracking, missed-schedule skipping, and idempotent duplicate execution prevention.
+- **Download Conditions & Automation Engine (`DownloadAutomationCoordinator` + `BatteryStatusMonitor`):** Wi-Fi / Unmetered / Any network, charging-only, Battery Saver pause/resume, min storage, daily transfer limit (pausing until local midnight reset), and `Trigger -> Conditions -> Action` automation rules executing through the real `ConduitDownloadEngine`.
+- **Background Execution & UI:** `ScheduledDownloadWorker` (`WorkManager`), `ScheduleSystemBroadcastReceiver` (`RECEIVE_BOOT_COMPLETED`, timezone/time change, non-exported, zero exact alarm permissions), upgraded `SchedulerScreen` (`Schedules` / `Rules` / `History` tabs), `DashboardScreen` next-run telemetry, and `SettingsScreen` policy controls (**72 / 72 tests passing**).
+
+## Phase 8 — Production Hardening & Release QA (Planned)
 - Room `exportSchema = true` snapshot verification.
 - R8/ProGuard shrinking rules validation for TDLib & `libbox` JNI bindings and full release APK/AAB split builds.
 - Live multi-GB transfer, Doze/battery stress, and physical-device QA.

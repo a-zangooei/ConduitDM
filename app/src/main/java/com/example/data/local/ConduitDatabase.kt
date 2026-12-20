@@ -17,11 +17,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     ProxyProfileEntity::class,
     ProxyHealthEventEntity::class,
     ScheduleRuleEntity::class,
+    AutomationRuleEntity::class,
+    SchedulerExecutionEventEntity::class,
     LogEntryEntity::class,
     DailyStatEntity::class,
     AppSettingEntity::class
   ],
-  version = 7,
+  version = 8,
   exportSchema = false
 )
 abstract class ConduitDatabase : RoomDatabase() {
@@ -32,6 +34,8 @@ abstract class ConduitDatabase : RoomDatabase() {
   abstract fun proxyDao(): ProxyDao
   abstract fun proxyHealthEventDao(): ProxyHealthEventDao
   abstract fun scheduleDao(): ScheduleDao
+  abstract fun automationRuleDao(): AutomationRuleDao
+  abstract fun schedulerHistoryDao(): SchedulerHistoryDao
   abstract fun logDao(): LogDao
   abstract fun statsDao(): StatsDao
   abstract fun settingsDao(): SettingsDao
@@ -155,6 +159,69 @@ abstract class ConduitDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_7_8 = object : Migration(7, 8) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `schedules` ADD COLUMN `scheduleType` TEXT NOT NULL DEFAULT 'WEEKLY'")
+        db.execSQL("ALTER TABLE `schedules` ADD COLUMN `oneTimeTriggerMillis` INTEGER")
+        db.execSQL("ALTER TABLE `schedules` ADD COLUMN `repeatIntervalMinutes` INTEGER NOT NULL DEFAULT 60")
+        db.execSQL("ALTER TABLE `schedules` ADD COLUMN `timezoneId` TEXT NOT NULL DEFAULT 'UTC'")
+        db.execSQL("ALTER TABLE `schedules` ADD COLUMN `networkMode` TEXT NOT NULL DEFAULT 'WIFI_ONLY'")
+        db.execSQL("ALTER TABLE `schedules` ADD COLUMN `minStorageMb` INTEGER NOT NULL DEFAULT 512")
+        db.execSQL("ALTER TABLE `schedules` ADD COLUMN `maxDailyTransferMb` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `schedules` ADD COLUMN `nextRunAtMillis` INTEGER")
+        db.execSQL("ALTER TABLE `schedules` ADD COLUMN `lastTriggeredAtMillis` INTEGER")
+        db.execSQL("ALTER TABLE `schedules` ADD COLUMN `lastExecutedWindowKey` TEXT")
+        db.execSQL("UPDATE `schedules` SET `networkMode` = CASE WHEN `requireUnmeteredWifi` = 1 THEN 'WIFI_ONLY' ELSE 'ANY' END")
+
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `automation_rules` (
+            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            `label` TEXT NOT NULL,
+            `isEnabled` INTEGER NOT NULL,
+            `triggerType` TEXT NOT NULL,
+            `linkedScheduleId` INTEGER,
+            `networkMode` TEXT NOT NULL,
+            `requireCharging` INTEGER NOT NULL,
+            `pauseInBatterySaver` INTEGER NOT NULL,
+            `minStorageMb` INTEGER NOT NULL,
+            `maxDailyTransferMb` INTEGER NOT NULL,
+            `requireActiveScheduleWindow` INTEGER NOT NULL,
+            `actionType` TEXT NOT NULL,
+            `speedCapKbps` INTEGER NOT NULL,
+            `maxConcurrent` INTEGER NOT NULL,
+            `lastExecutedAtMillis` INTEGER,
+            `createdAtMillis` INTEGER NOT NULL,
+            `updatedAtMillis` INTEGER NOT NULL,
+            FOREIGN KEY(`linkedScheduleId`) REFERENCES `schedules`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL
+          )
+          """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_automation_rules_linkedScheduleId` ON `automation_rules` (`linkedScheduleId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_automation_rules_triggerType` ON `automation_rules` (`triggerType`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_automation_rules_isEnabled` ON `automation_rules` (`isEnabled`)")
+
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `scheduler_execution_history` (
+            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            `sourceType` TEXT NOT NULL,
+            `sourceId` INTEGER,
+            `sourceLabel` TEXT NOT NULL,
+            `eventType` TEXT NOT NULL,
+            `windowKey` TEXT,
+            `outcome` TEXT NOT NULL,
+            `detail` TEXT NOT NULL,
+            `executedAtMillis` INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_scheduler_execution_history_executedAtMillis` ON `scheduler_execution_history` (`executedAtMillis`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_scheduler_execution_history_sourceType` ON `scheduler_execution_history` (`sourceType`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_scheduler_execution_history_sourceId` ON `scheduler_execution_history` (`sourceId`)")
+      }
+    }
+
     @Volatile
     private var instance: ConduitDatabase? = null
 
@@ -165,7 +232,15 @@ abstract class ConduitDatabase : RoomDatabase() {
           ConduitDatabase::class.java,
           DB_NAME
         )
-          .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+          .addMigrations(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8
+          )
           .build()
           .also { instance = it }
       }

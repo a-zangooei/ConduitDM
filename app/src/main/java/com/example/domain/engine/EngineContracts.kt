@@ -67,6 +67,9 @@ interface DownloadEngine {
   suspend fun holdForProxyFailover(reason: String) = Unit
   suspend fun resumeAfterProxyFailover(reason: String) = Unit
   suspend fun pauseOnFailoverExhausted(reason: String) = Unit
+  suspend fun holdByPolicy(reasonPrefix: String, reason: String) = Unit
+  suspend fun resumeByPolicy(reasonPrefix: String, reason: String) = Unit
+  suspend fun pauseActiveByPolicy(reasonPrefix: String, reason: String) = Unit
   suspend fun shutdown()
 }
 

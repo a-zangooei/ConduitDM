@@ -625,4 +625,122 @@ class ConduitDatabaseTest {
     }
     helper.close()
   }
+
+  @Test
+  fun migration7To8_extendsSchedulesAndCreatesAutomationTables() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val helper = FrameworkSQLiteOpenHelperFactory().create(
+      SupportSQLiteOpenHelper.Configuration.builder(context)
+        .name(null)
+        .callback(object : SupportSQLiteOpenHelper.Callback(7) {
+          override fun onCreate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+              """
+              CREATE TABLE IF NOT EXISTS `schedules` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `label` TEXT NOT NULL,
+                `isEnabled` INTEGER NOT NULL,
+                `startMinuteOfDay` INTEGER NOT NULL,
+                `endMinuteOfDay` INTEGER NOT NULL,
+                `daysOfWeekMask` INTEGER NOT NULL,
+                `requireUnmeteredWifi` INTEGER NOT NULL,
+                `requireCharging` INTEGER NOT NULL,
+                `maxConcurrent` INTEGER NOT NULL,
+                `speedCapKbps` INTEGER NOT NULL,
+                `autoPauseOutsideWindow` INTEGER NOT NULL,
+                `createdAtMillis` INTEGER NOT NULL
+              )
+              """.trimIndent()
+            )
+            db.execSQL(
+              """
+              INSERT INTO `schedules` (
+                `id`, `label`, `isEnabled`, `startMinuteOfDay`, `endMinuteOfDay`,
+                `daysOfWeekMask`, `requireUnmeteredWifi`, `requireCharging`,
+                `maxConcurrent`, `speedCapKbps`, `autoPauseOutsideWindow`, `createdAtMillis`
+              ) VALUES
+                (1, 'Wifi Legacy', 1, 60, 360, 127, 1, 0, 2, 0, 1, 1700000000000),
+                (2, 'Any Net Legacy', 1, 0, 1439, 127, 0, 0, 3, 0, 0, 1700000000000)
+              """.trimIndent()
+            )
+          }
+
+          override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        })
+        .build()
+    )
+    val sqliteDb = helper.writableDatabase
+    ConduitDatabase.MIGRATION_7_8.migrate(sqliteDb)
+
+    val cols = mutableSetOf<String>()
+    sqliteDb.query("PRAGMA table_info(`schedules`)").use { cursor ->
+      val idx = cursor.getColumnIndex("name")
+      while (cursor.moveToNext()) cols += cursor.getString(idx)
+    }
+    listOf(
+      "scheduleType",
+      "oneTimeTriggerMillis",
+      "repeatIntervalMinutes",
+      "timezoneId",
+      "networkMode",
+      "minStorageMb",
+      "maxDailyTransferMb",
+      "nextRunAtMillis",
+      "lastTriggeredAtMillis",
+      "lastExecutedWindowKey"
+    ).forEach { expected ->
+      assertTrue("Missing schedules column $expected after MIGRATION_7_8", expected in cols)
+    }
+
+    // Backfill check
+    sqliteDb.query("SELECT `networkMode` FROM `schedules` WHERE `id` = 1").use { cursor ->
+      assertTrue(cursor.moveToFirst())
+      assertEquals("WIFI_ONLY", cursor.getString(0))
+    }
+    sqliteDb.query("SELECT `networkMode` FROM `schedules` WHERE `id` = 2").use { cursor ->
+      assertTrue(cursor.moveToFirst())
+      assertEquals("ANY", cursor.getString(0))
+    }
+
+    // Tables & indexes
+    listOf("automation_rules", "scheduler_execution_history").forEach { tbl ->
+      sqliteDb.query("SELECT name FROM sqlite_master WHERE type='table' AND name='$tbl'").use { cursor ->
+        assertTrue("Table $tbl must exist after MIGRATION_7_8", cursor.moveToFirst())
+      }
+    }
+    listOf(
+      "index_automation_rules_linkedScheduleId",
+      "index_automation_rules_isEnabled",
+      "index_automation_rules_triggerType",
+      "index_scheduler_execution_history_executedAtMillis",
+      "index_scheduler_execution_history_sourceType",
+      "index_scheduler_execution_history_sourceId"
+    ).forEach { idxName ->
+      sqliteDb.query("SELECT name FROM sqlite_master WHERE type='index' AND name='$idxName'").use { cursor ->
+        assertTrue("Index $idxName must exist after MIGRATION_7_8", cursor.moveToFirst())
+      }
+    }
+
+    // Verify FK ON DELETE SET NULL on automation_rules.linkedScheduleId
+    sqliteDb.execSQL("PRAGMA foreign_keys = ON")
+    sqliteDb.execSQL(
+      """
+      INSERT INTO `automation_rules` (
+        `label`, `isEnabled`, `triggerType`, `linkedScheduleId`, `networkMode`,
+        `requireCharging`, `pauseInBatterySaver`, `minStorageMb`, `maxDailyTransferMb`,
+        `requireActiveScheduleWindow`, `actionType`, `speedCapKbps`, `maxConcurrent`,
+        `lastExecutedAtMillis`, `createdAtMillis`, `updatedAtMillis`
+      ) VALUES (
+        'Linked Rule', 1, 'SCHEDULE_WINDOW_START', 1, 'WIFI_ONLY',
+        0, 1, 512, 0, 0, 'START_QUEUE', 0, 0, NULL, 1700000000000, 1700000000000
+      )
+      """.trimIndent()
+    )
+    sqliteDb.execSQL("DELETE FROM `schedules` WHERE `id` = 1")
+    sqliteDb.query("SELECT `linkedScheduleId` FROM `automation_rules` WHERE `label` = 'Linked Rule'").use { cursor ->
+      assertTrue(cursor.moveToFirst())
+      assertTrue(cursor.isNull(0))
+    }
+    helper.close()
+  }
 }

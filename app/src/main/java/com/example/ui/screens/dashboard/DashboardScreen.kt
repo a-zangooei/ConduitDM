@@ -90,6 +90,7 @@ fun DashboardScreen(
 
   val tunnelState by viewModel.tunnelState.collectAsStateWithLifecycle()
   val proxyFailoverState by viewModel.proxyFailoverState.collectAsStateWithLifecycle()
+  val schedulerState by viewModel.schedulerRuntimeState.collectAsStateWithLifecycle()
 
   val semantic = ConduitThemeExtras.colors
   val activeDownloads = downloads.count { it.status == DownloadStatus.ACTIVE || it.status == DownloadStatus.PREPARING }
@@ -143,7 +144,7 @@ fun DashboardScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
               StatusPill(
-                text = "PHASE 6 · AUTO FAILOVER",
+                text = "PHASE 7 · AUTOMATION",
                 tone = PillTone.PRIMARY,
                 showDot = true
               )
@@ -172,7 +173,7 @@ fun DashboardScreen(
           )
           Spacer(modifier = Modifier.height(4.dp))
           Text(
-            text = "TDLib 1.8.72 adaptive failover, multi-sample proxy health scoring, embedded libbox 2.1.6 per-app VpnService fallback, fair download queue recovery, and Room DB v7 are active.",
+            text = "TDLib 1.8.72 adaptive failover, embedded libbox 2.1.6 per-app tunnel fallback, WorkManager scheduling & automation rules, download policies, and Room DB v8 are active.",
             style = MaterialTheme.typography.bodyMedium,
             color = semantic.mutedText
           )
@@ -268,12 +269,23 @@ fun DashboardScreen(
             icon = Icons.Filled.AccountCircle,
             modifier = Modifier.weight(1f)
           )
+          val nextRun = schedulerState.nextRun
+          val scheduleSubtitle = when {
+            schedulerState.activeHoldReason != null -> schedulerState.activeHoldReason!!
+            activeScheduleNow -> "Window active now"
+            nextRun != null -> "${nextRun.label} · ${com.example.domain.util.ScheduleCalculator.formatApproximateEta(nextRun.triggerAtMillis, System.currentTimeMillis())}"
+            else -> "No upcoming window"
+          }
           MetricTile(
             label = "Schedules",
             value = "${schedules.count { it.isEnabled }}",
-            subtitle = if (activeScheduleNow) "Window active now" else "Outside active window",
+            subtitle = scheduleSubtitle,
             icon = Icons.Filled.Schedule,
-            accent = if (activeScheduleNow) semantic.success else semantic.warning,
+            accent = when {
+              schedulerState.activeHoldReason != null -> semantic.warning
+              activeScheduleNow -> semantic.success
+              else -> semantic.mutedText
+            },
             modifier = Modifier.weight(1f)
           )
         }

@@ -10,6 +10,7 @@ import com.example.domain.contracts.SecretCipher
 import com.example.domain.model.AccountAuthState
 import com.example.domain.model.ApiCredentialProfile
 import com.example.domain.model.AppSettings
+import com.example.domain.model.AutomationRuleModel
 import com.example.domain.model.DownloadCategory
 import com.example.domain.model.DownloadChunkModel
 import com.example.domain.model.DownloadPriority
@@ -34,6 +35,9 @@ import com.example.domain.model.QueueReorderDirection
 import com.example.domain.model.ResolvedTelegramFile
 import com.example.domain.model.SavedMediaItem
 import com.example.domain.model.ScheduleRuleModel
+import com.example.domain.model.ScheduleType
+import com.example.domain.model.SchedulerExecutionEventModel
+import com.example.domain.model.SchedulerRuntimeState
 import com.example.domain.model.StorageSnapshot
 import com.example.domain.model.TelegramAccountModel
 import com.example.domain.model.TelegramAccountSessionSnapshot
@@ -44,6 +48,7 @@ import com.example.domain.util.Formatters
 import com.example.domain.util.PathConfinement
 import com.example.domain.util.ProxyConfigCodec
 import com.example.domain.util.ProxyUriParser
+import com.example.domain.util.ScheduleCalculator
 import com.example.engine.proxy.QrCodeDecoder
 import com.example.engine.proxy.SubscriptionFetcher
 import com.example.storage.DownloadsExporter
@@ -116,6 +121,7 @@ class DashboardViewModel(private val container: AppContainer) : ViewModel() {
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
   val schedules = container.scheduleRepository.rules
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+  val schedulerRuntimeState: StateFlow<SchedulerRuntimeState> = container.automationCoordinator.runtimeState
 
   private val _storage = MutableStateFlow(StorageSnapshot())
   val storage: StateFlow<StorageSnapshot> = _storage.asStateFlow()
@@ -1116,20 +1122,43 @@ class SchedulerViewModel(private val container: AppContainer) : ViewModel() {
   val rules: StateFlow<List<ScheduleRuleModel>> = container.scheduleRepository.rules
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+  val automationRules: StateFlow<List<AutomationRuleModel>> = container.automationRuleRepository.rules
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val executionHistory: StateFlow<List<SchedulerExecutionEventModel>> =
+    container.schedulerHistoryRepository.observeRecent(200)
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val runtimeState: StateFlow<SchedulerRuntimeState> = container.automationCoordinator.runtimeState
+
   fun saveRule(rule: ScheduleRuleModel, onResult: (Result<Unit>) -> Unit) {
     if (rule.label.isBlank()) {
-      onResult(Result.failure(IllegalArgumentException("Rule name is required.")))
+      onResult(Result.failure(IllegalArgumentException("Schedule name is required.")))
       return
     }
-    if (rule.daysOfWeekMask == 0) {
+    if (rule.scheduleType == ScheduleType.WEEKLY && rule.daysOfWeekMask == 0) {
       onResult(Result.failure(IllegalArgumentException("Select at least one day of the week.")))
       return
     }
+    if (rule.scheduleType == ScheduleType.ONE_TIME && rule.oneTimeTriggerMillis == null) {
+      onResult(Result.failure(IllegalArgumentException("Select a trigger time for one-time schedule.")))
+      return
+    }
     viewModelScope.launch {
-      container.scheduleRepository.saveRule(rule.copy(label = rule.label.trim()))
+      val tz = java.util.TimeZone.getDefault()
+      val normalized = rule.copy(
+        label = rule.label.trim(),
+        timezoneId = tz.id,
+        repeatIntervalMinutes = rule.repeatIntervalMinutes.coerceAtLeast(15),
+        nextRunAtMillis = if (rule.isEnabled) {
+          ScheduleCalculator.computeNextRunAtMillis(rule.copy(timezoneId = tz.id), System.currentTimeMillis(), tz)
+        } else null
+      )
+      container.scheduleRepository.saveRule(normalized)
+      container.automationCoordinator.evaluateNow("schedule_saved")
       container.logger.info(
         LogTag.SCHEDULER,
-        "Saved schedule '${rule.label.trim()}' (${Formatters.formatMinuteOfDay(rule.startMinuteOfDay)}–${Formatters.formatMinuteOfDay(rule.endMinuteOfDay)})."
+        "Saved ${normalized.scheduleType.label} schedule '${normalized.label}' (${Formatters.formatMinuteOfDay(normalized.startMinuteOfDay)}–${Formatters.formatMinuteOfDay(normalized.endMinuteOfDay)})."
       )
       onResult(Result.success(Unit))
     }
@@ -1138,6 +1167,7 @@ class SchedulerViewModel(private val container: AppContainer) : ViewModel() {
   fun toggleRule(rule: ScheduleRuleModel, enabled: Boolean) {
     viewModelScope.launch {
       container.scheduleRepository.setEnabled(rule.id, enabled)
+      container.automationCoordinator.evaluateNow("schedule_toggled")
       container.logger.info(LogTag.SCHEDULER, "Schedule '${rule.label}' ${if (enabled) "enabled" else "disabled"}.")
     }
   }
@@ -1145,7 +1175,59 @@ class SchedulerViewModel(private val container: AppContainer) : ViewModel() {
   fun deleteRule(rule: ScheduleRuleModel) {
     viewModelScope.launch {
       container.scheduleRepository.deleteRule(rule.id)
+      container.automationCoordinator.evaluateNow("schedule_deleted")
       container.logger.info(LogTag.SCHEDULER, "Deleted schedule '${rule.label}'.")
+    }
+  }
+
+  fun saveAutomationRule(rule: AutomationRuleModel, onResult: (Result<Unit>) -> Unit) {
+    if (rule.label.isBlank()) {
+      onResult(Result.failure(IllegalArgumentException("Rule name is required.")))
+      return
+    }
+    viewModelScope.launch {
+      container.automationRuleRepository.saveRule(rule.copy(label = rule.label.trim()))
+      container.automationCoordinator.evaluateNow("rule_saved")
+      container.logger.info(
+        LogTag.SCHEDULER,
+        "Saved automation rule '${rule.label.trim()}' (${rule.triggerType.label} → ${rule.actionType.label})."
+      )
+      onResult(Result.success(Unit))
+    }
+  }
+
+  fun toggleAutomationRule(rule: AutomationRuleModel, enabled: Boolean) {
+    viewModelScope.launch {
+      container.automationRuleRepository.setEnabled(rule.id, enabled)
+      container.logger.info(LogTag.SCHEDULER, "Automation rule '${rule.label}' ${if (enabled) "enabled" else "disabled"}.")
+    }
+  }
+
+  fun runAutomationRuleNow(rule: AutomationRuleModel, onResult: (String) -> Unit) {
+    viewModelScope.launch {
+      val event = container.automationCoordinator.runAutomationRuleNow(rule.id)
+      onResult("${event.outcome.label}: ${event.detail}")
+    }
+  }
+
+  fun deleteAutomationRule(rule: AutomationRuleModel) {
+    viewModelScope.launch {
+      container.automationRuleRepository.deleteRule(rule.id)
+      container.logger.info(LogTag.SCHEDULER, "Deleted automation rule '${rule.label}'.")
+    }
+  }
+
+  fun evaluateNow(onDone: ((String) -> Unit)? = null) {
+    viewModelScope.launch {
+      val state = container.automationCoordinator.evaluateNow("manual_ui")
+      onDone?.invoke(state.activeHoldReason ?: "Conditions evaluated (${state.conditions.network.transportLabel})")
+    }
+  }
+
+  fun clearHistory() {
+    viewModelScope.launch {
+      container.schedulerHistoryRepository.clearAll()
+      container.logger.info(LogTag.SCHEDULER, "Cleared scheduler execution history.")
     }
   }
 }

@@ -351,6 +351,12 @@ interface ScheduleDao {
   @Query("SELECT * FROM schedules ORDER BY createdAtMillis DESC")
   fun observeAll(): Flow<List<ScheduleRuleEntity>>
 
+  @Query("SELECT * FROM schedules ORDER BY createdAtMillis DESC")
+  suspend fun getAll(): List<ScheduleRuleEntity>
+
+  @Query("SELECT * FROM schedules WHERE id = :id LIMIT 1")
+  suspend fun getById(id: Long): ScheduleRuleEntity?
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(entity: ScheduleRuleEntity): Long
 
@@ -360,8 +366,71 @@ interface ScheduleDao {
   @Query("UPDATE schedules SET isEnabled = :enabled WHERE id = :id")
   suspend fun setEnabled(id: Long, enabled: Boolean)
 
+  @Query(
+    """
+    UPDATE schedules
+    SET nextRunAtMillis = :nextRunAtMillis,
+        lastTriggeredAtMillis = :lastTriggeredAtMillis,
+        lastExecutedWindowKey = :lastExecutedWindowKey,
+        timezoneId = :timezoneId
+    WHERE id = :id
+    """
+  )
+  suspend fun updateExecutionState(
+    id: Long,
+    nextRunAtMillis: Long?,
+    lastTriggeredAtMillis: Long?,
+    lastExecutedWindowKey: String?,
+    timezoneId: String
+  )
+
   @Query("DELETE FROM schedules WHERE id = :id")
   suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface AutomationRuleDao {
+  @Query("SELECT * FROM automation_rules ORDER BY isEnabled DESC, createdAtMillis DESC")
+  fun observeAll(): Flow<List<AutomationRuleEntity>>
+
+  @Query("SELECT * FROM automation_rules ORDER BY isEnabled DESC, createdAtMillis DESC")
+  suspend fun getAll(): List<AutomationRuleEntity>
+
+  @Query("SELECT * FROM automation_rules WHERE id = :id LIMIT 1")
+  suspend fun getById(id: Long): AutomationRuleEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(entity: AutomationRuleEntity): Long
+
+  @Update
+  suspend fun update(entity: AutomationRuleEntity)
+
+  @Query("UPDATE automation_rules SET isEnabled = :enabled, updatedAtMillis = :updatedAt WHERE id = :id")
+  suspend fun setEnabled(id: Long, enabled: Boolean, updatedAt: Long = System.currentTimeMillis())
+
+  @Query("UPDATE automation_rules SET lastExecutedAtMillis = :executedAt, updatedAtMillis = :executedAt WHERE id = :id")
+  suspend fun markExecuted(id: Long, executedAt: Long)
+
+  @Query("DELETE FROM automation_rules WHERE id = :id")
+  suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface SchedulerHistoryDao {
+  @Query("SELECT * FROM scheduler_execution_history ORDER BY executedAtMillis DESC, id DESC LIMIT :limit")
+  fun observeRecent(limit: Int = 200): Flow<List<SchedulerExecutionEventEntity>>
+
+  @Query("SELECT COUNT(*) FROM scheduler_execution_history WHERE sourceType = :sourceType AND sourceId = :sourceId AND windowKey = :windowKey AND outcome = 'SUCCESS'")
+  suspend fun countExecutedForWindow(sourceType: String, sourceId: Long, windowKey: String): Int
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(entity: SchedulerExecutionEventEntity): Long
+
+  @Query("DELETE FROM scheduler_execution_history WHERE id NOT IN (SELECT id FROM scheduler_execution_history ORDER BY executedAtMillis DESC, id DESC LIMIT :keepLimit)")
+  suspend fun trimToLimit(keepLimit: Int)
+
+  @Query("DELETE FROM scheduler_execution_history")
+  suspend fun clearAll()
 }
 
 @Dao

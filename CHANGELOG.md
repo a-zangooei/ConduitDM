@@ -2,6 +2,16 @@
 
 All notable changes to **Conduit DM** are documented here.
 
+## [7.0.0-phase7] — 2026-12-20
+
+### Added
+- **Download Scheduling Engine (`ScheduleCalculator`)**: Supports `ONE_TIME`, `DAILY`, `WEEKLY`, and `REPEATING` (>=15 min) schedules with start/end windows (incl. overnight), timezone ID tracking, missed-schedule detection (skipping and waiting for next run), and idempotent duplicate execution prevention (`windowKey`).
+- **Condition Monitoring & Automation Engine (`DownloadAutomationCoordinator` + `BatteryStatusMonitor`)**: Monitors Android `ConnectivityManager`, `BatteryManager`, `PowerManager.isPowerSaveMode`, `StatFs`, and daily stats; enforces `WIFI_ONLY` / `UNMETERED_ONLY` / `ANY`, charging-only, Battery Saver pause/resume, min storage, daily transfer limit (pausing until local midnight reset), and per-schedule `autoPauseOutsideWindow`.
+- **Rule-Based Automation**: Added `automation_rules` (`Trigger -> Conditions -> Action`) and `scheduler_execution_history` in Room **v8** (`MIGRATION_7_8`, preserving existing schedules and backfilling `networkMode`), driving real `ConduitDownloadEngine` policy hooks (`holdByPolicy`, `resumeByPolicy`, `pauseActiveByPolicy`).
+- **Background Execution & Reboot/TZ Handling**: Added `ScheduledDownloadWorker` (`WorkManager` periodic 15-min + next-window one-time), non-exported `ScheduleSystemBroadcastReceiver` (`BOOT_COMPLETED`, `TIMEZONE_CHANGED`, `TIME_SET`, `MY_PACKAGE_REPLACED`), and normal install-time `RECEIVE_BOOT_COMPLETED` permission (zero exact alarm permissions).
+- **UI & Settings**: Upgraded `SchedulerScreen` (`Schedules` / `Rules` / `History` tabs, `ScheduleEditorDialog`, `AutomationRuleEditorDialog`, live next-run/condition telemetry, honest WorkManager notice), `DashboardScreen` (`PHASE 7 · AUTOMATION`), `SettingsScreen` (**Download Policies & Automation** section), and TopAppBar `P7` pill.
+- **Tests & Docs**: Added `ConduitSchedulerAutomationTest` (8 tests) and `migration7To8_extendsSchedulesAndCreatesAutomationTables` in `ConduitDatabaseTest` (**72 / 72 tests passing**); updated `DEVELOPMENT_STATUS.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `TESTING.md`, `SECURITY.md`, `README.md`, and `CHANGELOG.md`.
+
 ## [6.0.1] — 2026-12-20
 
 ### Fixed & Hardened (CI / Release Engineering)

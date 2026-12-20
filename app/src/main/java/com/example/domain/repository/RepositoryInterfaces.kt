@@ -8,11 +8,13 @@ import com.example.domain.model.DownloadPriority
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.DownloadTaskModel
 import com.example.domain.model.LogEntryModel
+import com.example.domain.model.AutomationRuleModel
 import com.example.domain.model.ProxyFailureKind
 import com.example.domain.model.ProxyHealthEventModel
 import com.example.domain.model.ProxyHealthStatus
 import com.example.domain.model.ProxyProfileModel
 import com.example.domain.model.ScheduleRuleModel
+import com.example.domain.model.SchedulerExecutionEventModel
 import com.example.domain.model.TelegramAccountModel
 import kotlinx.coroutines.flow.Flow
 
@@ -130,9 +132,39 @@ interface ProxyRepositoryContract {
 
 interface ScheduleRepositoryContract {
   val rules: Flow<List<ScheduleRuleModel>>
+  suspend fun getAll(): List<ScheduleRuleModel> = emptyList()
+  suspend fun getById(id: Long): ScheduleRuleModel? = null
   suspend fun saveRule(rule: ScheduleRuleModel): Long
   suspend fun setEnabled(id: Long, enabled: Boolean)
+  suspend fun updateExecutionState(
+    id: Long,
+    nextRunAtMillis: Long?,
+    lastTriggeredAtMillis: Long?,
+    lastExecutedWindowKey: String?,
+    timezoneId: String
+  ) = Unit
   suspend fun deleteRule(id: Long)
+}
+
+interface AutomationRuleRepositoryContract {
+  val rules: Flow<List<AutomationRuleModel>>
+  suspend fun getAll(): List<AutomationRuleModel>
+  suspend fun getById(id: Long): AutomationRuleModel?
+  suspend fun saveRule(rule: AutomationRuleModel): Long
+  suspend fun setEnabled(id: Long, enabled: Boolean)
+  suspend fun markExecuted(id: Long, executedAtMillis: Long)
+  suspend fun deleteRule(id: Long)
+}
+
+interface SchedulerHistoryRepositoryContract {
+  fun observeRecent(limit: Int = 200): Flow<List<SchedulerExecutionEventModel>>
+  suspend fun countExecutedForWindow(
+    sourceType: com.example.domain.model.SchedulerEventSource,
+    sourceId: Long,
+    windowKey: String
+  ): Int
+  suspend fun record(event: SchedulerExecutionEventModel, retentionLimit: Int = 500): Long
+  suspend fun clearAll()
 }
 
 interface LogRepositoryContract {

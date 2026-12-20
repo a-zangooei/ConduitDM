@@ -177,6 +177,7 @@ data class AppSettings(
   val globalMaxChunkRequests: Int = 8,
   val globalSpeedLimitKbps: Int = 0, // 0 = unlimited
   val retryMaxAttempts: Int = 5,
+  val retryIntervalSeconds: Int = 30,
   val retryBackoffMode: RetryBackoffMode = RetryBackoffMode.EXPONENTIAL,
   val logRetentionLimit: Int = 500,
   val autoFailoverProxy: Boolean = true,
@@ -189,6 +190,11 @@ data class AppSettings(
   val proxyRotationDataMb: Int = 0, // 0 = disabled by default
   val proxyCooldownSeconds: Int = 20,
   val requireWifiDefault: Boolean = false,
+  val maxDailyTransferMb: Int = 0, // 0 = unlimited
+  val minAvailableStorageMb: Int = 512,
+  val pauseOnBatterySaver: Boolean = true,
+  val resumeOnConnectivityRestored: Boolean = true,
+  val enforceRestrictedHoursPause: Boolean = true,
   val duplicatePolicy: DuplicatePolicy = DuplicatePolicy.WARN,
   val duplicateUseContentHash: Boolean = true,
   val priorityAgingMinutes: Int = 15,
@@ -367,14 +373,24 @@ data class ScheduleRuleModel(
   val id: Long = 0,
   val label: String,
   val isEnabled: Boolean = true,
+  val scheduleType: ScheduleType = ScheduleType.WEEKLY,
   val startMinuteOfDay: Int = 60,   // 01:00
   val endMinuteOfDay: Int = 360,    // 06:00
   val daysOfWeekMask: Int = 0b1111111, // bit 0 = Mon .. bit 6 = Sun
+  val oneTimeTriggerMillis: Long? = null,
+  val repeatIntervalMinutes: Int = 60,
+  val timezoneId: String = java.util.TimeZone.getDefault().id,
+  val networkMode: ScheduleNetworkMode = ScheduleNetworkMode.WIFI_ONLY,
   val requireUnmeteredWifi: Boolean = true,
   val requireCharging: Boolean = false,
+  val minStorageMb: Int = 512,
+  val maxDailyTransferMb: Int = 0,
   val maxConcurrent: Int = 2,
   val speedCapKbps: Int = 0,
   val autoPauseOutsideWindow: Boolean = true,
+  val nextRunAtMillis: Long? = null,
+  val lastTriggeredAtMillis: Long? = null,
+  val lastExecutedWindowKey: String? = null,
   val createdAtMillis: Long = System.currentTimeMillis()
 )
 

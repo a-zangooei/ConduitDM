@@ -191,7 +191,65 @@ data class ScheduleRuleEntity(
   val maxConcurrent: Int,
   val speedCapKbps: Int,
   val autoPauseOutsideWindow: Boolean,
-  val createdAtMillis: Long
+  val createdAtMillis: Long,
+  val scheduleType: String = "WEEKLY",
+  val oneTimeTriggerMillis: Long? = null,
+  val repeatIntervalMinutes: Int = 60,
+  val timezoneId: String = "UTC",
+  val networkMode: String = "WIFI_ONLY",
+  val minStorageMb: Int = 512,
+  val maxDailyTransferMb: Int = 0,
+  val nextRunAtMillis: Long? = null,
+  val lastTriggeredAtMillis: Long? = null,
+  val lastExecutedWindowKey: String? = null
+)
+
+@Entity(
+  tableName = "automation_rules",
+  indices = [Index("linkedScheduleId"), Index("triggerType"), Index("isEnabled")],
+  foreignKeys = [
+    ForeignKey(
+      entity = ScheduleRuleEntity::class,
+      parentColumns = ["id"],
+      childColumns = ["linkedScheduleId"],
+      onDelete = ForeignKey.SET_NULL
+    )
+  ]
+)
+data class AutomationRuleEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val label: String,
+  val isEnabled: Boolean,
+  val triggerType: String,
+  val linkedScheduleId: Long? = null,
+  val networkMode: String = "WIFI_ONLY",
+  val requireCharging: Boolean = false,
+  val pauseInBatterySaver: Boolean = true,
+  val minStorageMb: Int = 512,
+  val maxDailyTransferMb: Int = 0,
+  val requireActiveScheduleWindow: Boolean = false,
+  val actionType: String,
+  val speedCapKbps: Int = 0,
+  val maxConcurrent: Int = 0,
+  val lastExecutedAtMillis: Long? = null,
+  val createdAtMillis: Long,
+  val updatedAtMillis: Long
+)
+
+@Entity(
+  tableName = "scheduler_execution_history",
+  indices = [Index("executedAtMillis"), Index("sourceType"), Index("sourceId")]
+)
+data class SchedulerExecutionEventEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val sourceType: String,
+  val sourceId: Long? = null,
+  val sourceLabel: String,
+  val eventType: String,
+  val windowKey: String? = null,
+  val outcome: String,
+  val detail: String,
+  val executedAtMillis: Long
 )
 
 @Entity(

@@ -5,6 +5,8 @@ import com.example.data.local.AccountEntity
 import com.example.data.local.ApiProfileDao
 import com.example.data.local.ApiProfileEntity
 import com.example.data.local.AppSettingEntity
+import com.example.data.local.AutomationRuleDao
+import com.example.data.local.AutomationRuleEntity
 import com.example.data.local.DailyStatEntity
 import com.example.data.local.DownloadChunkEntity
 import com.example.data.local.DownloadDao
@@ -19,11 +21,16 @@ import com.example.data.local.ProxyHealthEventEntity
 import com.example.data.local.ProxyProfileEntity
 import com.example.data.local.ScheduleDao
 import com.example.data.local.ScheduleRuleEntity
+import com.example.data.local.SchedulerExecutionEventEntity
+import com.example.data.local.SchedulerHistoryDao
 import com.example.data.local.SettingsDao
 import com.example.data.local.StatsDao
 import com.example.domain.model.AccountAuthState
 import com.example.domain.model.ApiCredentialProfile
 import com.example.domain.model.AppSettings
+import com.example.domain.model.AutomationActionType
+import com.example.domain.model.AutomationRuleModel
+import com.example.domain.model.AutomationTriggerType
 import com.example.domain.model.DailyStatModel
 import com.example.domain.model.DownloadCategory
 import com.example.domain.model.DownloadChunkModel
@@ -46,16 +53,24 @@ import com.example.domain.model.ProxyProtocol
 import com.example.domain.model.ProxySelectionStrategy
 import com.example.domain.model.ProxySourceType
 import com.example.domain.model.RetryBackoffMode
+import com.example.domain.model.ScheduleNetworkMode
 import com.example.domain.model.ScheduleRuleModel
+import com.example.domain.model.ScheduleType
+import com.example.domain.model.SchedulerEventOutcome
+import com.example.domain.model.SchedulerEventSource
+import com.example.domain.model.SchedulerEventType
+import com.example.domain.model.SchedulerExecutionEventModel
 import com.example.domain.model.TelegramAccountModel
 import com.example.domain.model.TelegramConnectionState
 import com.example.domain.model.ThemeMode
 import com.example.domain.repository.AccountRepositoryContract
+import com.example.domain.repository.AutomationRuleRepositoryContract
 import com.example.domain.repository.DownloadHistoryRepositoryContract
 import com.example.domain.repository.DownloadRepositoryContract
 import com.example.domain.repository.LogRepositoryContract
 import com.example.domain.repository.ProxyRepositoryContract
 import com.example.domain.repository.ScheduleRepositoryContract
+import com.example.domain.repository.SchedulerHistoryRepositoryContract
 import com.example.domain.repository.SettingsRepositoryContract
 import com.example.domain.repository.StatsRepositoryContract
 import kotlinx.coroutines.flow.Flow
@@ -678,37 +693,36 @@ class ProxyRepository(
 
 class ScheduleRepository(private val scheduleDao: ScheduleDao) : ScheduleRepositoryContract {
   override val rules: Flow<List<ScheduleRuleModel>> = scheduleDao.observeAll().map { list ->
-    list.map {
-      ScheduleRuleModel(
-        id = it.id,
-        label = it.label,
-        isEnabled = it.isEnabled,
-        startMinuteOfDay = it.startMinuteOfDay,
-        endMinuteOfDay = it.endMinuteOfDay,
-        daysOfWeekMask = it.daysOfWeekMask,
-        requireUnmeteredWifi = it.requireUnmeteredWifi,
-        requireCharging = it.requireCharging,
-        maxConcurrent = it.maxConcurrent,
-        speedCapKbps = it.speedCapKbps,
-        autoPauseOutsideWindow = it.autoPauseOutsideWindow,
-        createdAtMillis = it.createdAtMillis
-      )
-    }
+    list.map { it.toDomain() }
   }
+
+  override suspend fun getAll(): List<ScheduleRuleModel> = scheduleDao.getAll().map { it.toDomain() }
+
+  override suspend fun getById(id: Long): ScheduleRuleModel? = scheduleDao.getById(id)?.toDomain()
 
   override suspend fun saveRule(rule: ScheduleRuleModel): Long {
     val entity = ScheduleRuleEntity(
       id = rule.id,
       label = rule.label,
       isEnabled = rule.isEnabled,
+      scheduleType = rule.scheduleType.name,
       startMinuteOfDay = rule.startMinuteOfDay,
       endMinuteOfDay = rule.endMinuteOfDay,
       daysOfWeekMask = rule.daysOfWeekMask,
-      requireUnmeteredWifi = rule.requireUnmeteredWifi,
+      oneTimeTriggerMillis = rule.oneTimeTriggerMillis,
+      repeatIntervalMinutes = rule.repeatIntervalMinutes.coerceAtLeast(15),
+      timezoneId = rule.timezoneId.ifBlank { java.util.TimeZone.getDefault().id },
+      networkMode = rule.networkMode.name,
+      requireUnmeteredWifi = rule.requireUnmeteredWifi || rule.networkMode != ScheduleNetworkMode.ANY,
       requireCharging = rule.requireCharging,
-      maxConcurrent = rule.maxConcurrent,
-      speedCapKbps = rule.speedCapKbps,
+      minStorageMb = rule.minStorageMb.coerceAtLeast(0),
+      maxDailyTransferMb = rule.maxDailyTransferMb.coerceAtLeast(0),
+      maxConcurrent = rule.maxConcurrent.coerceIn(1, 8),
+      speedCapKbps = rule.speedCapKbps.coerceAtLeast(0),
       autoPauseOutsideWindow = rule.autoPauseOutsideWindow,
+      nextRunAtMillis = rule.nextRunAtMillis,
+      lastTriggeredAtMillis = rule.lastTriggeredAtMillis,
+      lastExecutedWindowKey = rule.lastExecutedWindowKey,
       createdAtMillis = rule.createdAtMillis
     )
     return if (rule.id == 0L) scheduleDao.insert(entity)
@@ -719,7 +733,172 @@ class ScheduleRepository(private val scheduleDao: ScheduleDao) : ScheduleReposit
   }
 
   override suspend fun setEnabled(id: Long, enabled: Boolean) = scheduleDao.setEnabled(id, enabled)
+
+  override suspend fun updateExecutionState(
+    id: Long,
+    nextRunAtMillis: Long?,
+    lastTriggeredAtMillis: Long?,
+    lastExecutedWindowKey: String?,
+    timezoneId: String
+  ) = scheduleDao.updateExecutionState(
+    id = id,
+    nextRunAtMillis = nextRunAtMillis,
+    lastTriggeredAtMillis = lastTriggeredAtMillis,
+    lastExecutedWindowKey = lastExecutedWindowKey,
+    timezoneId = timezoneId
+  )
+
   override suspend fun deleteRule(id: Long) = scheduleDao.deleteById(id)
+
+  private fun ScheduleRuleEntity.toDomain(): ScheduleRuleModel {
+    val parsedNetworkMode = enumOrDefault(
+      networkMode,
+      if (requireUnmeteredWifi) ScheduleNetworkMode.WIFI_ONLY else ScheduleNetworkMode.ANY
+    )
+    return ScheduleRuleModel(
+      id = id,
+      label = label,
+      isEnabled = isEnabled,
+      scheduleType = enumOrDefault(scheduleType, ScheduleType.WEEKLY),
+      startMinuteOfDay = startMinuteOfDay,
+      endMinuteOfDay = endMinuteOfDay,
+      daysOfWeekMask = daysOfWeekMask,
+      oneTimeTriggerMillis = oneTimeTriggerMillis,
+      repeatIntervalMinutes = repeatIntervalMinutes.coerceAtLeast(15),
+      timezoneId = timezoneId.ifBlank { java.util.TimeZone.getDefault().id },
+      networkMode = parsedNetworkMode,
+      requireUnmeteredWifi = parsedNetworkMode != ScheduleNetworkMode.ANY,
+      requireCharging = requireCharging,
+      minStorageMb = minStorageMb.coerceAtLeast(0),
+      maxDailyTransferMb = maxDailyTransferMb.coerceAtLeast(0),
+      maxConcurrent = maxConcurrent.coerceIn(1, 8),
+      speedCapKbps = speedCapKbps.coerceAtLeast(0),
+      autoPauseOutsideWindow = autoPauseOutsideWindow,
+      nextRunAtMillis = nextRunAtMillis,
+      lastTriggeredAtMillis = lastTriggeredAtMillis,
+      lastExecutedWindowKey = lastExecutedWindowKey,
+      createdAtMillis = createdAtMillis
+    )
+  }
+}
+
+class AutomationRuleRepository(
+  private val automationRuleDao: AutomationRuleDao
+) : AutomationRuleRepositoryContract {
+  override val rules: Flow<List<AutomationRuleModel>> = automationRuleDao.observeAll().map { list ->
+    list.map { it.toDomain() }
+  }
+
+  override suspend fun getAll(): List<AutomationRuleModel> =
+    automationRuleDao.getAll().map { it.toDomain() }
+
+  override suspend fun getById(id: Long): AutomationRuleModel? =
+    automationRuleDao.getById(id)?.toDomain()
+
+  override suspend fun saveRule(rule: AutomationRuleModel): Long {
+    val now = System.currentTimeMillis()
+    val entity = AutomationRuleEntity(
+      id = rule.id,
+      label = rule.label.trim(),
+      isEnabled = rule.isEnabled,
+      triggerType = rule.triggerType.name,
+      linkedScheduleId = rule.linkedScheduleId,
+      networkMode = rule.networkMode.name,
+      requireCharging = rule.requireCharging,
+      pauseInBatterySaver = rule.pauseInBatterySaver,
+      minStorageMb = rule.minStorageMb.coerceAtLeast(0),
+      maxDailyTransferMb = rule.maxDailyTransferMb.coerceAtLeast(0),
+      requireActiveScheduleWindow = rule.requireActiveScheduleWindow,
+      actionType = rule.actionType.name,
+      speedCapKbps = rule.speedCapKbps.coerceAtLeast(0),
+      maxConcurrent = rule.maxConcurrent.coerceIn(0, 8),
+      lastExecutedAtMillis = rule.lastExecutedAtMillis,
+      createdAtMillis = if (rule.createdAtMillis <= 0L) now else rule.createdAtMillis,
+      updatedAtMillis = now
+    )
+    return if (rule.id == 0L) automationRuleDao.insert(entity)
+    else {
+      automationRuleDao.update(entity)
+      rule.id
+    }
+  }
+
+  override suspend fun setEnabled(id: Long, enabled: Boolean) =
+    automationRuleDao.setEnabled(id, enabled)
+
+  override suspend fun markExecuted(id: Long, executedAtMillis: Long) =
+    automationRuleDao.markExecuted(id, executedAtMillis)
+
+  override suspend fun deleteRule(id: Long) = automationRuleDao.deleteById(id)
+
+  private fun AutomationRuleEntity.toDomain() = AutomationRuleModel(
+    id = id,
+    label = label,
+    isEnabled = isEnabled,
+    triggerType = enumOrDefault(triggerType, AutomationTriggerType.SCHEDULE_WINDOW_START),
+    linkedScheduleId = linkedScheduleId,
+    networkMode = enumOrDefault(networkMode, ScheduleNetworkMode.WIFI_ONLY),
+    requireCharging = requireCharging,
+    pauseInBatterySaver = pauseInBatterySaver,
+    minStorageMb = minStorageMb.coerceAtLeast(0),
+    maxDailyTransferMb = maxDailyTransferMb.coerceAtLeast(0),
+    requireActiveScheduleWindow = requireActiveScheduleWindow,
+    actionType = enumOrDefault(actionType, AutomationActionType.START_QUEUE),
+    speedCapKbps = speedCapKbps.coerceAtLeast(0),
+    maxConcurrent = maxConcurrent.coerceIn(0, 8),
+    lastExecutedAtMillis = lastExecutedAtMillis,
+    createdAtMillis = createdAtMillis,
+    updatedAtMillis = updatedAtMillis
+  )
+}
+
+class SchedulerHistoryRepository(
+  private val schedulerHistoryDao: SchedulerHistoryDao
+) : SchedulerHistoryRepositoryContract {
+  override fun observeRecent(limit: Int): Flow<List<SchedulerExecutionEventModel>> =
+    schedulerHistoryDao.observeRecent(limit).map { list ->
+      list.map { it.toDomain() }
+    }
+
+  override suspend fun countExecutedForWindow(
+    sourceType: SchedulerEventSource,
+    sourceId: Long,
+    windowKey: String
+  ): Int = schedulerHistoryDao.countExecutedForWindow(sourceType.name, sourceId, windowKey)
+
+  override suspend fun record(event: SchedulerExecutionEventModel, retentionLimit: Int): Long {
+    val id = schedulerHistoryDao.insert(
+      SchedulerExecutionEventEntity(
+        id = event.id,
+        sourceType = event.sourceType.name,
+        sourceId = event.sourceId,
+        sourceLabel = event.sourceLabel,
+        eventType = event.eventType.name,
+        windowKey = event.windowKey,
+        outcome = event.outcome.name,
+        detail = event.detail,
+        executedAtMillis = event.executedAtMillis
+      )
+    )
+    if (retentionLimit > 0) {
+      schedulerHistoryDao.trimToLimit(retentionLimit)
+    }
+    return id
+  }
+
+  override suspend fun clearAll() = schedulerHistoryDao.clearAll()
+
+  private fun SchedulerExecutionEventEntity.toDomain() = SchedulerExecutionEventModel(
+    id = id,
+    sourceType = enumOrDefault(sourceType, SchedulerEventSource.SCHEDULE),
+    sourceId = sourceId,
+    sourceLabel = sourceLabel,
+    eventType = enumOrDefault(eventType, SchedulerEventType.TRIGGERED),
+    windowKey = windowKey,
+    outcome = enumOrDefault(outcome, SchedulerEventOutcome.SUCCESS),
+    detail = detail,
+    executedAtMillis = executedAtMillis
+  )
 }
 
 class LogRepository(private val logDao: LogDao) : LogRepositoryContract {
@@ -793,6 +972,7 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
       globalMaxChunkRequests = map[KEY_GLOBAL_MAX_REQUESTS]?.toIntOrNull()?.coerceIn(2, 32) ?: 8,
       globalSpeedLimitKbps = map[KEY_GLOBAL_SPEED_KBPS]?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
       retryMaxAttempts = map[KEY_RETRY_ATTEMPTS]?.toIntOrNull()?.coerceIn(0, 20) ?: 5,
+      retryIntervalSeconds = map[KEY_RETRY_INTERVAL_SEC]?.toIntOrNull()?.coerceIn(5, 3600) ?: 30,
       retryBackoffMode = map[KEY_RETRY_BACKOFF]?.let { enumOrDefault(it, RetryBackoffMode.EXPONENTIAL) }
         ?: RetryBackoffMode.EXPONENTIAL,
       logRetentionLimit = map[KEY_LOG_RETENTION]?.toIntOrNull()?.coerceIn(100, 2000) ?: 500,
@@ -810,6 +990,11 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
       proxyRotationDataMb = map[KEY_ROTATE_DATA_MB]?.toIntOrNull()?.coerceIn(0, 100_000) ?: 0,
       proxyCooldownSeconds = map[KEY_COOLDOWN_SEC]?.toIntOrNull()?.coerceIn(5, 300) ?: 20,
       requireWifiDefault = map[KEY_REQUIRE_WIFI]?.toBooleanStrictOrNull() ?: false,
+      maxDailyTransferMb = map[KEY_MAX_DAILY_TRANSFER_MB]?.toIntOrNull()?.coerceIn(0, 1_000_000) ?: 0,
+      minAvailableStorageMb = map[KEY_MIN_STORAGE_MB]?.toIntOrNull()?.coerceIn(0, 100_000) ?: 512,
+      pauseOnBatterySaver = map[KEY_PAUSE_BATTERY_SAVER]?.toBooleanStrictOrNull() ?: true,
+      resumeOnConnectivityRestored = map[KEY_RESUME_CONNECTIVITY]?.toBooleanStrictOrNull() ?: true,
+      enforceRestrictedHoursPause = map[KEY_ENFORCE_RESTRICTED_HOURS]?.toBooleanStrictOrNull() ?: true,
       duplicatePolicy = map[KEY_DUPLICATE_POLICY]?.let { enumOrDefault(it, DuplicatePolicy.WARN) }
         ?: DuplicatePolicy.WARN,
       duplicateUseContentHash = map[KEY_DUPLICATE_HASH]?.toBooleanStrictOrNull() ?: true,
@@ -833,6 +1018,7 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
       AppSettingEntity(KEY_GLOBAL_MAX_REQUESTS, settings.globalMaxChunkRequests.toString()),
       AppSettingEntity(KEY_GLOBAL_SPEED_KBPS, settings.globalSpeedLimitKbps.toString()),
       AppSettingEntity(KEY_RETRY_ATTEMPTS, settings.retryMaxAttempts.toString()),
+      AppSettingEntity(KEY_RETRY_INTERVAL_SEC, settings.retryIntervalSeconds.coerceIn(5, 3600).toString()),
       AppSettingEntity(KEY_RETRY_BACKOFF, settings.retryBackoffMode.name),
       AppSettingEntity(KEY_LOG_RETENTION, settings.logRetentionLimit.toString()),
       AppSettingEntity(KEY_AUTO_FAILOVER, settings.autoFailoverProxy.toString()),
@@ -845,6 +1031,11 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
       AppSettingEntity(KEY_ROTATE_DATA_MB, settings.proxyRotationDataMb.coerceIn(0, 100_000).toString()),
       AppSettingEntity(KEY_COOLDOWN_SEC, settings.proxyCooldownSeconds.coerceIn(5, 300).toString()),
       AppSettingEntity(KEY_REQUIRE_WIFI, settings.requireWifiDefault.toString()),
+      AppSettingEntity(KEY_MAX_DAILY_TRANSFER_MB, settings.maxDailyTransferMb.coerceIn(0, 1_000_000).toString()),
+      AppSettingEntity(KEY_MIN_STORAGE_MB, settings.minAvailableStorageMb.coerceIn(0, 100_000).toString()),
+      AppSettingEntity(KEY_PAUSE_BATTERY_SAVER, settings.pauseOnBatterySaver.toString()),
+      AppSettingEntity(KEY_RESUME_CONNECTIVITY, settings.resumeOnConnectivityRestored.toString()),
+      AppSettingEntity(KEY_ENFORCE_RESTRICTED_HOURS, settings.enforceRestrictedHoursPause.toString()),
       AppSettingEntity(KEY_DUPLICATE_POLICY, settings.duplicatePolicy.name),
       AppSettingEntity(KEY_DUPLICATE_HASH, settings.duplicateUseContentHash.toString()),
       AppSettingEntity(KEY_PRIORITY_AGING_MIN, settings.priorityAgingMinutes.toString()),
@@ -869,6 +1060,7 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
     private const val KEY_GLOBAL_MAX_REQUESTS = "global_max_requests"
     private const val KEY_GLOBAL_SPEED_KBPS = "global_speed_kbps"
     private const val KEY_RETRY_ATTEMPTS = "retry_attempts"
+    private const val KEY_RETRY_INTERVAL_SEC = "retry_interval_seconds"
     private const val KEY_RETRY_BACKOFF = "retry_backoff"
     private const val KEY_LOG_RETENTION = "log_retention"
     private const val KEY_AUTO_FAILOVER = "auto_failover"
@@ -881,6 +1073,11 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
     private const val KEY_ROTATE_DATA_MB = "proxy_rotation_data_mb"
     private const val KEY_COOLDOWN_SEC = "proxy_cooldown_seconds"
     private const val KEY_REQUIRE_WIFI = "require_wifi"
+    private const val KEY_MAX_DAILY_TRANSFER_MB = "max_daily_transfer_mb"
+    private const val KEY_MIN_STORAGE_MB = "min_available_storage_mb"
+    private const val KEY_PAUSE_BATTERY_SAVER = "pause_on_battery_saver"
+    private const val KEY_RESUME_CONNECTIVITY = "resume_on_connectivity_restored"
+    private const val KEY_ENFORCE_RESTRICTED_HOURS = "enforce_restricted_hours_pause"
     private const val KEY_DUPLICATE_POLICY = "duplicate_policy"
     private const val KEY_DUPLICATE_HASH = "duplicate_use_hash"
     private const val KEY_PRIORITY_AGING_MIN = "priority_aging_minutes"

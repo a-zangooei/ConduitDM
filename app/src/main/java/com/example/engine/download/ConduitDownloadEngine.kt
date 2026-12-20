@@ -80,7 +80,8 @@ class ConduitDownloadEngine(
   private val nowMillisProvider: () -> Long = { System.currentTimeMillis() },
   private val onPostFinalizeCategoryCopy: (suspend (DownloadTaskModel, File, String?) -> String?)? = null,
   private val onActiveStateChanged: ((Boolean) -> Unit)? = null,
-  private val failoverGate: DownloadFailoverGate? = null
+  private val failoverGate: DownloadFailoverGate? = null,
+  private val onDailyBytesRecorded: (suspend () -> Unit)? = null
 ) : DownloadEngine {
 
   companion object {
@@ -95,6 +96,7 @@ class ConduitDownloadEngine(
   private val activeJobs = ConcurrentHashMap<Long, Job>()
   private val taskRateLimiters = ConcurrentHashMap<Long, TokenBucketRateLimiter>()
   private val taskConcurrencyControllers = ConcurrentHashMap<Long, DynamicConcurrencyController>()
+  private val activePolicyHolds = ConcurrentHashMap.newKeySet<String>()
   private val globalRateLimiter = TokenBucketRateLimiter(0L)
   private val maxChunkRetries = 3
   @Volatile private var isShutDown = false
@@ -437,6 +439,74 @@ class ConduitDownloadEngine(
       }
   }
 
+  override suspend fun holdByPolicy(reasonPrefix: String, reason: String) = withContext(ioDispatcher) {
+    activePolicyHolds.add(reasonPrefix)
+    val pendingOrActive = downloadRepository.getPendingOrActiveTasks()
+    var heldCount = 0
+    for (task in pendingOrActive) {
+      if (!task.hasTelegramSource) continue
+      val job = activeJobs.remove(task.id)
+      downloadRepository.updateStatus(
+        task.id,
+        DownloadStatus.PAUSED,
+        "${reasonPrefix}$reason".take(240)
+      )
+      job?.cancel()
+      withTimeoutOrNull(2_000L) { job?.join() }
+      if (job != null && task.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
+        runCatching { gateway.cancelFileDownload(task.accountId, task.telegramFileId) }
+      }
+      clearMetricsSpeed(task.id)
+      heldCount++
+    }
+    refreshActiveFlag()
+    if (heldCount > 0) {
+      logger?.info(LogTag.SCHEDULER, "Held $heldCount download(s): $reasonPrefix$reason")
+    }
+  }
+
+  override suspend fun pauseActiveByPolicy(reasonPrefix: String, reason: String) = withContext(ioDispatcher) {
+    val activeIds = activeJobs.keys.toList()
+    for (taskId in activeIds) {
+      val job = activeJobs.remove(taskId)
+      downloadRepository.updateStatus(
+        taskId,
+        DownloadStatus.PAUSED,
+        "${reasonPrefix}$reason".take(240)
+      )
+      job?.cancel()
+      withTimeoutOrNull(2_000L) { job?.join() }
+      val task = downloadRepository.getById(taskId)
+      if (task?.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
+        runCatching { gateway.cancelFileDownload(task.accountId, task.telegramFileId) }
+      }
+      clearMetricsSpeed(taskId)
+    }
+    refreshActiveFlag()
+    if (activeIds.isNotEmpty()) {
+      logger?.info(LogTag.SCHEDULER, "Paused ${activeIds.size} active download(s): $reasonPrefix$reason")
+    }
+  }
+
+  override suspend fun resumeByPolicy(reasonPrefix: String, reason: String) = withContext(ioDispatcher) {
+    activePolicyHolds.remove(reasonPrefix)
+    val allTasks = downloadRepository.tasks.first()
+    val heldTasks = allTasks.filter { task ->
+      task.hasTelegramSource &&
+        task.status == DownloadStatus.PAUSED &&
+        task.failureReason?.startsWith(reasonPrefix) == true
+    }
+    heldTasks.forEach { task ->
+      downloadRepository.updateStatus(task.id, DownloadStatus.QUEUED, null)
+    }
+    if (heldTasks.isNotEmpty()) {
+      logger?.info(LogTag.SCHEDULER, "Resumed ${heldTasks.size} policy-held download(s) ($reason).")
+    }
+    if (activePolicyHolds.isEmpty()) {
+      dispatchPendingTasks()
+    }
+  }
+
   override suspend fun shutdown() {
     isShutDown = true
     val running = activeJobs.values.toList()
@@ -458,6 +528,7 @@ class ConduitDownloadEngine(
       globalMaxRequests.set(settings.globalMaxChunkRequests.coerceIn(2, 32))
       if (settings.queuePaused) return
       if (failoverGate?.isHolding?.value == true) return
+      if (activePolicyHolds.isNotEmpty()) return
 
       val maxConcurrent = settings.maxConcurrentDownloads.coerceIn(1, 8)
       val slotsAvailable = maxConcurrent - activeJobs.size
@@ -910,7 +981,7 @@ class ConduitDownloadEngine(
   }
 
   private suspend fun recordDailyStat(bytesDelta: Long, completedDelta: Int, failedDelta: Int) {
-    val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMillisProvider()))
     val existing = statsRepository.recentDays.first().firstOrNull { it.dateIso == today }
     statsRepository.upsert(
       DailyStatModel(
@@ -920,6 +991,9 @@ class ConduitDownloadEngine(
         filesFailed = (existing?.filesFailed ?: 0) + failedDelta
       )
     )
+    if (bytesDelta > 0L) {
+      runCatching { onDailyBytesRecorded?.invoke() }
+    }
   }
 
   private suspend fun currentSettings(): AppSettings =

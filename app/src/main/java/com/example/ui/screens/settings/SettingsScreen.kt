@@ -520,6 +520,101 @@ fun SettingsScreen(
       }
     }
 
+    // Download Policies & Automation (Phase 7)
+    item {
+      SectionHeader(title = "Download Policies & Automation")
+      Spacer(modifier = Modifier.height(6.dp))
+      TelemetryCard {
+        Text("Retry interval: ${settings.retryIntervalSeconds}s", style = MaterialTheme.typography.titleSmall)
+        Slider(
+          value = settings.retryIntervalSeconds.toFloat().coerceIn(5f, 180f),
+          onValueChange = { value ->
+            val rounded = ((value.toInt() / 5) * 5).coerceIn(5, 180)
+            viewModel.updateSettings { it.copy(retryIntervalSeconds = rounded) }
+          },
+          valueRange = 5f..180f,
+          steps = 34,
+          modifier = Modifier.testTag("settings_retry_interval_slider")
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+          text = if (settings.maxDailyTransferMb <= 0) "Daily transfer limit: Unlimited"
+          else "Daily transfer limit: ${settings.maxDailyTransferMb} MB (pauses until midnight)",
+          style = MaterialTheme.typography.titleSmall
+        )
+        Slider(
+          value = (settings.maxDailyTransferMb / 250).toFloat().coerceIn(0f, 40f),
+          onValueChange = { step ->
+            val mb = (step.toInt() * 250).coerceIn(0, 10_000)
+            viewModel.updateSettings { it.copy(maxDailyTransferMb = mb) }
+          },
+          valueRange = 0f..40f,
+          steps = 39,
+          modifier = Modifier.testTag("settings_daily_limit_slider")
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text("Minimum free storage: ${settings.minAvailableStorageMb} MB", style = MaterialTheme.typography.titleSmall)
+        Slider(
+          value = (settings.minAvailableStorageMb / 128).toFloat().coerceIn(1f, 32f),
+          onValueChange = { step ->
+            val mb = (step.toInt() * 128).coerceIn(128, 4096)
+            viewModel.updateSettings { it.copy(minAvailableStorageMb = mb) }
+          },
+          valueRange = 1f..32f,
+          steps = 30,
+          modifier = Modifier.testTag("settings_min_storage_slider")
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Pause on Battery Saver", style = MaterialTheme.typography.bodyMedium)
+            Text("Hold active/queued downloads when power saving turns on", style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)
+          }
+          Switch(
+            checked = settings.pauseOnBatterySaver,
+            onCheckedChange = { enabled -> viewModel.updateSettings { it.copy(pauseOnBatterySaver = enabled) } },
+            modifier = Modifier.testTag("settings_battery_saver_switch")
+          )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Resume when connectivity returns", style = MaterialTheme.typography.bodyMedium)
+            Text("Auto-resume policy-held downloads once network conditions match", style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)
+          }
+          Switch(
+            checked = settings.resumeOnConnectivityRestored,
+            onCheckedChange = { enabled -> viewModel.updateSettings { it.copy(resumeOnConnectivityRestored = enabled) } },
+            modifier = Modifier.testTag("settings_resume_connectivity_switch")
+          )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Pause during restricted hours", style = MaterialTheme.typography.bodyMedium)
+            Text("Respect each schedule's auto-pause outside window toggle", style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)
+          }
+          Switch(
+            checked = settings.enforceRestrictedHoursPause,
+            onCheckedChange = { enabled -> viewModel.updateSettings { it.copy(enforceRestrictedHoursPause = enabled) } },
+            modifier = Modifier.testTag("settings_restricted_hours_switch")
+          )
+        }
+      }
+    }
+
     // Network & Logging
     item {
       SectionHeader(title = "Network & Retention")

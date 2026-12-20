@@ -7,11 +7,11 @@ Conduit DM keeps a single fast-building `:app` Gradle module optimized for AGP 9
 | Conceptual Module | Package Boundary | Responsibility |
 | --- | --- | --- |
 | `app` | `com.example` | `ConduitApplication`, `AppContainer` DI root, `MainActivity`, adaptive navigation shell |
-| `core` | `com.example.domain.*` | Domain models (`ProxyFailoverState`, `ProxyHealthEventModel`, `TwoStageProbeResult`, download/auth/proxy models), `ProxySelectorEngine`, `RotationPolicyEvaluator`, `ChunkPlanner`, `FairQueueScheduler`, `DuplicateDetector`, `ProxyConfigCodec`, `SingBoxConfigBuilder`, `RepositoryInterfaces`, `EngineContracts` (`DownloadFailoverGate`) |
-| `core-database` | `com.example.data.local`, `com.example.data.repository` | Room `ConduitDatabase` (**v7** with `MIGRATION_1_2` through `MIGRATION_6_7`), 11 entities (`proxy_health_events` added in v7), reactive `Flow` DAOs, repository implementations |
-| `core-network` | `com.example.engine`, `com.example.monitoring` | `TdlibEngineManager`, `TdlibRealTransport` (`org.drinkless.tdlib.Client` + TDLib proxy APIs), `SessionKeyManager`, `TelegramSessionReducer`, `TcpProxyProbe` (DNS + TCP timeout classification), `CompositeProxyEngine` (two-stage probe), `NetworkMonitor` |
-| `proxy-tunnel-engine` | `com.example.engine.proxy` | `IntelligentProxyCoordinator` (health monitor, 7-step failover pipeline, `DownloadFailoverGate`, `ProxyRouteActivator`), `SingBoxTunnelEngine`, `ConduitVpnService` (`VpnService`, `libbox` `CommandServer`, `protect(fd)`), `VpnBuilderConfigurator`, `SubscriptionFetcher` (HTTPS-only), `QrCodeDecoder` |
-| `download-engine` | `com.example.engine.download`, `com.example.service` | `ConduitDownloadEngine` (`failoverGate` hold/resume/error integration, fair age-boosted queue, global request cap, live speed/chunk controls), `TelegramFileGateway`, `TokenBucketRateLimiter`, `DynamicConcurrencyController`, `FileFinalizer`, `DownloadForegroundService`, `DownloadRecoveryWorker` |
+| `core` | `com.example.domain.*` | Domain models (`ScheduleType`, `AutomationRuleModel`, `SchedulerExecutionEventModel`, `ProxyFailoverState`, etc.), `ScheduleCalculator`, `ProxySelectorEngine`, `RotationPolicyEvaluator`, `ChunkPlanner`, `FairQueueScheduler`, `DuplicateDetector`, `ProxyConfigCodec`, `SingBoxConfigBuilder`, `RepositoryInterfaces`, `EngineContracts` |
+| `core-database` | `com.example.data.local`, `com.example.data.repository` | Room `ConduitDatabase` (**v8** with `MIGRATION_1_2` through `MIGRATION_7_8`), 13 entities (`automation_rules` & `scheduler_execution_history` added in v8), reactive `Flow` DAOs, repository implementations |
+| `core-network` | `com.example.engine`, `com.example.monitoring` | `TdlibEngineManager`, `TdlibRealTransport`, `SessionKeyManager`, `TelegramSessionReducer`, `TcpProxyProbe`, `CompositeProxyEngine`, `NetworkMonitor`, `BatteryStatusMonitor` |
+| `proxy-tunnel-engine` | `com.example.engine.proxy` | `IntelligentProxyCoordinator`, `SingBoxTunnelEngine`, `ConduitVpnService`, `VpnBuilderConfigurator`, `SubscriptionFetcher`, `QrCodeDecoder` |
+| `download-engine` | `com.example.engine.download`, `com.example.engine.scheduler`, `com.example.service` | `ConduitDownloadEngine` (`failoverGate` + policy holds), `DownloadAutomationCoordinator`, `TelegramFileGateway`, `TokenBucketRateLimiter`, `DynamicConcurrencyController`, `FileFinalizer`, `DownloadForegroundService`, `DownloadRecoveryWorker`, `ScheduledDownloadWorker`, `ScheduleSystemBroadcastReceiver` |
 | `core-storage` | `com.example.storage` | `StorageProvider`, `StorageMonitor`, `DownloadsExporter`, `FileActionsHelper` (`FileProvider` open/share, streaming SAF copy) |
 | `core-security` | `com.example.security` | `SecretCipher`, Android Keystore AES-256-GCM `CredentialVault`, expanded `LogRedactor` |
 | `core-logging` | `com.example.monitoring.ConduitLogger` | Automatically redacted asynchronous structured logger persisting to Room with retention trimming |
@@ -19,7 +19,7 @@ Conduit DM keeps a single fast-building `:app` Gradle module optimized for AGP 9
 | `feature-downloads` | `com.example.ui.screens.downloads` | `AddTelegramDownloadDialog`, queue controls, category filter & reorder, duplicate warning, `DownloadDetailsSheet`, `ChunkProgressStrip` |
 | `feature-accounts` | `com.example.ui.screens.accounts` | Encrypted API ID/Hash profiles, isolated multi-account cards, `TelegramAuthDialog` |
 | `feature-proxies` | `com.example.ui.screens.proxies` | `IntelligentFailoverBanner` (phase pill, `TG OK`/`PROXY ONLY`, manual Rotate, strategy selector), Telegram proxies & embedded tunnels, `ProxyHealthHistoryDialog`, Add/Edit/Import/Export/TunnelNetwork dialogs |
-| `feature-scheduler` | `com.example.ui.screens.scheduler` | Recurring/overnight windows, Wi-Fi/charging constraints, speed caps |
+| `feature-scheduler` | `com.example.ui.screens.scheduler` | `Schedules` / `Rules` / `History` tabs, `ScheduleEditorDialog`, `AutomationRuleEditorDialog`, live next-run & device conditions |
 | `feature-files` | `com.example.ui.screens.files` | Searchable category/partial file browser, `FileProvider` Open & Share, orphaned `.part` cleanup, export to `Downloads/ConduitDM/` |
 | `feature-statistics` | `com.example.ui.screens.statistics` | DB-derived download totals, smoothed RTT bars (`REACHABLE` + `TELEGRAM_VERIFIED`), proxy success rate / bytes / uptime metrics, proxy health & failure history |
 | `feature-logs` | `com.example.ui.screens.logs` | Filterable, redacted diagnostic stream with clipboard snapshot export |
@@ -55,16 +55,18 @@ Conduit DM keeps a single fast-building `:app` Gradle module optimized for AGP 9
            (Existing TCP/MTProto sockets never migrate mid-stream)
 ```
 
-## Room Schema Overview (v7)
+## Room Schema Overview (v8)
 
 1. `api_profiles` — Reusable Telegram API ID & Keystore-encrypted API Hash metadata.
 2. `accounts` — Multi-account isolation slots referencing `api_profiles(id)` (`ON DELETE SET NULL`), extended in `MIGRATION_2_3`.
 3. `downloads` — Persistent tasks, status, priority, chunk limit, speed cap, retry counts, checksum; extended in `MIGRATION_3_4` and `MIGRATION_4_5`.
 4. `download_chunks` — Byte-range chunk tracking (`taskId`, `chunkIndex` composite PK, `ON DELETE CASCADE`); extended in `MIGRATION_3_4`.
 5. `download_history` — Completed/finalized download history records (added in `MIGRATION_1_2`).
-6. `proxies` — Proxy/tunnel endpoint profiles with encrypted configs, Phase 5 columns (`MIGRATION_5_6`), and Phase 6 telemetry columns (`MIGRATION_6_7`: `totalConnections`, `successfulConnections`, `failedConnections`, `consecutiveTimeouts`, `averageLatencyMs`, `latencySamplesCount`, `totalTransferredBytes`, `totalUptimeMillis`, `lastConnectedAtMillis`, `lastFailureKind`).
-7. `proxy_health_events` — Timestamped probe, failure, switch, rotation, and recovery audit log (`ON DELETE CASCADE` on `proxies(id)`, indexed on `proxyId` and `timestampMillis`; added in `MIGRATION_6_7`).
-8. `schedules` — Time-of-day windows, day-of-week bitmask, Wi-Fi/charging flags, concurrency & speed caps.
-9. `logs` — Redacted structured diagnostic entries indexed by timestamp, severity, and tag.
-10. `stats_daily` — Real daily bytes/completed/failed rollups.
-11. `app_settings` — Typed key-value configuration persistence (Download/Queue, SAF URIs, Tunnel DNS/IPv6/MTU, and Phase 6 failover/rotation policy keys).
+6. `proxies` — Proxy/tunnel endpoint profiles with encrypted configs, Phase 5 columns (`MIGRATION_5_6`), and Phase 6 telemetry columns (`MIGRATION_6_7`).
+7. `proxy_health_events` — Timestamped probe, failure, switch, rotation, and recovery audit log (`ON DELETE CASCADE` on `proxies(id)`, added in `MIGRATION_6_7`).
+8. `schedules` — One-time/daily/weekly/repeating schedules, timezone ID, network/charging/storage/daily-cap conditions, `nextRunAtMillis`, and `lastExecutedWindowKey` (extended in `MIGRATION_7_8`).
+9. `automation_rules` — Rule-based `Trigger -> Conditions -> Action` automation definitions (`FK linkedScheduleId -> schedules(id) ON DELETE SET NULL`, added in `MIGRATION_7_8`).
+10. `scheduler_execution_history` — Timestamped audit log of schedule runs, skipped conditions/missed windows, policy pauses, midnight resets, and rule actions (added in `MIGRATION_7_8`).
+11. `logs` — Redacted structured diagnostic entries indexed by timestamp, severity, and tag.
+12. `stats_daily` — Real daily bytes/completed/failed rollups.
+13. `app_settings` — Typed key-value configuration persistence (Download/Queue, SAF URIs, Tunnel DNS/IPv6/MTU, Phase 6 failover/rotation policies, and Phase 7 retry/daily-limit/storage/Battery-Saver/connectivity/restricted-hours policy keys).
