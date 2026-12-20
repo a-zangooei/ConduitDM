@@ -43,7 +43,7 @@ class SingBoxTunnelEngine(
   private val _readiness = MutableStateFlow(
     EngineReadiness(
       name = "Embedded Tunnel Engine (libbox)",
-      phaseLabel = "Phase 5 Active",
+      phaseLabel = "Operational",
       isOperational = true,
       summary = "Bundled libbox $libboxVersion (16 KB aligned) supporting VLESS, VMess, Shadowsocks, Trojan, Hysteria2, TUIC, and WireGuard via per-app VpnService.",
       licenseNote = "GNU GPLv3 copyleft (net.clever-vpn:libbox-android:2.1.6)"

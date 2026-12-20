@@ -110,7 +110,7 @@ class ConduitDownloadEngine(
   private val _readiness = MutableStateFlow(
     EngineReadiness(
       name = "Download Orchestrator (TDLib Chunks)",
-      phaseLabel = "Phase 4 Active",
+      phaseLabel = "Operational",
       isOperational = true,
       summary = "Aligned offset/limit TDLib chunk engine with fair age-boosted queue, global request & speed limits, category folders, and local SHA-256 verification.",
       licenseNote = "Internal Conduit DM engine (TDLib Boost 1.0)"
@@ -389,7 +389,17 @@ class ConduitDownloadEngine(
 
   override suspend fun holdForProxyFailover(reason: String) = withContext(ioDispatcher) {
     val activeIds = activeJobs.keys.toList()
+    var heldCount = 0
     activeIds.forEach { taskId ->
+      val current = downloadRepository.getById(taskId)
+      if (current == null || current.status == DownloadStatus.COMPLETED || current.status == DownloadStatus.CANCELLED || current.status == DownloadStatus.FAILED) {
+        return@forEach
+      }
+      if (current.status == DownloadStatus.VERIFYING) {
+        // Let atomic rename + markCompleted settle rather than tearing a finalized file back to PAUSED.
+        withTimeoutOrNull(2_000L) { activeJobs[taskId]?.join() }
+        return@forEach
+      }
       val job = activeJobs.remove(taskId)
       downloadRepository.updateStatus(
         taskId,
@@ -403,12 +413,13 @@ class ConduitDownloadEngine(
         runCatching { gateway.cancelFileDownload(task.accountId, task.telegramFileId) }
       }
       clearMetricsSpeed(taskId)
+      heldCount++
     }
     refreshActiveFlag()
-    if (activeIds.isNotEmpty()) {
+    if (heldCount > 0) {
       logger?.info(
         LogTag.DOWNLOAD,
-        "Held ${activeIds.size} active transfer(s) during proxy failover ($reason); completed chunks preserved."
+        "Held $heldCount active transfer(s) during proxy failover ($reason); completed chunks preserved."
       )
     }
   }
@@ -759,9 +770,15 @@ class ConduitDownloadEngine(
       }
 
       // 6. Verify chunk range continuity, exact size, compute local SHA-256, atomic rename
+      currentCoroutineContext().ensureActive()
       downloadRepository.updateStatus(taskId, DownloadStatus.VERIFYING, null)
       val finalChunks = downloadRepository.getChunksForTask(taskId)
-      when (val check = FileFinalizer.verifyAndFinalize(partFile, finalFile, task.totalBytes, finalChunks)) {
+      val sourceForVerify = if ((!partFile.exists() || partFile.length() == 0L) && finalFile.exists() && finalFile.length() == task.totalBytes) {
+        finalFile
+      } else {
+        partFile
+      }
+      when (val check = FileFinalizer.verifyAndFinalize(sourceForVerify, finalFile, task.totalBytes, finalChunks)) {
         is IntegrityVerificationResult.Verified -> {
           val finalDuration = (System.currentTimeMillis() - startMillis).coerceAtLeast(1L)
           val finalAvgBps = (sessionWritten.get() * 1000L) / finalDuration

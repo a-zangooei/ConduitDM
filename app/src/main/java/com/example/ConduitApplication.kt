@@ -287,8 +287,8 @@ class ConduitApplication : Application() {
       category = com.example.domain.model.LogCategory.APPLICATION,
       component = "ConduitApplication",
       event = "app_initialized",
-      message = "Conduit DM Phase 8 initialized (TDLib 1.8.72, libbox 2.1.6, DB v9, structured logging & notifications active).",
-      diagnosticContext = "dbVersion=9, phase=8"
+      message = "Conduit DM initialized (version=${BuildConfig.VERSION_NAME}, versionCode=${BuildConfig.VERSION_CODE}, TDLib 1.8.72, libbox 2.1.6, DB v9).",
+      diagnosticContext = "version=${BuildConfig.VERSION_NAME}, versionCode=${BuildConfig.VERSION_CODE}, dbVersion=9"
     )
     container.restoreSessionsAsync()
     container.reconcileDownloadsAsync()

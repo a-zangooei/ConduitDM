@@ -155,7 +155,7 @@ fun DashboardScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
               StatusPill(
-                text = "PHASE 8 · MONITORING",
+                text = "LIVE · MONITORING",
                 tone = PillTone.PRIMARY,
                 showDot = true
               )

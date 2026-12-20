@@ -219,7 +219,7 @@ fun DownloadsScreen(
           else -> "Fair age-boosted queue with persistent order, category subfolders, duplicate guard, and live per-task limits."
         }
         PhaseNoticeBanner(
-          badge = if (isQueuePaused) "QUEUE PAUSED" else "PHASE 4 · QUEUE MANAGER",
+          badge = if (isQueuePaused) "QUEUE PAUSED" else "QUEUE MANAGER",
           message = bannerMessage
         )
       }

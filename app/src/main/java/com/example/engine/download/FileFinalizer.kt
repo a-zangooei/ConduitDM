@@ -51,25 +51,30 @@ object FileFinalizer {
       )
     }
 
-    destinationFile.parentFile?.mkdirs()
-    val moved = runCatching {
-      try {
-        Files.move(
-          partFile.toPath(),
-          destinationFile.toPath(),
-          StandardCopyOption.ATOMIC_MOVE,
-          StandardCopyOption.REPLACE_EXISTING
-        )
-      } catch (_: AtomicMoveNotSupportedException) {
-        Files.move(
-          partFile.toPath(),
-          destinationFile.toPath(),
-          StandardCopyOption.REPLACE_EXISTING
-        )
-      }
+    val alreadyInPlace = partFile.canonicalPath == destinationFile.canonicalPath
+    val moved = if (alreadyInPlace) {
       true
-    }.getOrElse {
-      partFile.renameTo(destinationFile)
+    } else {
+      destinationFile.parentFile?.mkdirs()
+      runCatching {
+        try {
+          Files.move(
+            partFile.toPath(),
+            destinationFile.toPath(),
+            StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING
+          )
+        } catch (_: AtomicMoveNotSupportedException) {
+          Files.move(
+            partFile.toPath(),
+            destinationFile.toPath(),
+            StandardCopyOption.REPLACE_EXISTING
+          )
+        }
+        true
+      }.getOrElse {
+        partFile.renameTo(destinationFile)
+      }
     }
 
     if (!moved || !destinationFile.exists()) {

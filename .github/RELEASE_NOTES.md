@@ -1,20 +1,23 @@
 ## ✨ What's New in Conduit DM
 
-This release includes **Phase 1 – Phase 6**, delivering high-performance multi-part Telegram downloads, an embedded proxy/tunnel engine, and intelligent automatic proxy failover:
+This **Release Candidate (pending physical-device QA)** brings together **Phases 1 – 9**, delivering a multi-part Telegram download manager, embedded proxy/tunnel engine, intelligent failover, scheduling automation, structured monitoring, and R8-hardened multi-ABI release packaging:
 
-- **Intelligent Proxy Management & Automatic Failover (Phase 6):**
-  - Two-stage health monitoring distinguishing proxy/DNS/timeout reachability from real Telegram connectivity (`TELEGRAM_VERIFIED` vs `TELEGRAM_UNREACHABLE`).
-  - Multi-sample proxy scoring (`AUTO_BEST`, `LOWEST_LATENCY`, `HIGHEST_RELIABILITY`, `MANUAL_PRIORITY`, `PREFERRED_GROUP`) with anti-flap cooldowns and configurable rotation policies.
-  - 7-step failover with `DownloadFailoverGate` recovery preserving completed chunks on disk, optional fallback to consented `libbox` tunnels, and automatic resume of incomplete transfers without duplicate writes.
-- **Multi-Part TDLib Download Engine:** Persistent queue ordering, fair non-starving priority scheduling, global and per-file speed limits, automatic file classification, and reliable duplicate detection.
-- **Embedded Proxy & Tunnel Engine:**
-  - Direct Telegram proxies (`MTProto`, `SOCKS5`, `HTTP`, `HTTPS`).
-  - Embedded `libbox` (`sing-box`) tunnel supporting `VLESS`, `VMess`, `Shadowsocks`, `Trojan`, `Hysteria2`, `TUIC`, and `WireGuard`.
-  - Dedicated `VpnService` scoped to Conduit DM traffic by default, dual-stack IPv4/IPv6 support, configurable DNS/MTU, and config import from clipboard, files, Photo Picker QR images, and HTTPS subscriptions.
-- **File Management & Security:** Android Keystore secret encryption, safe orphaned `.part` cleanup, and secure sharing via `FileProvider`.
+- **Multi-Account TDLib Engine & Auth:** Phone, QR code, and 2FA authentication with per-account Keystore-encrypted session databases under `noBackupFilesDir`.
+- **Multi-Part Download Engine & Queue Manager:** Aligned TDLib chunk transfers, persistent fair age-boosted queue order, global and per-file speed limits, category subfolders, duplicate detection, and local SHA-256 verification.
+- **Embedded Proxy & Tunnel Engine + Intelligent Failover:** Direct Telegram proxies (`MTProto`, `SOCKS5`, `HTTP`, `HTTPS`) and embedded `libbox` (`sing-box`) tunnel (`VLESS`, `VMess`, `Shadowsocks`, `Trojan`, `Hysteria2`, `TUIC`, `WireGuard`) via per-app `VpnService`, two-stage health checks, anti-flap scoring, and `DownloadFailoverGate` recovery preserving completed chunks.
+- **Scheduling & Automation:** One-time, daily, weekly, and repeating schedules backed by deferrable `WorkManager`, reboot/timezone reconciliation, network/charging/Battery Saver/storage/daily-quota policies, automation rules, and execution history.
+- **UI/UX, Logging & Monitoring:** Material 3 light/dark themes with accent presets and dynamic color, real-time dashboard, transfer statistics with range bar charts, structured category logging with automatic secret redaction and `.log`/`.json` export, and granular notification controls.
+- **Release Hardening & Packaging:** CI-driven versioning (no hardcoded release versions), R8 shrinking with strict JNI keep rules, hardened HTTPS subscription SSRF filtering, and scrubbed tunnel error messages.
+
+### Release Artifacts (Install Guide)
+
+- **Universal APK (`*-universal.apk`):** Works on all supported Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`).
+- **Per-ABI APKs:** Smaller device-specific installers (`arm64-v8a` for most modern phones, `armeabi-v7a` for older 32-bit devices, `x86_64` / `x86` for emulators).
+- **Android App Bundle (`*.aab`):** Signed bundle artifact for Play-style distribution.
 
 ### Requirements & Upgrade Notes
 
 - **Minimum Android Version:** Android 8.0 (API 26) or higher.
-- **Release Signing:** Official release APKs are signed with Conduit DM's official release signing key. If you previously installed a debug build or a build signed with a different key, uninstall the previous version before installing this release.
+- **Status:** Release Candidate — pending physical-device QA for live Telegram login, VPN/tunnel routing, Doze/reboot scheduling, and notification checks.
+- **Release Signing:** Official release artifacts are signed with Conduit DM's release signing key. Uninstall any debug build or build signed with a different key before installing.
 - **License:** Distributed under the **GNU GPLv3** license.

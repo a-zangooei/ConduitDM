@@ -216,7 +216,7 @@ jobs:
 
           echo "KEYSTORE_PATH=${keystore_file}" >> "$GITHUB_ENV"
 
-      - name: Assemble Release APK
+      - name: Assemble Release APKs (Universal + Per-ABI)
         shell: bash
         env:
           VERSION_CODE: ${{ needs.verify.outputs.version_code }}
@@ -230,6 +230,22 @@ jobs:
           ./gradlew :app:assembleRelease \
             -PversionCode="$VERSION_CODE" \
             -PversionName="$VERSION_NAME" \
+            -PenableAbiSplits=true \
+            --no-daemon --stacktrace
+
+      - name: Bundle Release AAB
+        shell: bash
+        env:
+          VERSION_CODE: ${{ needs.verify.outputs.version_code }}
+          VERSION_NAME: ${{ needs.verify.outputs.version_name }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ./gradlew :app:bundleRelease \
+            -PversionCode="$VERSION_CODE" \
+            -PversionName="$VERSION_NAME" \
+            -PenableAbiSplits=false \
             --no-daemon --stacktrace
 
       - name: Securely delete temporary keystore
@@ -240,7 +256,7 @@ jobs:
             shred -u "$KEYSTORE_PATH" 2>/dev/null || rm -f "$KEYSTORE_PATH"
           fi
 
-      - name: Verify APK signature and package release assets
+      - name: Verify signatures, native libs, and package release assets
         id: package
         shell: bash
         env:
@@ -251,9 +267,25 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          src_apk="app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$src_apk" ]; then
-            echo "::error::Output APK not found at $src_apk."
+          apk_dir="app/build/outputs/apk/release"
+          src_aab="app/build/outputs/bundle/release/app-release.aab"
+
+          declare -A APK_MAP=(
+            ["universal"]="${apk_dir}/app-universal-release.apk"
+            ["arm64-v8a"]="${apk_dir}/app-arm64-v8a-release.apk"
+            ["armeabi-v7a"]="${apk_dir}/app-armeabi-v7a-release.apk"
+            ["x86_64"]="${apk_dir}/app-x86_64-release.apk"
+            ["x86"]="${apk_dir}/app-x86-release.apk"
+          )
+
+          for abi in universal arm64-v8a armeabi-v7a x86_64 x86; do
+            if [ ! -f "${APK_MAP[$abi]}" ]; then
+              echo "::error::Expected APK not found: ${APK_MAP[$abi]}"
+              exit 1
+            fi
+          done
+          if [ ! -f "$src_aab" ]; then
+            echo "::error::Expected AAB not found: $src_aab"
             exit 1
           fi
 
@@ -263,46 +295,122 @@ jobs:
             exit 1
           fi
 
-          verify_output="$("$apksigner_bin" verify --print-certs --verbose "$src_apk")"
-          echo "$verify_output"
-
-          if printf '%s' "$verify_output" | grep -qi "Android Debug"; then
-            echo "::error::Release APK is signed with the Android Debug key; aborting release."
-            exit 1
-          fi
-
-          cert_sha256="$(printf '%s\n' "$verify_output" | sed -n 's/.*certificate SHA-256 digest:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]')"
-          if [ -z "$cert_sha256" ]; then
-            echo "::error::Unable to extract signing certificate SHA-256 fingerprint."
-            exit 1
-          fi
-
-          apk_name="ConduitDM-${RELEASE_TAG}-release.apk"
           mkdir -p dist
-          cp "$src_apk" "dist/${apk_name}"
+          expected_cert_sha256=""
+
+          for abi in universal arm64-v8a armeabi-v7a x86_64 x86; do
+            src_apk="${APK_MAP[$abi]}"
+            verify_output="$("$apksigner_bin" verify --print-certs --verbose "$src_apk")"
+            echo "=== apksigner verify (${abi}) ==="
+            echo "$verify_output"
+
+            if printf '%s' "$verify_output" | grep -qi "Android Debug"; then
+              echo "::error::${abi} APK is signed with the Android Debug key; aborting release."
+              exit 1
+            fi
+
+            cert_sha256="$(printf '%s\n' "$verify_output" | sed -n 's/.*certificate SHA-256 digest:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+            if [ -z "$cert_sha256" ]; then
+              echo "::error::Unable to extract signing certificate SHA-256 fingerprint for ${abi} APK."
+              exit 1
+            fi
+            if [ -z "$expected_cert_sha256" ]; then
+              expected_cert_sha256="$cert_sha256"
+            elif [ "$cert_sha256" != "$expected_cert_sha256" ]; then
+              echo "::error::Signing certificate mismatch on ${abi} APK."
+              exit 1
+            fi
+
+            cp "$src_apk" "dist/ConduitDM-${RELEASE_TAG}-${abi}.apk"
+          done
+
+          echo "=== Verifying bundled native libraries inside universal APK ==="
+          python3 - <<'PY' "dist/ConduitDM-${RELEASE_TAG}-universal.apk"
+          import sys
+          import zipfile
+
+          apk_path = sys.argv[1]
+          abis = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"]
+          required = ["libbox.so", "libtdjni.so"]
+          with zipfile.ZipFile(apk_path, "r") as zf:
+              names = set(zf.namelist())
+          missing = [
+              f"lib/{abi}/{lib}"
+              for abi in abis
+              for lib in required
+              if f"lib/{abi}/{lib}" not in names
+          ]
+          if missing:
+              raise SystemExit(f"Missing native libraries in universal APK: {', '.join(missing)}")
+          print("Verified libbox.so and libtdjni.so for all 4 ABIs in universal APK.")
+          PY
+
+          echo "=== jarsigner verify (AAB) ==="
+          jarsigner -verify -strict "$src_aab"
+          aab_cert_output="$(keytool -printcert -jarfile "$src_aab")"
+          if printf '%s' "$aab_cert_output" | grep -qi "Android Debug"; then
+            echo "::error::Release AAB is signed with the Android Debug key; aborting release."
+            exit 1
+          fi
+          aab_cert_sha256="$(printf '%s\n' "$aab_cert_output" | sed -n 's/.*SHA256:[[:space:]]*//p' | head -n 1 | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if [ -n "$aab_cert_sha256" ] && [ "$aab_cert_sha256" != "$expected_cert_sha256" ]; then
+            echo "::error::Signing certificate mismatch between AAB (${aab_cert_sha256}) and APKs (${expected_cert_sha256})."
+            exit 1
+          fi
+          cp "$src_aab" "dist/ConduitDM-${RELEASE_TAG}.aab"
 
           (
             cd dist
-            sha256sum "$apk_name" > SHA256SUMS.txt
+            sha256sum \
+              "ConduitDM-${RELEASE_TAG}-universal.apk" \
+              "ConduitDM-${RELEASE_TAG}-arm64-v8a.apk" \
+              "ConduitDM-${RELEASE_TAG}-armeabi-v7a.apk" \
+              "ConduitDM-${RELEASE_TAG}-x86_64.apk" \
+              "ConduitDM-${RELEASE_TAG}-x86.apk" \
+              "ConduitDM-${RELEASE_TAG}.aab" \
+              > SHA256SUMS.txt
           )
-          apk_sha256="$(awk '{print $1}' dist/SHA256SUMS.txt)"
-          apk_size="$(du -h "dist/${apk_name}" | awk '{print $1}')"
 
-          python3 - <<'PY' "$apk_name" "$apk_sha256" "$cert_sha256"
+          python3 - <<'PY' "$expected_cert_sha256"
+          import hashlib
           import json
           import os
           import sys
 
+          tag = os.environ["RELEASE_TAG"]
+          entries = [
+              (f"ConduitDM-{tag}-universal.apk", "apk", "universal"),
+              (f"ConduitDM-{tag}-arm64-v8a.apk", "apk", "arm64-v8a"),
+              (f"ConduitDM-{tag}-armeabi-v7a.apk", "apk", "armeabi-v7a"),
+              (f"ConduitDM-{tag}-x86_64.apk", "apk", "x86_64"),
+              (f"ConduitDM-{tag}-x86.apk", "apk", "x86"),
+              (f"ConduitDM-{tag}.aab", "aab", "bundle"),
+          ]
+          artifacts = []
+          for name, kind, abi in entries:
+              path = os.path.join("dist", name)
+              h = hashlib.sha256()
+              with open(path, "rb") as fh:
+                  for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                      h.update(chunk)
+              artifacts.append({
+                  "name": name,
+                  "type": kind,
+                  "abi": abi,
+                  "sizeBytes": os.path.getsize(path),
+                  "sha256": h.hexdigest(),
+              })
+
           metadata = {
               "appName": "Conduit DM",
               "applicationId": "com.aistudio.conduitdm.kxvptr",
-              "tag": os.environ["RELEASE_TAG"],
+              "tag": tag,
               "versionName": os.environ["VERSION_NAME"],
               "versionCode": int(os.environ["VERSION_CODE"]),
               "commitSha": os.environ["COMMIT_SHA"],
-              "apkName": sys.argv[1],
-              "apkSha256": sys.argv[2],
-              "certificateSha256": sys.argv[3],
+              "r8Enabled": True,
+              "certificateSha256": sys.argv[1],
+              "artifacts": artifacts,
               "license": "GPL-3.0-or-later",
           }
           with open("dist/release-metadata.json", "w", encoding="utf-8") as fh:
@@ -311,28 +419,35 @@ jobs:
           PY
 
           cp .github/RELEASE_NOTES.md dist/release-body.md
-          cat >> dist/release-body.md <<EOF
-
-          ---
-
-          ### Technical Details & Verification
-
-          - **Direct APK Download:** https://github.com/${REPOSITORY}/releases/download/${RELEASE_TAG}/${apk_name}
-          - **Filename:** \`${apk_name}\`
-          - **Version:** \`${VERSION_NAME}\` (versionCode \`${VERSION_CODE}\`)
-          - **File Size:** \`${apk_size}\`
-          - **Commit SHA:** \`${COMMIT_SHA}\`
-          - **APK SHA-256:** \`${apk_sha256}\`
-          - **Signing Certificate SHA-256:** \`${cert_sha256}\`
-
-          Source code: https://github.com/${REPOSITORY} — License: **GNU GPLv3**
-          EOF
+          {
+            echo ""
+            echo "---"
+            echo ""
+            echo "### Release Artifacts & Verification"
+            echo ""
+            echo "- **Version:** \`${VERSION_NAME}\` (versionCode \`${VERSION_CODE}\`)"
+            echo "- **Commit SHA:** \`${COMMIT_SHA}\`"
+            echo "- **Signing Certificate SHA-256:** \`${expected_cert_sha256}\`"
+            echo ""
+            echo "| Artifact | Size | SHA-256 |"
+            echo "| :--- | :--- | :--- |"
+            for fname in \
+              "ConduitDM-${RELEASE_TAG}-universal.apk" \
+              "ConduitDM-${RELEASE_TAG}-arm64-v8a.apk" \
+              "ConduitDM-${RELEASE_TAG}-armeabi-v7a.apk" \
+              "ConduitDM-${RELEASE_TAG}-x86_64.apk" \
+              "ConduitDM-${RELEASE_TAG}-x86.apk" \
+              "ConduitDM-${RELEASE_TAG}.aab"; do
+              fsize="$(du -h "dist/${fname}" | awk '{print $1}')"
+              fsha="$(sha256sum "dist/${fname}" | awk '{print $1}')"
+              echo "| [\`${fname}\`](https://github.com/${REPOSITORY}/releases/download/${RELEASE_TAG}/${fname}) | \`${fsize}\` | \`${fsha}\` |"
+            done
+            echo ""
+            echo "Source code: https://github.com/${REPOSITORY} — License: **GNU GPLv3**"
+          } >> dist/release-body.md
 
           {
-            echo "apk_name=${apk_name}"
-            echo "apk_sha256=${apk_sha256}"
-            echo "apk_size=${apk_size}"
-            echo "cert_sha256=${cert_sha256}"
+            echo "cert_sha256=${expected_cert_sha256}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Publish to GitHub Releases
@@ -343,7 +458,12 @@ jobs:
           prerelease: ${{ needs.verify.outputs.is_prerelease == 'true' }}
           body_path: dist/release-body.md
           files: |
-            dist/ConduitDM-${{ needs.verify.outputs.release_tag }}-release.apk
+            dist/ConduitDM-${{ needs.verify.outputs.release_tag }}-universal.apk
+            dist/ConduitDM-${{ needs.verify.outputs.release_tag }}-arm64-v8a.apk
+            dist/ConduitDM-${{ needs.verify.outputs.release_tag }}-armeabi-v7a.apk
+            dist/ConduitDM-${{ needs.verify.outputs.release_tag }}-x86_64.apk
+            dist/ConduitDM-${{ needs.verify.outputs.release_tag }}-x86.apk
+            dist/ConduitDM-${{ needs.verify.outputs.release_tag }}.aab
             dist/SHA256SUMS.txt
             dist/release-metadata.json
 
@@ -364,9 +484,6 @@ jobs:
           RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
           VERSION_CODE: ${{ needs.verify.outputs.version_code }}
           VERSION_NAME: ${{ needs.verify.outputs.version_name }}
-          APK_NAME: ${{ steps.package.outputs.apk_name }}
-          APK_SHA256: ${{ steps.package.outputs.apk_sha256 }}
-          APK_SIZE: ${{ steps.package.outputs.apk_size }}
           CERT_SHA256: ${{ steps.package.outputs.cert_sha256 }}
           REPOSITORY: ${{ github.repository }}
         run: |
@@ -377,9 +494,17 @@ jobs:
             echo "| :--- | :--- |"
             echo "| Release Tag | \`${RELEASE_TAG}\` |"
             echo "| Version | \`${VERSION_NAME}\` (versionCode \`${VERSION_CODE}\`) |"
-            echo "| APK File | \`${APK_NAME:-unknown}\` |"
-            echo "| File Size | \`${APK_SIZE:-unknown}\` |"
-            echo "| APK SHA-256 | \`${APK_SHA256:-unknown}\` |"
             echo "| Certificate SHA-256 | \`${CERT_SHA256:-unknown}\` |"
             echo "| Release Page | https://github.com/${REPOSITORY}/releases/tag/${RELEASE_TAG} |"
+            echo ""
+            if [ -f dist/SHA256SUMS.txt ]; then
+              echo "### Artifact Checksums"
+              echo ""
+              echo "| File | Size | SHA-256 |"
+              echo "| :--- | :--- | :--- |"
+              while read -r sha fname; do
+                fsize="$(du -h "dist/${fname}" | awk '{print $1}')"
+                echo "| \`${fname}\` | \`${fsize}\` | \`${sha}\` |"
+              done < dist/SHA256SUMS.txt
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

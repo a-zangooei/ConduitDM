@@ -218,7 +218,7 @@ private fun ConduitAppShell(factory: ConduitViewModelFactory) {
             },
             actions = {
               StatusPill(
-                text = "P8",
+                text = if (com.example.BuildConfig.VERSION_NAME == "0.0.0-dev") "DEV" else com.example.BuildConfig.VERSION_NAME.take(10),
                 tone = PillTone.PRIMARY,
                 modifier = Modifier.padding(end = 12.dp)
               )

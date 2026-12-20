@@ -48,7 +48,12 @@
 - **Deduplicated Statistics & Notifications:** Fixed triple-counting in `StatisticsScreen` via `StatisticsAggregator`, persisted avg/peak speed metrics in `stats_daily`, added `Daily`/`Weekly`/`Monthly` Compose `Canvas` bar charts, and implemented `ConduitNotificationCoordinator` (3 channels, 7 events, `POST_NOTIFICATIONS` runtime flow, Settings toggles, throttling, redaction).
 - **Tests:** Added `ConduitMonitoringAndUiTest` (6 tests) and `MIGRATION_8_9` verification (**79 / 79 tests passing**).
 
-## Next — Release Packaging & Physical-Device QA (Planned)
-- Room `exportSchema = true` snapshot verification.
-- R8/ProGuard shrinking rules validation for TDLib & `libbox` JNI bindings and full release APK/AAB split builds.
-- Live multi-GB transfer, notification shade / SAF export, Doze/battery stress, and physical-device QA.
+## Phase 9 — Final Integration, Performance, Security & Release (Completed — RC)
+- **CI-Driven Versioning & R8 Shrinking:** Strict release version guard (zero hardcoded release versions), R8 + resource shrinking with JNI keep rules, and release-copy cleanup.
+- **Full Release Packaging Matrix:** Universal APK + 4 per-ABI APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) + AAB bundle via two-step `.github/workflows/release.yml` with `apksigner`, `jarsigner`, and `libbox.so`/`libtdjni.so` verification.
+- **Security, Performance & Documentation:** IPv6 ULA/CGNAT & `ConduitVpnService` redaction hardening, release merged manifest & 16 KB ELF audit, `ConduitReleaseReadinessTest` (**84 / 84 tests passing**), `PRIVACY.md`, `RELEASE_REPORT.md`, and refreshed `THIRD_PARTY_LICENSES.md`.
+
+## Promotion Gate — Stable GA (Pending Physical-Device QA)
+- Tagged GitHub Actions RC release verification (final compressed APK/AAB sizes & SHA-256).
+- Physical-device R8 JNI smoke tests (TDLib auth/multi-GB downloads, `libbox` VPN/failover, Doze/reboot, `POST_NOTIFICATIONS`, SAF export, CPU/battery profiling).
+- Room `exportSchema = true` snapshot tracking.

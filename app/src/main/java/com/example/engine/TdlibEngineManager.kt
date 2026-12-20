@@ -57,7 +57,7 @@ class TdlibEngineManager(
   private val _readiness = MutableStateFlow(
     EngineReadiness(
       name = "Telegram MTProto Engine (TDLib)",
-      phaseLabel = "Phase 2 Active",
+      phaseLabel = "Operational",
       isOperational = true,
       summary = "Real TDLib 1.8.72 (io.github.tdlib-android:core:0.1.6, 16 KB aligned, minSdk 26) with isolated per-account Keystore-encrypted session databases.",
       licenseNote = "Boost Software License 1.0 (TDLib)"

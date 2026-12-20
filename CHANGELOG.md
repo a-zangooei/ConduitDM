@@ -2,6 +2,21 @@
 
 All notable changes to **Conduit DM** are documented here.
 
+## [Phase 9 — Release Candidate] — 2026-12-20
+
+### Added
+- **CI-Driven Release Versioning & Guard**: Updated `app/build.gradle.kts` so release builds strictly require CI-injected `-PversionCode` / `-PversionName` (or `VERSION_CODE` / `VERSION_NAME`), keeping zero hardcoded release versions in source control while preserving a neutral `0.0.0-dev` / `1` fallback for local debug previews.
+- **R8 Shrinking & Strict JNI Keep Rules**: Enabled `isMinifyEnabled = true` and `isShrinkResources = true` in `release` with explicit keep rules for TDLib (`org.drinkless.tdlib.**`), `libbox` (`io.nekohasekai.libbox.**`), ZXing, Room, WorkManager workers, manifest components, and line-number metadata.
+- **Full Release Artifact Matrix (`release.yml`)**: Configured `-PenableAbiSplits=true` for Universal + 4 per-ABI APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) followed by a separate `:app:bundleRelease -PenableAbiSplits=false` AAB build (avoiding AGP 9.1.1 R8 resource-shrinking conflict), signature verification (`apksigner` + `jarsigner`), native library verification (`libbox.so` + `libtdjni.so`), unified `SHA256SUMS.txt`, and `release-metadata.json`.
+- **Performance, Stress & Release Audit Suite**: Added `ConduitReleaseReadinessTest` (5 tests: 1/2/4/8 chunk concurrency matrix, 50-task queue stress, failover flap stress, security/manifest/SSRF audit, cold DI timing) — **84 / 84 tests passing**.
+- **Privacy, Licenses & Final Report**: Added `PRIVACY.md` and `RELEASE_REPORT.md` (all 13 sections, honestly marked **Release Candidate — Pending Physical-Device QA**), corrected `libtdjni.so` filename in `THIRD_PARTY_LICENSES.md`, and refreshed `.github/RELEASE_NOTES.md`, `DEVELOPMENT_STATUS.md`, `BUILD.md`, `SECURITY.md`, `TESTING.md`, `ROADMAP.md`, and `README.md`.
+
+### Hardened & Fixed
+- **SSRF & Header Hardening (`SubscriptionFetcher`)**: Blocked IPv6 ULA/link-local (`fc00::/7`, `fe80::/10`) and CGNAT (`100.64.0.0/10`) hosts and replaced hardcoded `ConduitDM/1.0` `User-Agent` with `BuildConfig.VERSION_NAME`.
+- **Tunnel Error Redaction (`ConduitVpnService`)**: Scrubbed `libbox` exception text with `LogRedactor.redact(...)` before publishing `TunnelState.Error`.
+- **Release Copy Hygiene**: Replaced stale `"P8"`, `"PHASE 8"`, `"PHASE 4"`, and `"Phase 2/4/5 Active"` labels with dynamic version and `"Operational"` status labels.
+- **AGP 9.1.1 Split + Bundle Fix**: Prevented `buildReleasePreBundle` duplicate shrunk-resources failure by separating `assembleRelease` and `bundleRelease` invocations.
+
 ## [8.0.0-phase8] — 2026-12-20
 
 ### Added

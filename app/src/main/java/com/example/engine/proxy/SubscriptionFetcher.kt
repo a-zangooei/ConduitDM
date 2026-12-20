@@ -63,7 +63,7 @@ object SubscriptionFetcher {
         connectTimeout = CONNECT_TIMEOUT_MS
         readTimeout = READ_TIMEOUT_MS
         requestMethod = "GET"
-        setRequestProperty("User-Agent", "ConduitDM/1.0")
+        setRequestProperty("User-Agent", "ConduitDM/${com.example.BuildConfig.VERSION_NAME}")
         setRequestProperty("Accept", "text/plain, application/json")
       }
       try {
@@ -101,19 +101,52 @@ object SubscriptionFetcher {
   }
 
   internal fun isBlockedLocalHost(host: String): Boolean {
-    if (host == "localhost" || host.endsWith(".localhost") || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0") {
+    val normalized = host.removePrefix("[").removeSuffix("]").lowercase()
+    if (
+      normalized == "localhost" ||
+      normalized.endsWith(".localhost") ||
+      normalized == "127.0.0.1" ||
+      normalized == "::1" ||
+      normalized == "0.0.0.0" ||
+      normalized == "::"
+    ) {
       return true
     }
-    if (host.startsWith("169.254.") || host.startsWith("10.") || host.startsWith("192.168.")) {
+    if (
+      normalized.startsWith("169.254.") ||
+      normalized.startsWith("10.") ||
+      normalized.startsWith("192.168.") ||
+      normalized.startsWith("fe80:") ||
+      normalized.startsWith("fc") ||
+      normalized.startsWith("fd")
+    ) {
       return true
     }
-    if (host.startsWith("172.")) {
-      val second = host.split(".").getOrNull(1)?.toIntOrNull()
+    if (normalized.startsWith("172.")) {
+      val second = normalized.split(".").getOrNull(1)?.toIntOrNull()
       if (second != null && second in 16..31) return true
     }
+    if (normalized.startsWith("100.")) {
+      val second = normalized.split(".").getOrNull(1)?.toIntOrNull()
+      if (second != null && second in 64..127) return true
+    }
     return runCatching {
-      val addr = InetAddress.getByName(host)
-      addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress || addr.isSiteLocalAddress
+      val addr = InetAddress.getByName(normalized)
+      val bytes = addr.address
+      val isIpv6Ula = bytes.size == 16 && (bytes[0].toInt() and 0xFE) == 0xFC
+      val isIpv6LinkLocal = bytes.size == 16 &&
+        (bytes[0].toInt() and 0xFF) == 0xFE &&
+        (bytes[1].toInt() and 0xC0) == 0x80
+      val isIpv4Cgnat = bytes.size == 4 &&
+        (bytes[0].toInt() and 0xFF) == 100 &&
+        (bytes[1].toInt() and 0xFF) in 64..127
+      addr.isLoopbackAddress ||
+        addr.isAnyLocalAddress ||
+        addr.isLinkLocalAddress ||
+        addr.isSiteLocalAddress ||
+        isIpv6Ula ||
+        isIpv6LinkLocal ||
+        isIpv4Cgnat
     }.getOrDefault(false)
   }
 }

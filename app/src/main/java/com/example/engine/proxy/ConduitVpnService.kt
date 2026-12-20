@@ -15,6 +15,7 @@ import com.example.MainActivity
 import com.example.domain.model.ProxyProtocol
 import com.example.domain.model.TunnelNetworkConfig
 import com.example.domain.model.TunnelState
+import com.example.security.LogRedactor
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.ConnectionOwner
@@ -186,7 +187,8 @@ class ConduitVpnService : VpnService(), CommandServerHandler, PlatformInterface 
       val nm = getSystemService(NotificationManager::class.java)
       nm?.notify(NOTIFICATION_ID, buildNotification("Connected: $label", activeNetworkConfig))
     } catch (e: Throwable) {
-      val safeMsg = e.message?.take(160)?.ifBlank { e.javaClass.simpleName } ?: e.javaClass.simpleName
+      val rawMsg = e.message?.ifBlank { e.javaClass.simpleName } ?: e.javaClass.simpleName
+      val safeMsg = LogRedactor.redact(rawMsg).take(160)
       TunnelRuntimeBus.update(TunnelState.Error("Tunnel failed: $safeMsg", profileId))
       stopBoxResources()
       stopForegroundCompat()

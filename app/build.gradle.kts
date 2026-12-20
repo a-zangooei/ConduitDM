@@ -20,16 +20,31 @@ android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
+  val enableAbiSplits = (project.findProperty("enableAbiSplits")?.toString()?.equals("true", ignoreCase = true) == true)
+  val releaseTaskPattern = Regex("""^(?:[^-].*:)?(?:assemble|bundle|package|install|publish|sign).*Release$""")
+  val isReleaseBuildRequested = gradle.startParameter.taskNames.any { rawTask ->
+    !rawTask.startsWith("-") && !rawTask.contains('.') && releaseTaskPattern.matches(rawTask)
+  }
+  val resolvedVersionCode = project.findProperty("versionCode")?.toString()?.toIntOrNull()
+    ?: System.getenv("VERSION_CODE")?.toIntOrNull()
+  val resolvedVersionName = project.findProperty("versionName")?.toString()?.takeIf { it.isNotBlank() }
+    ?: System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }
+
+  if (isReleaseBuildRequested) {
+    require(resolvedVersionCode != null && resolvedVersionCode > 0) {
+      "Release builds require a positive versionCode via -PversionCode=<int> or VERSION_CODE env var."
+    }
+    require(!resolvedVersionName.isNullOrBlank()) {
+      "Release builds require a non-blank versionName via -PversionName=<str> or VERSION_NAME env var."
+    }
+  }
+
   defaultConfig {
     applicationId = "com.aistudio.conduitdm.kxvptr"
     minSdk = 26
     targetSdk = 37
-    versionCode = (project.findProperty("versionCode")?.toString()?.toIntOrNull()
-      ?: System.getenv("VERSION_CODE")?.toIntOrNull()
-      ?: 1)
-    versionName = (project.findProperty("versionName")?.toString()?.takeIf { it.isNotBlank() }
-      ?: System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }
-      ?: "1.0")
+    versionCode = resolvedVersionCode ?: 1
+    versionName = resolvedVersionName ?: "0.0.0-dev"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -55,7 +70,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -76,6 +92,14 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  splits {
+    abi {
+      isEnable = enableAbiSplits
+      reset()
+      include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+      isUniversalApk = true
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

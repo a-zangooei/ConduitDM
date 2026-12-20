@@ -2,11 +2,11 @@
 
 **Independent Android Telegram Download Manager** built with Kotlin, Jetpack Compose, Material 3, Room, Android Keystore, TDLib, and WorkManager.
 
-> **Current Phase:** Phase 8 — Final UI/UX, Logging and Monitoring (curated accent presets + dynamic color alongside Light/Dark/System themes; real-time Dashboard; structured logging across 9 categories with redacted `.log`/`.json` export & date/category filtering; deduplicated Statistics with Daily/Weekly/Monthly bar charts and average/peak speed tracking; 3-channel / 7-event Android notifications with Settings controls; Room DB **v9**).
+> **Current Status:** **Release Candidate — Pending Physical-Device QA** (Phase 9 complete: R8 shrinking with JNI keep rules, CI-driven dynamic versioning with zero hardcoded release versions, Universal + 4 per-ABI APKs + AAB release workflow, security/manifest/16 KB ELF audit, 84/84 passing automated tests, `PRIVACY.md`, and `RELEASE_REPORT.md`).
 >
 > **License & Scope Notice:** `net.clever-vpn:libbox-android:2.1.6` is licensed under **GNU GPLv3** (strong copyleft). Existing TCP/MTProto sockets cannot seamlessly migrate mid-connection; during failover, transfers pause cleanly while preserving completed chunks, verify Telegram connectivity on the replacement route, and auto-resume incomplete chunks. Scheduled runs use `WorkManager` and respect Doze/background limits without requesting exact alarm permissions. Locally computed SHA-256 hashes are explicitly labeled as local because Telegram does not provide a source checksum.
 
-## Key Capabilities (Phase 1 – Phase 8)
+## Key Capabilities (Phase 1 – Phase 9)
 
 - **Final UI/UX, Logging & Monitoring (Phase 8)**: Curated accent presets (`Cyan-Teal`, `Indigo`, `Emerald`, `Amber`) + dynamic color with Light/Dark/System themes, real-time Dashboard derived from live app state, structured logging across 9 categories with `component`/`event`/`errorCode`/`diagnosticContext` and redacted `.log`/`.json` SAF export + multi-select copy + custom date range filtering, deduplicated Statistics with `Daily`/`Weekly`/`Monthly` Canvas bar charts and avg/peak speed persistence, and 7-event throttled/redacted Android notifications (`POST_NOTIFICATIONS` runtime flow + Settings controls).
 
@@ -37,14 +37,16 @@
 
 ## Documentation Index
 
+- `RELEASE_REPORT.md` — Comprehensive Phase 9 Release Candidate report (all 13 sections)
+- `PRIVACY.md` — Local-only privacy policy, network traffic paths, and permissions
 - `ARCHITECTURE.md` — Layered design, failover & download recovery flows, Room v9 schema
-- `ROADMAP.md` — Phased execution plan (Phase 1 – Phase 8 complete, Release QA planned)
+- `ROADMAP.md` — Phased execution plan (Phase 1 – Phase 9 RC complete, physical-device QA gate open)
 - `CHANGELOG.md` — Version history
-- `BUILD.md` — Build requirements, `libbox` AAR size/16 KB notes, Gradle configuration
-- `TESTING.md` — Test suites (**79 / 79**), offline benchmarks, and live-test disclaimer
-- `SECURITY.md` — Keystore encryption, structured log/export/notification redaction, VPN routing scope, `protect(fd)`, subscription hardening, FGS compliance
+- `BUILD.md` — Build requirements, R8/ABI split/AAB commands, native `.so` sizes
+- `TESTING.md` — Test suites (**84 / 84**), measured offline benchmarks, and live-test disclaimer
+- `SECURITY.md` — Keystore encryption, SSRF/error/log redaction, VPN routing scope, manifest audit
 - `THIRD_PARTY_LICENSES.md` — Bundled dependency licenses (TDLib Boost 1.0, `libbox` **GNU GPLv3**, WorkManager Apache 2.0)
-- `DEVELOPMENT_STATUS.md` — Live phase progress, limitations, build/test status, and next tasks
+- `DEVELOPMENT_STATUS.md` — Live phase progress, RC readiness, limitations, build/test status, and next tasks
 
 ## انتشار نسخه (Release Signing & GitHub Actions)
 
