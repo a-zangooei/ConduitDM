@@ -2,6 +2,13 @@
 
 All notable changes to **Conduit DM** are documented here.
 
+## [6.0.1] — 2026-12-20
+
+### Fixed & Hardened (CI / Release Engineering)
+- **Offline Gradle-Cached Robolectric SDK Resolution**: Added `robolectric-android-all` (`org.robolectric:android-all-instrumented:16-robolectric-13921718-i7`) in `gradle/libs.versions.toml` and `prepareRobolectricDependencies` (`Sync` task + Configuration-Cache-safe `RobolectricOfflineArgsProvider` setting `-Drobolectric.offline=true` and `-Drobolectric.dependency.dir=...`) in `app/build.gradle.kts`. Eliminates runtime `MavenArtifactFetcher` `HttpURLConnection` `IOException` failures in GitHub Actions `ci.yml` and `release.yml`, while persisting the SDK JAR inside `actions/setup-java@v6` (`cache: gradle`).
+- **Release Workflow Signing & Notes Consistency**: Hardened mixed-case `"Upload"` alias handling across PKCS12 and JKS keystores in `.github/workflows/release.yml`, and updated `.github/RELEASE_NOTES.md` to highlight Phase 6 Intelligent Proxy Management & Automatic Failover.
+- **Documentation Sync**: Aligned `TESTING.md`, `BUILD.md`, `THIRD_PARTY_LICENSES.md`, `DEVELOPMENT_STATUS.md`, and `CHANGELOG.md` around Room v7, 63/63 verified tests, offline Robolectric caching, and unified GitHub Secrets.
+
 ## [6.0.0-phase6] — 2026-12-19
 
 ### Added

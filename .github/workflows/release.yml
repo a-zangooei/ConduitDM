@@ -1,4 +1,5 @@
 name: Release - Signed Build and Official Publish
+run-name: "Release ${{ inputs.custom_release_tag || github.ref_name }}"
 
 on:
   push:
@@ -186,7 +187,17 @@ jobs:
           # app/build.gradle.kts binds signingConfigs.release to keyAlias = "upload".
           # Normalize only the ephemeral temp keystore copy so any RELEASE_KEY_ALIAS works transparently.
           alias_lower="$(printf '%s' "$RELEASE_KEY_ALIAS" | tr '[:upper:]' '[:lower:]')"
-          if [ "$alias_lower" != "upload" ]; then
+          if [ "$alias_lower" = "upload" ]; then
+            if ! keytool -list -keystore "$keystore_file" -storepass "$RELEASE_STORE_PASSWORD" -alias upload >/dev/null 2>&1; then
+              keytool -changealias \
+                -keystore "$keystore_file" \
+                -storepass "$RELEASE_STORE_PASSWORD" \
+                -alias "$RELEASE_KEY_ALIAS" \
+                -destalias upload \
+                -keypass "$RELEASE_KEY_PASSWORD" >/dev/null 2>&1
+              echo "Normalized temporary keystore alias to 'upload' for Gradle release signing."
+            fi
+          else
             keytool -delete -keystore "$keystore_file" -storepass "$RELEASE_STORE_PASSWORD" -alias upload >/dev/null 2>&1 || true
             keytool -changealias \
               -keystore "$keystore_file" \

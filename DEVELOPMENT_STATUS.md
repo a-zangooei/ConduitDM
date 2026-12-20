@@ -2,7 +2,7 @@
 
 **Active Phase:** Phase 6 — Intelligent Proxy Management & Automatic Failover (**Completed**)  
 **Next Phase:** Phase 7 — Production Hardening & Release QA (**Planned**)  
-**Last Updated:** 2026-12-19
+**Last Updated:** 2026-12-20
 
 ## Completed Features (Phase 1 – Phase 6)
 - **Foundation (Phase 1):** Unique `applicationId` (`com.aistudio.conduitdm.kxvptr`), custom adaptive launcher icon, offline Google Fonts (`Space Grotesk`, `Inter`, `JetBrains Mono`), modular package boundaries, `StorageMonitor`, `NetworkMonitor`, `TcpProxyProbe`, `CredentialVault` (Android Keystore AES-256-GCM), `ErrorHandler`/`AppError`, and adaptive 9-screen Material 3 UI shell.
@@ -28,10 +28,10 @@
 - None identified across compilation or unit/Robolectric test suites.
 
 ## Current Build Status
-- **PASSING** — Debug APK & unit test sources compile cleanly (`compile_applet` + `./gradlew :app:testDebugUnitTest`, Kotlin 2.4.21, AGP 9.1.1, KSP 2.3.14, Room 2.7.0 **v7**, WorkManager 2.10.0, `minSdk 26`, TDLib `0.1.6`, `libbox-android 2.1.6`, ZXing `3.5.4`).
+- **PASSING** — Debug APK & unit test sources compile cleanly (`compile_applet` + `./gradlew :app:testDebugUnitTest --no-daemon --stacktrace`, Kotlin 2.4.21, AGP 9.1.1, KSP 2.3.14, Room 2.7.0 **v7**, WorkManager 2.10.0, `minSdk 26`, TDLib `0.1.6`, `libbox-android 2.1.6`, ZXing `3.5.4`). Gradle resolves and caches Robolectric's SDK 36 JAR (`robolectricRuntimeDeps`) and runs unit tests with `robolectric.offline=true` under Gradle Configuration Cache.
 
 ## Test Results
-- **PASSING** — `./gradlew :app:testDebugUnitTest --console=plain` (**63 / 63 tests passing**, `0` failures, `0` skipped):
+- **PASSING** — `./gradlew :app:testDebugUnitTest --no-daemon --stacktrace --console=plain` (**63 / 63 tests passing**, `0` failures, `0` skipped):
   - `ConduitCoreUnitTest` (6/6)
   - `ConduitDatabaseTest` (9/9 — includes `MIGRATION_1_2` through `MIGRATION_6_7` + cascade delete)
   - `ConduitDownloadEngineTest` (10/10 — includes 8 MiB offline benchmark)

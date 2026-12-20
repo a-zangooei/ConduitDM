@@ -1,7 +1,11 @@
 ## ✨ What's New in Conduit DM
 
-This release delivers Phase 5 enhancements and advanced Telegram download management:
+This release includes **Phase 1 – Phase 6**, delivering high-performance multi-part Telegram downloads, an embedded proxy/tunnel engine, and intelligent automatic proxy failover:
 
+- **Intelligent Proxy Management & Automatic Failover (Phase 6):**
+  - Two-stage health monitoring distinguishing proxy/DNS/timeout reachability from real Telegram connectivity (`TELEGRAM_VERIFIED` vs `TELEGRAM_UNREACHABLE`).
+  - Multi-sample proxy scoring (`AUTO_BEST`, `LOWEST_LATENCY`, `HIGHEST_RELIABILITY`, `MANUAL_PRIORITY`, `PREFERRED_GROUP`) with anti-flap cooldowns and configurable rotation policies.
+  - 7-step failover with `DownloadFailoverGate` recovery preserving completed chunks on disk, optional fallback to consented `libbox` tunnels, and automatic resume of incomplete transfers without duplicate writes.
 - **Multi-Part TDLib Download Engine:** Persistent queue ordering, fair non-starving priority scheduling, global and per-file speed limits, automatic file classification, and reliable duplicate detection.
 - **Embedded Proxy & Tunnel Engine:**
   - Direct Telegram proxies (`MTProto`, `SOCKS5`, `HTTP`, `HTTPS`).

@@ -36,9 +36,11 @@ Run from repository root:
 # Compile debug APK
 ./gradlew :app:assembleDebug
 
-# Run local JVM / Robolectric unit tests
-./gradlew :app:testDebugUnitTest
+# Run local JVM / Robolectric unit tests (uses Gradle-cached SDK 36 offline dir)
+./gradlew :app:testDebugUnitTest --no-daemon --stacktrace --console=plain
 ```
+
+> **CI / Offline Robolectric Resolution:** `app/build.gradle.kts` resolves `org.robolectric:android-all-instrumented:16-robolectric-13921718-i7` through Gradle (`robolectricRuntimeDeps` → `prepareRobolectricDependencies`) so `actions/setup-java@v6` (`cache: gradle`) caches the Robolectric SDK JAR automatically across both `.github/workflows/ci.yml` and `.github/workflows/release.yml`, and `Test` tasks execute offline (`-Drobolectric.offline=true`).
 
 ## Phase Notes
 

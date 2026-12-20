@@ -4,6 +4,8 @@
 
 Conduit DM uses fast local JVM unit tests and **Robolectric 4.16.1** (`@Config(sdk = [36])`) tests — never slow instrumented emulator tests.
 
+To avoid flaky runtime Maven Central downloads from Robolectric's internal `MavenArtifactFetcher` on fresh CI runners, `app/build.gradle.kts` resolves `libs.robolectric.android.all` (`16-robolectric-13921718-i7`) through Gradle (`robolectricRuntimeDeps` + `prepareRobolectricDependencies`), caches it in Gradle's module cache, and runs every `Test` task with `-Drobolectric.offline=true` and `-Drobolectric.dependency.dir=...` via a Configuration-Cache-safe `CommandLineArgumentProvider`.
+
 ## Verified Test Suites (`63 / 63` passing)
 
 | Suite | Count | Scope |
@@ -33,5 +35,9 @@ OFFLINE_BENCHMARK 8MiB elapsed=111ms throughput=72.1MB/s heapDelta=-29112KiB
 ## Running Tests
 
 ```bash
-./gradlew :app:testDebugUnitTest --console=plain
+# Run all 63 JVM & offline Robolectric tests
+./gradlew :app:testDebugUnitTest --no-daemon --stacktrace --console=plain
+
+# Optional: generate Markdown JUnit summary (also executed in ci.yml and release.yml)
+python3 scripts/parse_test_results.py --fail-on-error
 ```
