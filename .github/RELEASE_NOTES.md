@@ -12,5 +12,5 @@ This release delivers Phase 5 enhancements and advanced Telegram download manage
 ### Requirements & Upgrade Notes
 
 - **Minimum Android Version:** Android 8.0 (API 26) or higher.
-- **Release Signing:** Official release APKs are signed with the `upload` key. If you previously installed a debug build or a build signed with a different key, uninstall the previous version before installing this release.
+- **Release Signing:** Official release APKs are signed with Conduit DM's official release signing key. If you previously installed a debug build or a build signed with a different key, uninstall the previous version before installing this release.
 - **License:** Distributed under the **GNU GPLv3** license.

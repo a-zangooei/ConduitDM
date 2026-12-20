@@ -165,20 +165,40 @@ jobs:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RUNNER_TEMP_DIR: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          if [ -z "${RELEASE_KEYSTORE_BASE64:-}" ] || [ -z "${RELEASE_STORE_PASSWORD:-}" ] || [ -z "${RELEASE_KEY_PASSWORD:-}" ]; then
-            echo "::error::Secrets RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, and RELEASE_KEY_PASSWORD are required for official releases."
+          if [ -z "${RELEASE_KEYSTORE_BASE64:-}" ] || [ -z "${RELEASE_STORE_PASSWORD:-}" ] || [ -z "${RELEASE_KEY_PASSWORD:-}" ] || [ -z "${RELEASE_KEY_ALIAS:-}" ]; then
+            echo "::error::Secrets RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_PASSWORD, and RELEASE_KEY_ALIAS are required for official releases."
             exit 1
           fi
 
           keystore_file="${RUNNER_TEMP_DIR}/conduit-release-keystore.p12"
-          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$keystore_file"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n \t' | base64 -d > "$keystore_file"
           chmod 600 "$keystore_file"
 
+          if ! keytool -list -keystore "$keystore_file" -storepass "$RELEASE_STORE_PASSWORD" -alias "$RELEASE_KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error::Invalid keystore file, wrong RELEASE_STORE_PASSWORD, or missing alias '${RELEASE_KEY_ALIAS}'."
+            exit 1
+          fi
+
+          # app/build.gradle.kts binds signingConfigs.release to keyAlias = "upload".
+          # Normalize only the ephemeral temp keystore copy so any RELEASE_KEY_ALIAS works transparently.
+          alias_lower="$(printf '%s' "$RELEASE_KEY_ALIAS" | tr '[:upper:]' '[:lower:]')"
+          if [ "$alias_lower" != "upload" ]; then
+            keytool -delete -keystore "$keystore_file" -storepass "$RELEASE_STORE_PASSWORD" -alias upload >/dev/null 2>&1 || true
+            keytool -changealias \
+              -keystore "$keystore_file" \
+              -storepass "$RELEASE_STORE_PASSWORD" \
+              -alias "$RELEASE_KEY_ALIAS" \
+              -destalias upload \
+              -keypass "$RELEASE_KEY_PASSWORD" >/dev/null 2>&1
+            echo "Normalized temporary keystore alias to 'upload' for Gradle release signing."
+          fi
+
           if ! keytool -list -keystore "$keystore_file" -storepass "$RELEASE_STORE_PASSWORD" -alias upload >/dev/null 2>&1; then
-            echo "::error::Invalid keystore file or missing 'upload' alias."
+            echo "::error::Failed preparing signing key entry for Gradle release signing."
             exit 1
           fi
 

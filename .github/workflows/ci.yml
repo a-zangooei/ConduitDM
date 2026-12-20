@@ -108,7 +108,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n \t' | base64 -d > debug.keystore
             echo "Restored debug.keystore from repository secret."
           else
             echo "::warning::Secret DEBUG_KEYSTORE_BASE64 is not set; generating a temporary debug.keystore. Installed builds cannot upgrade in place across different debug keys."

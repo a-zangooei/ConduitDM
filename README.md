@@ -44,9 +44,11 @@
 
 ## انتشار نسخه (Release Signing & GitHub Actions)
 
-برای انتشار رسمی نسخهٔ امضاشده (`release.yml`)، یک کلید امضای اختصاصی با alias برابر `upload` بسازید و مقادیر آن را در **GitHub Repository Secrets** قرار دهید:
+برای انتشار رسمی نسخهٔ امضاشده (`release.yml`) و ثابت ماندن امضای بیلدهای دیباگ (`ci.yml`)، مقادیر keystore را در **GitHub Repository Secrets** قرار دهید:
 
 ### ۱. ساخت کلید امضای انتشار
+
+می‌توانید کلید را با alias دلخواه (برای نمونه `upload` یا نام مورد نظر خودتان) بسازید و همان نام را در `RELEASE_KEY_ALIAS` ثبت کنید:
 
 ```bash
 keytool -genkeypair -v -keystore release.p12 -storetype PKCS12 -alias upload -keyalg RSA -keysize 4096 -validity 10000
@@ -56,12 +58,13 @@ keytool -genkeypair -v -keystore release.p12 -storetype PKCS12 -alias upload -ke
 
 ### ۲. تبدیل به Base64 و ثبت در GitHub Secrets
 
-مقدار Base64 فایل keystore را بدون شکست خط تولید کنید (در لینوکس `base64 -w 0 release.p12`) و سپس چهار secret زیر را در بخش `Settings > Secrets and variables > Actions` مخزن ثبت کنید:
+مقدار Base64 فایل keystore را بدون شکست خط تولید کنید (در لینوکس `base64 -w 0 release.p12` و برای کلید دیباگ `base64 -w 0 debug.keystore`) و سپس پنج secret زیر را در بخش `Settings > Secrets and variables > Actions` مخزن ثبت کنید:
 
-- `RELEASE_KEYSTORE_BASE64`: محتوای Base64 فایل `release.p12` (الزامی برای `release.yml`)
-- `RELEASE_STORE_PASSWORD`: رمز keystore (الزامی برای `release.yml`)
-- `RELEASE_KEY_PASSWORD`: رمز کلید `upload` (الزامی برای `release.yml`)
-- `DEBUG_KEYSTORE_BASE64`: *(اختیاری برای `ci.yml`)* نسخه Base64 فایل `debug.keystore` برای ثابت ماندن امضای بیلدهای دیباگ rolling
+- `DEBUG_KEYSTORE_BASE64`: *(اختیاری برای `ci.yml`)* محتوای Base64 فایل `debug.keystore` برای ثابت ماندن امضای بیلدهای دیباگ rolling (اگر تنظیم نشود، CI یک کلید موقت می‌سازد)
+- `RELEASE_KEY_ALIAS`: نام alias کلید امضا داخل فایل keystore (الزامی برای `release.yml`؛ با هر alias معتبری سازگار است)
+- `RELEASE_KEY_PASSWORD`: رمز کلید امضای انتشار (الزامی برای `release.yml`)
+- `RELEASE_KEYSTORE_BASE64`: محتوای Base64 فایل `release.p12` یا `.jks` (الزامی برای `release.yml`)
+- `RELEASE_STORE_PASSWORD`: رمز keystore انتشار (الزامی برای `release.yml`)
 
-> ⚠️ **هشدار ناسازگاری امضا (AI Studio در برابر کلید انتشار جدید):** بیلدهای آزمایشی که مستقیماً از AI Studio یا کلید موقت CI نصب شده‌اند با `debug.keystore` امضا می‌شوند و امضای آن‌ها با `release.p12` متفاوت است. پیش از نصب نسخهٔ رسمی روی گوشی، ابتدا نسخهٔ دیباگ قبلی را حذف (`Uninstall`) کنید.
+> ⚠️ **هشدار ناسازگاری امضا (AI Studio در برابر کلید انتشار جدید):** بیلدهای آزمایشی که مستقیماً از AI Studio یا کلید موقت CI نصب شده‌اند با `debug.keystore` امضا می‌شوند و امضای آن‌ها با کلید انتشار (`release.p12`) متفاوت است. پیش از نصب نسخهٔ رسمی روی گوشی، ابتدا نسخهٔ دیباگ قبلی را حذف (`Uninstall`) کنید.
 
