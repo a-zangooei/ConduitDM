@@ -7,7 +7,7 @@ import com.example.domain.model.TelegramAccountSessionSnapshot
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Contract for multi-account Telegram connectivity engine (backed by TDLib in Phase 2).
+ * Contract for the multi-account Telegram connectivity engine (backed by TDLib).
  */
 interface TelegramEngine {
   val readiness: StateFlow<EngineReadiness>
@@ -135,7 +135,7 @@ interface DownloadFailoverGate {
 }
 
 /**
- * Contract for embedded network tunnel protocols (Phase 3/5: sing-box libbox.aar).
+ * Contract for embedded network tunnel protocols (backed by sing-box libbox).
  */
 interface TunnelEngine {
   val readiness: StateFlow<EngineReadiness>

@@ -171,7 +171,7 @@ fun SettingsScreen(
       }
     }
 
-    // Notifications (Phase 8)
+    // Notifications
     item {
       SectionHeader(title = "Notifications")
       Spacer(modifier = Modifier.height(6.dp))
@@ -492,7 +492,7 @@ fun SettingsScreen(
       }
     }
 
-    // Intelligent Proxy & Automatic Failover (Phase 6)
+    // Intelligent Proxy & Automatic Failover
     item {
       SectionHeader(title = "Intelligent Proxy & Failover")
       Spacer(modifier = Modifier.height(6.dp))
@@ -663,7 +663,7 @@ fun SettingsScreen(
       }
     }
 
-    // Download Policies & Automation (Phase 7)
+    // Download Policies & Automation
     item {
       SectionHeader(title = "Download Policies & Automation")
       Spacer(modifier = Modifier.height(6.dp))
@@ -828,7 +828,7 @@ fun SettingsScreen(
             valueColor = if (vaultHealth.isHealthy) semantic.success else semantic.danger
           )
           ConduitKeyValueRow("Telegram Engine", tgReadiness.phaseLabel)
-          ConduitKeyValueRow("TDLib Eval License", tgReadiness.licenseNote)
+          ConduitKeyValueRow("TDLib License", tgReadiness.licenseNote)
           ConduitKeyValueRow("Tunnel Engine", tunnelReadiness.phaseLabel)
           ConduitKeyValueRow("libbox License", "GPLv3 (copyleft · 2.1.6)")
         }

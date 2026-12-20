@@ -27,7 +27,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /**
- * Operational Phase 5 embedded tunnel engine backed by net.clever-vpn:libbox-android:2.1.6
+ * Embedded tunnel engine backed by net.clever-vpn:libbox-android:2.1.6
  * (sing-box core, GNU GPLv3) running inside ConduitVpnService.
  */
 class SingBoxTunnelEngine(

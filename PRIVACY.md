@@ -31,3 +31,5 @@ Conduit DM is an independent, local-first Android Telegram Download Manager. It 
 - **Logout:** Signing out of a Telegram account deletes that account's isolated TDLib directory and wrapped DB key.
 - **Logs & History:** Logs and individual downloads/partials can be cleared directly inside the Logs, Downloads, and File Manager screens.
 - **Full Removal:** Uninstalling Conduit DM or clearing app storage removes the database, encrypted vault keys, sessions, and app-scoped downloads.
+
+For implementation details on encryption, redaction, and network confinement, see [`SECURITY.md`](SECURITY.md).

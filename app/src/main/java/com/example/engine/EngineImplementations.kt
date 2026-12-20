@@ -271,7 +271,7 @@ class Phase1TunnelEngine : TunnelEngine {
       name = "Embedded Tunnel Engine",
       phaseLabel = "Stub",
       isOperational = false,
-      summary = "Replaced by SingBoxTunnelEngine in Phase 5.",
+      summary = "Inactive fallback tunnel stub; replaced by SingBoxTunnelEngine.",
       licenseNote = "GNU GPLv3"
     )
   )

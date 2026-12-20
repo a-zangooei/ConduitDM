@@ -32,7 +32,7 @@ class ErrorHandler(
   fun map(throwable: Throwable, defaultTag: LogTag = LogTag.ENGINE): AppError {
     return when (throwable) {
       is IllegalArgumentException -> AppError.Validation(throwable.message ?: "Invalid input.")
-      is IllegalStateException -> AppError.EnginePending(throwable.message ?: "Operation unavailable in current phase.")
+      is IllegalStateException -> AppError.EnginePending(throwable.message ?: "Operation is currently unavailable.")
       is SocketTimeoutException -> AppError.Network("Connection timed out.", throwable)
       is UnknownHostException -> AppError.Network("Host could not be resolved.", throwable)
       is IOException -> AppError.Storage(throwable.message ?: "I/O operation failed.", throwable)

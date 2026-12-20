@@ -195,7 +195,7 @@ interface TelegramSessionTransport {
   suspend fun logOut(): Result<Unit>
   suspend fun close()
 
-  // Phase 3 file transfer hooks (default unsupported so auth-only test fakes stay minimal)
+  // File transfer hooks (default unsupported so auth-only test fakes stay minimal)
   suspend fun resolveMessageLink(accountId: Long, link: String): Result<com.example.domain.model.ResolvedTelegramFile> =
     Result.failure(UnsupportedOperationException("Link resolution not supported by this transport."))
 
@@ -239,7 +239,7 @@ interface TelegramSessionTransport {
     deleteCachedIfIdle: Boolean = false
   ): Result<Unit> = if (deleteCachedIfIdle) deleteCachedFile(fileId) else cancelFileDownload(fileId)
 
-  // Phase 5 Telegram proxy adapter hooks (MTProto, SOCKS5, HTTP, HTTPS)
+  // Telegram proxy adapter hooks (MTProto, SOCKS5, HTTP, HTTPS)
   suspend fun testTelegramProxy(
     protocol: com.example.domain.model.ProxyProtocol,
     host: String,

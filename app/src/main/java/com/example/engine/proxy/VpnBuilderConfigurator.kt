@@ -45,7 +45,7 @@ object VpnBuilderConfigurator {
       ipv6Address = v6Addr,
       ipv6Prefix = v6Prefix,
       dnsServers = dnsServers,
-      // Phase 5 default: strictly scope traffic to Conduit DM only.
+      // Default routing: strictly scope traffic to Conduit DM only.
       allowedPackageOnly = if (!network.routeAllApps) packageName else null,
       routesIpv4Default = true,
       routesIpv6Default = network.ipv6Enabled

@@ -111,7 +111,7 @@ class RealProxyRouteActivator(
 }
 
 /**
- * Coordinates Phase 6 Proxy Health Monitoring, Multi-Strategy Selection,
+ * Coordinates proxy health monitoring, multi-strategy selection,
  * Automatic Failover (7-step pipeline), Rotation Policies, and Download Recovery.
  *
  * Note: Existing sockets cannot seamlessly migrate mid-connection between proxies.

@@ -1,7 +1,7 @@
 package com.example.domain.model
 
 /**
- * Exact 7 observable Telegram connection states required by Phase 2.
+ * Observable Telegram connection states surfaced across Accounts and Dashboard.
  */
 enum class TelegramConnectionState(val label: String) {
   INITIALIZING("Initializing"),
