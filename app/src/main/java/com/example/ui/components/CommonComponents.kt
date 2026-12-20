@@ -371,3 +371,68 @@ fun ConduitKeyValueRow(
     )
   }
 }
+
+@Composable
+fun LoadingStatePanel(
+  message: String = "Loading…",
+  modifier: Modifier = Modifier
+) {
+  TelemetryCard(modifier = modifier) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+      androidx.compose.material3.CircularProgressIndicator(
+        modifier = Modifier.size(22.dp),
+        strokeWidth = 2.5.dp,
+        color = MaterialTheme.colorScheme.primary
+      )
+      Text(
+        text = message,
+        style = MaterialTheme.typography.bodyMedium,
+        color = ConduitThemeExtras.colors.mutedText
+      )
+    }
+  }
+}
+
+@Composable
+fun InlineErrorBanner(
+  title: String,
+  message: String,
+  modifier: Modifier = Modifier,
+  actionLabel: String? = null,
+  onAction: (() -> Unit)? = null
+) {
+  val semantic = ConduitThemeExtras.colors
+  Surface(
+    modifier = modifier.fillMaxWidth(),
+    shape = MaterialTheme.shapes.medium,
+    color = semantic.dangerContainer.copy(alpha = 0.6f),
+    border = BorderStroke(1.dp, semantic.danger.copy(alpha = 0.4f))
+  ) {
+    Column(
+      modifier = Modifier.padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        color = semantic.danger
+      )
+      Text(
+        text = message,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurface
+      )
+      if (actionLabel != null && onAction != null) {
+        TextButton(onClick = onAction) {
+          Text(actionLabel)
+        }
+      }
+    }
+  }
+}

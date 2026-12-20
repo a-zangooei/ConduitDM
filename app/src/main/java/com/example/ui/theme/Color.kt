@@ -57,3 +57,33 @@ val StatusCrimsonDark = Color(0xFFEF4444)
 val StatusCrimsonLight = Color(0xFFDC2626)
 val StatusCrimsonContainerDark = Color(0xFF351316)
 val StatusCrimsonContainerLight = Color(0xFFFEE2E2)
+
+// Accent Preset: Indigo
+val IndigoDarkPrimary = Color(0xFF818CF8)
+val IndigoDarkOnPrimary = Color(0xFF141840)
+val IndigoDarkPrimaryContainer = Color(0xFF252A5C)
+val IndigoDarkOnPrimaryContainer = Color(0xFFD6DAFF)
+val IndigoLightPrimary = Color(0xFF4338CA)
+val IndigoLightOnPrimary = Color(0xFFFFFFFF)
+val IndigoLightPrimaryContainer = Color(0xFFE0E7FF)
+val IndigoLightOnPrimaryContainer = Color(0xFF1E1B4B)
+
+// Accent Preset: Emerald
+val EmeraldDarkPrimary = Color(0xFF34D399)
+val EmeraldDarkOnPrimary = Color(0xFF022C22)
+val EmeraldDarkPrimaryContainer = Color(0xFF0C3B2E)
+val EmeraldDarkOnPrimaryContainer = Color(0xFFA7F3D0)
+val EmeraldLightPrimary = Color(0xFF047857)
+val EmeraldLightOnPrimary = Color(0xFFFFFFFF)
+val EmeraldLightPrimaryContainer = Color(0xFFD1FAE5)
+val EmeraldLightOnPrimaryContainer = Color(0xFF022C22)
+
+// Accent Preset: Amber
+val AmberDarkPrimary = Color(0xFFFBBF24)
+val AmberDarkOnPrimary = Color(0xFF2E1A00)
+val AmberDarkPrimaryContainer = Color(0xFF422A08)
+val AmberDarkOnPrimaryContainer = Color(0xFFFDE68A)
+val AmberLightPrimary = Color(0xFFB45309)
+val AmberLightOnPrimary = Color(0xFFFFFFFF)
+val AmberLightPrimaryContainer = Color(0xFFFEF3C7)
+val AmberLightOnPrimaryContainer = Color(0xFF451A03)

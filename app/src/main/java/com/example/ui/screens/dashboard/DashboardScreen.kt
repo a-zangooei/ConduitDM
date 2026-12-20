@@ -54,6 +54,7 @@ import com.example.domain.model.TelegramConnectionState
 import com.example.domain.model.TunnelState
 import com.example.domain.util.Formatters
 import com.example.domain.util.ScheduleEvaluator
+import com.example.domain.util.StatisticsAggregator
 import com.example.ui.components.MetricTile
 import com.example.ui.components.PillTone
 import com.example.ui.components.SectionHeader
@@ -83,6 +84,8 @@ fun DashboardScreen(
   val activeAccount = accounts.firstOrNull { it.isActive } ?: accounts.firstOrNull()
   val activeConnection = activeAccount?.let { telegramSessions[it.id]?.connectionState ?: it.lastConnectionState }
   val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+  val downloadHistory by viewModel.downloadHistory.collectAsStateWithLifecycle()
+  val dailyStats by viewModel.dailyStats.collectAsStateWithLifecycle()
   val liveMetrics by viewModel.downloadLiveMetrics.collectAsStateWithLifecycle()
   val isQueuePaused by viewModel.isQueuePaused.collectAsStateWithLifecycle()
   val proxies by viewModel.proxies.collectAsStateWithLifecycle()
@@ -93,14 +96,22 @@ fun DashboardScreen(
   val schedulerState by viewModel.schedulerRuntimeState.collectAsStateWithLifecycle()
 
   val semantic = ConduitThemeExtras.colors
-  val activeDownloads = downloads.count { it.status == DownloadStatus.ACTIVE || it.status == DownloadStatus.PREPARING }
-  val queuedCount = downloads.count { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.ACTIVE }
-  val pausedCount = downloads.count { it.status == DownloadStatus.PAUSED }
-  val completedCount = downloads.count { it.status == DownloadStatus.COMPLETED }
-  val aggregateSpeedBps = liveMetrics.values.sumOf { it.bytesPerSecond }
-  val reachableProxies = proxies.count {
-    it.healthStatus == ProxyHealthStatus.REACHABLE || it.healthStatus == ProxyHealthStatus.TELEGRAM_VERIFIED
+  val stats = androidx.compose.runtime.remember(downloads, downloadHistory, dailyStats, liveMetrics, proxies) {
+    StatisticsAggregator.aggregate(
+      downloads = downloads,
+      history = downloadHistory,
+      dailyStats = dailyStats,
+      liveMetrics = liveMetrics,
+      proxies = proxies
+    )
   }
+  val activeDownloads = stats.activeCount
+  val queuedCount = stats.queuedCount
+  val pausedCount = stats.pausedCount
+  val completedCount = stats.totalCompletedCount
+  val failedCount = stats.currentFailedCount
+  val aggregateSpeedBps = stats.aggregateLiveSpeedBps
+  val reachableProxies = stats.proxySummary.reachableCount
   val tgProxies = proxies.count { it.category == ProxyCategory.TELEGRAM_PROXY }
   val activeScheduleNow = schedules.any {
     it.isEnabled && ScheduleEvaluator.isWindowActiveNow(it.startMinuteOfDay, it.endMinuteOfDay, it.daysOfWeekMask)
@@ -144,7 +155,7 @@ fun DashboardScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
               StatusPill(
-                text = "PHASE 7 · AUTOMATION",
+                text = "PHASE 8 · MONITORING",
                 tone = PillTone.PRIMARY,
                 showDot = true
               )
@@ -173,7 +184,7 @@ fun DashboardScreen(
           )
           Spacer(modifier = Modifier.height(4.dp))
           Text(
-            text = "TDLib 1.8.72 adaptive failover, embedded libbox 2.1.6 per-app tunnel fallback, WorkManager scheduling & automation rules, download policies, and Room DB v8 are active.",
+            text = "Live state from TDLib 1.8.72, libbox 2.1.6, scheduler automation, structured Room DB v9 logging, and event notifications.",
             style = MaterialTheme.typography.bodyMedium,
             color = semantic.mutedText
           )
@@ -202,22 +213,50 @@ fun DashboardScreen(
       }
     }
 
-    // Telemetry 2x2 grid
+    // Real-time Telemetry Grid (Active, Queued, Completed, Failed, Speed, Total Data, Proxy, Schedules)
     item {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           MetricTile(
-            label = "Queue",
-            value = "$queuedCount",
-            subtitle = when {
-              isQueuePaused -> "Queue paused · $completedCount done"
-              activeDownloads > 0 && aggregateSpeedBps > 0L -> "$activeDownloads active · ${Formatters.formatBytesPerSecond(aggregateSpeedBps)}"
-              else -> "$pausedCount paused · $completedCount done"
-            },
+            label = "Active",
+            value = "$activeDownloads",
+            subtitle = if (isQueuePaused) "Queue paused" else "$pausedCount paused",
             icon = Icons.Filled.Download,
-            accent = if (isQueuePaused) semantic.warning else MaterialTheme.colorScheme.primary,
+            accent = when {
+              isQueuePaused -> semantic.warning
+              activeDownloads > 0 -> semantic.success
+              else -> MaterialTheme.colorScheme.primary
+            },
             modifier = Modifier.weight(1f)
           )
+          MetricTile(
+            label = "Queued",
+            value = "$queuedCount",
+            subtitle = "$completedCount completed · $failedCount failed",
+            icon = Icons.Filled.Schedule,
+            accent = if (failedCount > 0) semantic.danger else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f)
+          )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          MetricTile(
+            label = "Live Speed",
+            value = if (aggregateSpeedBps > 0L) Formatters.formatBytesPerSecond(aggregateSpeedBps) else "0 B/s",
+            subtitle = if (stats.peakSpeedBps > 0L) "Peak ${Formatters.formatBytesPerSecond(stats.peakSpeedBps)}" else "Idle",
+            icon = Icons.Filled.Refresh,
+            accent = if (aggregateSpeedBps > 0L) semantic.success else semantic.mutedText,
+            modifier = Modifier.weight(1f)
+          )
+          MetricTile(
+            label = "Total Data",
+            value = Formatters.formatBytes(stats.totalTransferredBytes),
+            subtitle = "Today ${Formatters.formatBytes(stats.todayBytes)}",
+            icon = Icons.Filled.Storage,
+            accent = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f)
+          )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           val proxyTileValue = when {
             proxyFailoverState.phase == ProxyFailoverPhase.HOLDING_TRANSFERS ||
               proxyFailoverState.phase == ProxyFailoverPhase.SWITCHING ||
@@ -253,20 +292,11 @@ fun DashboardScreen(
             else -> MaterialTheme.colorScheme.primary
           }
           MetricTile(
-            label = "Proxy / Failover",
+            label = "Active Proxy",
             value = proxyTileValue,
             subtitle = proxyTileSubtitle,
             icon = Icons.Filled.Lan,
             accent = proxyTileAccent,
-            modifier = Modifier.weight(1f)
-          )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          MetricTile(
-            label = "Credentials",
-            value = "${apiProfiles.size}",
-            subtitle = "${accounts.size} account slot${if (accounts.size == 1) "" else "s"}",
-            icon = Icons.Filled.AccountCircle,
             modifier = Modifier.weight(1f)
           )
           val nextRun = schedulerState.nextRun
@@ -466,29 +496,52 @@ fun DashboardScreen(
     item {
       SectionHeader(title = "Quick Actions")
       Spacer(modifier = Modifier.height(6.dp))
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-      ) {
-        OutlinedButton(
-          onClick = { onNavigate(ConduitDestination.ACCOUNTS) },
-          modifier = Modifier
-            .weight(1f)
-            .testTag("quick_action_accounts")
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-          Icon(Icons.Filled.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(Modifier.width(6.dp))
-          Text("API Keys", maxLines = 1)
+          OutlinedButton(
+            onClick = { onNavigate(ConduitDestination.DOWNLOADS) },
+            modifier = Modifier
+              .weight(1f)
+              .testTag("quick_action_downloads")
+          ) {
+            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Downloads", maxLines = 1)
+          }
+          OutlinedButton(
+            onClick = { onNavigate(ConduitDestination.PROXIES) },
+            modifier = Modifier
+              .weight(1f)
+              .testTag("quick_action_proxies")
+          ) {
+            Icon(Icons.Filled.Lan, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Proxies", maxLines = 1)
+          }
         }
-        OutlinedButton(
-          onClick = { onNavigate(ConduitDestination.PROXIES) },
-          modifier = Modifier
-            .weight(1f)
-            .testTag("quick_action_proxies")
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-          Icon(Icons.Filled.Lan, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(Modifier.width(6.dp))
-          Text("Proxies", maxLines = 1)
+          OutlinedButton(
+            onClick = { onNavigate(ConduitDestination.STATISTICS) },
+            modifier = Modifier
+              .weight(1f)
+              .testTag("quick_action_statistics")
+          ) {
+            Text("Statistics", maxLines = 1)
+          }
+          OutlinedButton(
+            onClick = { onNavigate(ConduitDestination.LOGS) },
+            modifier = Modifier
+              .weight(1f)
+              .testTag("quick_action_logs")
+          ) {
+            Text("Logs", maxLines = 1)
+          }
         }
       }
     }

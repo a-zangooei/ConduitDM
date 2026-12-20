@@ -5,7 +5,7 @@
 - **Language:** Kotlin 2.4.21
 - **Android Gradle Plugin (AGP):** 9.1.1 (built-in Kotlin support)
 - **UI Framework:** Jetpack Compose (BOM 2026.06.01) + Material 3
-- **Annotation Processing:** KSP 2.3.14 (Room **2.7.0**, schema **v7**)
+- **Annotation Processing:** KSP 2.3.14 (Room **2.7.0**, schema **v9**)
 - **Background Recovery:** AndroidX WorkManager `2.10.0` (`androidx.work:work-runtime-ktx`)
 - **Native / Core Engines:**
   - TDLib `1.8.72` (`io.github.tdlib-android:core:0.1.6`, Boost Software License 1.0)
@@ -49,6 +49,8 @@ Run from repository root:
 - **Phase 4 (Active):** Non-exported `androidx.core.content.FileProvider` (`res/xml/file_paths.xml`), Room `MIGRATION_4_5` (v5), and SAF `OpenDocumentTree` persistable copy hooks.
 - **Phase 5 (Active):** Added `net.clever-vpn:libbox-android:2.1.6` (GNU GPLv3), non-exported `ConduitVpnService` (`BIND_VPN_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`), Room `MIGRATION_5_6` (v6), `ProxyConfigCodec`, `SingBoxConfigBuilder`, `SubscriptionFetcher`, `QrCodeDecoder` (Photo Picker), and TDLib proxy adapters (`AddProxy`/`EditProxy`/`EnableProxy`/`DisableProxy`/`RemoveProxy`/`TestProxy`/`PingProxy`). Fork-specific CRM/provider APIs inside `libbox-android` are strictly never called.
 - **Phase 6 (Active):** Added `IntelligentProxyCoordinator`, `ProxySelectorEngine`, `RotationPolicyEvaluator`, `DownloadFailoverGate` recovery integration, and Room `MIGRATION_6_7` (v7).
+- **Phase 7 (Active):** Added `ScheduleCalculator`, `DownloadAutomationCoordinator`, `BatteryStatusMonitor`, `ScheduledDownloadWorker` (`WorkManager`), non-exported `ScheduleSystemBroadcastReceiver` (`RECEIVE_BOOT_COMPLETED`, zero exact alarm permissions), and Room `MIGRATION_7_8` (v8).
+- **Phase 8 (Active):** Added curated accent presets + dynamic color (`Theme.kt`), `ConduitNotificationCoordinator` (3 channels / 7 events / `POST_NOTIFICATIONS` runtime flow), `LogFormatterAndFilter` (`.log`/`.json` SAF export), `StatisticsAggregator` (deduplicated KPIs & Daily/Weekly/Monthly Canvas bar charts), and Room `MIGRATION_8_9` (v9).
 
 ## CI & Release Signing Secrets (GitHub Actions)
 

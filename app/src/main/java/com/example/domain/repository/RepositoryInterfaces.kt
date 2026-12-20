@@ -177,6 +177,15 @@ interface LogRepositoryContract {
 interface StatsRepositoryContract {
   val recentDays: Flow<List<DailyStatModel>>
   suspend fun upsert(stat: DailyStatModel)
+  suspend fun getByDateIso(dateIso: String): DailyStatModel? = null
+  suspend fun recordSpeedSample(dateIso: String, bytesPerSecond: Long) = Unit
+  suspend fun recordTransferOutcome(
+    dateIso: String,
+    bytesDelta: Long = 0L,
+    completedDelta: Int = 0,
+    failedDelta: Int = 0,
+    durationMillisDelta: Long = 0L
+  ) = Unit
 }
 
 interface SettingsRepositoryContract {

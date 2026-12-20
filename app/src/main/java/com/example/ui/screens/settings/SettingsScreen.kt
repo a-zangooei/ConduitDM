@@ -1,9 +1,13 @@
 package com.example.ui.screens.settings
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,9 +15,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -30,24 +36,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
+import com.example.domain.model.AccentPreset
 import com.example.domain.model.DownloadCategory
 import com.example.domain.model.DuplicatePolicy
+import com.example.domain.model.NotificationEventType
 import com.example.domain.model.ProxyFailoverScope
 import com.example.domain.model.ProxySelectionStrategy
 import com.example.domain.model.RetryBackoffMode
 import com.example.domain.model.ThemeMode
 import com.example.domain.util.Formatters
+import com.example.service.AndroidNotificationDispatcher
 import com.example.ui.components.ConduitKeyValueRow
 import com.example.ui.components.PillTone
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.ConduitThemeExtras
+import com.example.ui.theme.accentSwatchColor
 import com.example.ui.viewmodel.SettingsViewModel
 
 @Composable
@@ -65,6 +76,19 @@ fun SettingsScreen(
   val semantic = ConduitThemeExtras.colors
 
   var pendingSafCategory by remember { mutableStateOf<DownloadCategory?>(null) }
+  var hasNotifPermission by remember {
+    mutableStateOf(AndroidNotificationDispatcher.hasNotificationPermission(context))
+  }
+
+  val notificationPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission()
+  ) { granted ->
+    hasNotifPermission = granted
+    onMessage(
+      if (granted) "Notification permission granted"
+      else "Notifications denied — enable in Android Settings to receive alerts"
+    )
+  }
 
   val folderPickerLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocumentTree()
@@ -105,6 +129,29 @@ fun SettingsScreen(
             )
           }
         }
+        Spacer(modifier = Modifier.height(10.dp))
+        Text("Accent color preset", style = MaterialTheme.typography.titleSmall)
+        Spacer(modifier = Modifier.height(6.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          items(AccentPreset.entries) { preset ->
+            val swatch = accentSwatchColor(preset, useDark = settings.themeMode != ThemeMode.LIGHT)
+            FilterChip(
+              selected = settings.accentPreset == preset,
+              onClick = { viewModel.updateSettings { it.copy(accentPreset = preset, dynamicColor = false) } },
+              enabled = !settings.dynamicColor || settings.accentPreset != preset,
+              leadingIcon = {
+                Box(
+                  modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(swatch)
+                )
+              },
+              label = { Text(preset.label) },
+              modifier = Modifier.testTag("accent_chip_${preset.name.lowercase()}")
+            )
+          }
+        }
         Spacer(modifier = Modifier.height(8.dp))
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -117,8 +164,104 @@ fun SettingsScreen(
           }
           Switch(
             checked = settings.dynamicColor,
-            onCheckedChange = { enabled -> viewModel.updateSettings { it.copy(dynamicColor = enabled) } }
+            onCheckedChange = { enabled -> viewModel.updateSettings { it.copy(dynamicColor = enabled) } },
+            modifier = Modifier.testTag("settings_dynamic_color_switch")
           )
+        }
+      }
+    }
+
+    // Notifications (Phase 8)
+    item {
+      SectionHeader(title = "Notifications")
+      Spacer(modifier = Modifier.height(6.dp))
+      TelemetryCard {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("System permission", style = MaterialTheme.typography.bodyMedium)
+            Text(
+              if (hasNotifPermission) "Allowed by Android" else "Required on Android 13+ for event alerts",
+              style = MaterialTheme.typography.bodySmall,
+              color = semantic.mutedText
+            )
+          }
+          if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            OutlinedButton(
+              onClick = { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+              modifier = Modifier.testTag("settings_request_notifications_button")
+            ) {
+              Text("Allow")
+            }
+          } else {
+            StatusPill(
+              text = if (hasNotifPermission) "GRANTED" else "OFF",
+              tone = if (hasNotifPermission) PillTone.SUCCESS else PillTone.WARNING
+            )
+          }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        HorizontalDivider(color = semantic.cardBorder)
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Enable event notifications", style = MaterialTheme.typography.titleSmall)
+            Text("Master switch for all 7 alert types", style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)
+          }
+          Switch(
+            checked = settings.notificationsEnabled,
+            onCheckedChange = { enabled -> viewModel.updateSettings { it.copy(notificationsEnabled = enabled) } },
+            modifier = Modifier.testTag("settings_notifications_master_switch")
+          )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        NotificationEventType.entries.forEach { eventType ->
+          val checked = when (eventType) {
+            NotificationEventType.DOWNLOAD_STARTED -> settings.notifyDownloadStarted
+            NotificationEventType.DOWNLOAD_COMPLETED -> settings.notifyDownloadCompleted
+            NotificationEventType.DOWNLOAD_FAILED -> settings.notifyDownloadFailed
+            NotificationEventType.QUEUE_COMPLETED -> settings.notifyQueueCompleted
+            NotificationEventType.PROXY_DISCONNECTED -> settings.notifyProxyDisconnected
+            NotificationEventType.PROXY_SWITCHED -> settings.notifyProxySwitched
+            NotificationEventType.SCHEDULED_DOWNLOAD_STARTED -> settings.notifyScheduledDownloadStarted
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              eventType.label,
+              style = MaterialTheme.typography.bodyMedium,
+              color = if (settings.notificationsEnabled) MaterialTheme.colorScheme.onSurface else semantic.mutedText,
+              modifier = Modifier.weight(1f)
+            )
+            Switch(
+              checked = checked,
+              enabled = settings.notificationsEnabled,
+              onCheckedChange = { enabled ->
+                viewModel.updateSettings { current ->
+                  when (eventType) {
+                    NotificationEventType.DOWNLOAD_STARTED -> current.copy(notifyDownloadStarted = enabled)
+                    NotificationEventType.DOWNLOAD_COMPLETED -> current.copy(notifyDownloadCompleted = enabled)
+                    NotificationEventType.DOWNLOAD_FAILED -> current.copy(notifyDownloadFailed = enabled)
+                    NotificationEventType.QUEUE_COMPLETED -> current.copy(notifyQueueCompleted = enabled)
+                    NotificationEventType.PROXY_DISCONNECTED -> current.copy(notifyProxyDisconnected = enabled)
+                    NotificationEventType.PROXY_SWITCHED -> current.copy(notifyProxySwitched = enabled)
+                    NotificationEventType.SCHEDULED_DOWNLOAD_STARTED -> current.copy(notifyScheduledDownloadStarted = enabled)
+                  }
+                }
+              },
+              modifier = Modifier.testTag("settings_notify_${eventType.name.lowercase()}")
+            )
+          }
         }
       }
     }
@@ -676,7 +819,7 @@ fun SettingsScreen(
           ConduitKeyValueRow("Version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
           ConduitKeyValueRow(
             "Room Database",
-            if (dbReady) "OPEN" else "CHECK",
+            if (dbReady) "OPEN (v9)" else "CHECK",
             valueColor = if (dbReady) semantic.success else semantic.danger
           )
           ConduitKeyValueRow(

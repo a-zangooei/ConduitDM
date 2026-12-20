@@ -743,4 +743,95 @@ class ConduitDatabaseTest {
     }
     helper.close()
   }
+
+  @Test
+  fun migration8To9AddsStructuredLogsAndSpeedStatsColumns() {
+    val appContext = ApplicationProvider.getApplicationContext<Context>()
+    val helper = FrameworkSQLiteOpenHelperFactory().create(
+      SupportSQLiteOpenHelper.Configuration.builder(appContext)
+        .name(null)
+        .callback(object : SupportSQLiteOpenHelper.Callback(8) {
+          override fun onCreate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+              """
+              CREATE TABLE `logs` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `timestampMillis` INTEGER NOT NULL,
+                `severity` TEXT NOT NULL,
+                `tag` TEXT NOT NULL,
+                `message` TEXT NOT NULL
+              )
+              """.trimIndent()
+            )
+            db.execSQL(
+              """
+              CREATE TABLE `stats_daily` (
+                `dateIso` TEXT PRIMARY KEY NOT NULL,
+                `bytesDownloaded` INTEGER NOT NULL,
+                `filesCompleted` INTEGER NOT NULL,
+                `filesFailed` INTEGER NOT NULL
+              )
+              """.trimIndent()
+            )
+            db.execSQL(
+              """
+              INSERT INTO `logs` (`timestampMillis`, `severity`, `tag`, `message`) VALUES
+                (1700000000000, 'INFO', 'DOWNLOAD', 'Legacy download'),
+                (1700000001000, 'WARN', 'SECURITY', 'Legacy security'),
+                (1700000002000, 'INFO', 'PROXY', 'Legacy proxy'),
+                (1700000003000, 'INFO', 'ENGINE', 'Legacy engine')
+              """.trimIndent()
+            )
+            db.execSQL(
+              "INSERT INTO `stats_daily` (`dateIso`, `bytesDownloaded`, `filesCompleted`, `filesFailed`) VALUES ('2026-12-19', 4096, 2, 1)"
+            )
+          }
+
+          override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        })
+        .build()
+    )
+    val sqliteDb = helper.writableDatabase
+    ConduitDatabase.MIGRATION_8_9.migrate(sqliteDb)
+
+    val logCols = mutableSetOf<String>()
+    sqliteDb.query("PRAGMA table_info(`logs`)").use { cursor ->
+      val idx = cursor.getColumnIndex("name")
+      while (cursor.moveToNext()) logCols += cursor.getString(idx)
+    }
+    listOf("category", "component", "event", "errorCode", "diagnosticContext").forEach { col ->
+      assertTrue("Missing logs column $col after MIGRATION_8_9", col in logCols)
+    }
+
+    val mappedCategories = mutableMapOf<String, String>()
+    sqliteDb.query("SELECT `tag`, `category` FROM `logs`").use { cursor ->
+      while (cursor.moveToNext()) {
+        mappedCategories[cursor.getString(0)] = cursor.getString(1)
+      }
+    }
+    assertEquals("DOWNLOAD_ENGINE", mappedCategories["DOWNLOAD"])
+    assertEquals("AUTHENTICATION", mappedCategories["SECURITY"])
+    assertEquals("PROXY_ENGINE", mappedCategories["PROXY"])
+    assertEquals("TELEGRAM", mappedCategories["ENGINE"])
+
+    sqliteDb.query("SELECT name FROM sqlite_master WHERE type='index' AND name='index_logs_category'").use { cursor ->
+      assertTrue("Index index_logs_category must exist after MIGRATION_8_9", cursor.moveToFirst())
+    }
+
+    val statCols = mutableSetOf<String>()
+    sqliteDb.query("PRAGMA table_info(`stats_daily`)").use { cursor ->
+      val idx = cursor.getColumnIndex("name")
+      while (cursor.moveToNext()) statCols += cursor.getString(idx)
+    }
+    listOf("peakSpeedBps", "avgSpeedSumBps", "avgSpeedSamples", "totalTransferDurationMillis").forEach { col ->
+      assertTrue("Missing stats_daily column $col after MIGRATION_8_9", col in statCols)
+    }
+    sqliteDb.query("SELECT `bytesDownloaded`, `peakSpeedBps`, `avgSpeedSamples` FROM `stats_daily` WHERE `dateIso`='2026-12-19'").use { cursor ->
+      assertTrue(cursor.moveToFirst())
+      assertEquals(4096L, cursor.getLong(0))
+      assertEquals(0L, cursor.getLong(1))
+      assertEquals(0, cursor.getInt(2))
+    }
+    helper.close()
+  }
 }

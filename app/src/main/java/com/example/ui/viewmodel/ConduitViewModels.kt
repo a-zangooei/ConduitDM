@@ -117,6 +117,10 @@ class DashboardViewModel(private val container: AppContainer) : ViewModel() {
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
   val downloads = container.downloadRepository.tasks
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+  val downloadHistory = container.downloadHistoryRepository.history
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+  val dailyStats = container.statsRepository.recentDays
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
   val proxies = container.proxyRepository.proxies
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
   val schedules = container.scheduleRepository.rules
@@ -1387,11 +1391,12 @@ class StatisticsViewModel(private val container: AppContainer) : ViewModel() {
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
   val proxyHealthEvents = container.proxyRepository.observeHealthEvents(100)
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+  val downloadLiveMetrics: StateFlow<Map<Long, TransferMetrics>> = container.downloadEngine.liveMetrics
   val failoverState = container.proxyCoordinator.state
 }
 
 class LogsViewModel(private val container: AppContainer) : ViewModel() {
-  val logs: StateFlow<List<LogEntryModel>> = container.logRepository.observeRecent(500)
+  val logs: StateFlow<List<LogEntryModel>> = container.logRepository.observeRecent(1000)
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val logCount: StateFlow<Int> = container.logRepository.count
@@ -1400,15 +1405,19 @@ class LogsViewModel(private val container: AppContainer) : ViewModel() {
   fun clearLogs() {
     viewModelScope.launch {
       container.logRepository.clearAll()
-      container.logger.info(LogTag.UI, "Diagnostic logs cleared by user.")
+      container.logger.infoStructured(
+        category = com.example.domain.model.LogCategory.APPLICATION,
+        component = "LogsViewModel",
+        event = "logs_cleared",
+        message = "Diagnostic logs cleared by user."
+      )
     }
   }
 
-  fun formatExportSnapshot(entries: List<LogEntryModel>): String {
-    return entries.joinToString("\n") { entry ->
-      "[${Formatters.formatDateTime(entry.timestampMillis)}] [${entry.severity.label}] [${entry.tag.label}] ${entry.message}"
-    }
-  }
+  fun formatExportSnapshot(
+    entries: List<LogEntryModel>,
+    format: com.example.domain.model.LogExportFormat = com.example.domain.model.LogExportFormat.PLAIN_TEXT
+  ): String = com.example.domain.util.LogFormatterAndFilter.export(entries, format)
 }
 
 class SettingsViewModel(private val container: AppContainer) : ViewModel() {

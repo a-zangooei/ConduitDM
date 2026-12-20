@@ -25,6 +25,7 @@ import com.example.data.local.SchedulerExecutionEventEntity
 import com.example.data.local.SchedulerHistoryDao
 import com.example.data.local.SettingsDao
 import com.example.data.local.StatsDao
+import com.example.domain.model.AccentPreset
 import com.example.domain.model.AccountAuthState
 import com.example.domain.model.ApiCredentialProfile
 import com.example.domain.model.AppSettings
@@ -39,6 +40,7 @@ import com.example.domain.model.DownloadPriority
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.DownloadTaskModel
 import com.example.domain.model.DuplicatePolicy
+import com.example.domain.model.LogCategory
 import com.example.domain.model.LogEntryModel
 import com.example.domain.model.LogSeverity
 import com.example.domain.model.LogTag
@@ -905,12 +907,19 @@ class LogRepository(private val logDao: LogDao) : LogRepositoryContract {
   override fun observeRecent(limit: Int): Flow<List<LogEntryModel>> =
     logDao.observeRecent(limit).map { list ->
       list.map {
+        val tag = enumOrDefault(it.tag, LogTag.UI)
+        val category = enumOrDefault(it.category, tag.toCategory())
         LogEntryModel(
           id = it.id,
           timestampMillis = it.timestampMillis,
           severity = enumOrDefault(it.severity, LogSeverity.INFO),
-          tag = enumOrDefault(it.tag, LogTag.UI),
-          message = it.message
+          tag = tag,
+          message = it.message,
+          category = category,
+          component = it.component.ifBlank { tag.label },
+          event = it.event.ifBlank { "log" },
+          errorCode = it.errorCode?.takeIf { code -> code.isNotBlank() },
+          diagnosticContext = it.diagnosticContext?.takeIf { ctx -> ctx.isNotBlank() }
         )
       }
     }
@@ -923,7 +932,12 @@ class LogRepository(private val logDao: LogDao) : LogRepositoryContract {
         timestampMillis = entry.timestampMillis,
         severity = entry.severity.name,
         tag = entry.tag.name,
-        message = entry.message
+        message = entry.message,
+        category = entry.category.name,
+        component = entry.component,
+        event = entry.event,
+        errorCode = entry.errorCode,
+        diagnosticContext = entry.diagnosticContext
       )
     )
     if (retentionLimit > 0) {
@@ -936,26 +950,76 @@ class LogRepository(private val logDao: LogDao) : LogRepositoryContract {
 
 class StatsRepository(private val statsDao: StatsDao) : StatsRepositoryContract {
   override val recentDays: Flow<List<DailyStatModel>> = statsDao.observeRecentDays().map { list ->
-    list.map {
-      DailyStatModel(
-        dateIso = it.dateIso,
-        bytesDownloaded = it.bytesDownloaded,
-        filesCompleted = it.filesCompleted,
-        filesFailed = it.filesFailed
-      )
-    }
+    list.map { it.toDomain() }
   }
+
+  override suspend fun getByDateIso(dateIso: String): DailyStatModel? =
+    statsDao.getByDateIso(dateIso)?.toDomain()
 
   override suspend fun upsert(stat: DailyStatModel) {
     statsDao.upsert(
       DailyStatEntity(
         dateIso = stat.dateIso,
-        bytesDownloaded = stat.bytesDownloaded,
-        filesCompleted = stat.filesCompleted,
-        filesFailed = stat.filesFailed
+        bytesDownloaded = stat.bytesDownloaded.coerceAtLeast(0L),
+        filesCompleted = stat.filesCompleted.coerceAtLeast(0),
+        filesFailed = stat.filesFailed.coerceAtLeast(0),
+        peakSpeedBps = stat.peakSpeedBps.coerceAtLeast(0L),
+        avgSpeedSumBps = stat.avgSpeedSumBps.coerceAtLeast(0L),
+        avgSpeedSamples = stat.avgSpeedSamples.coerceAtLeast(0),
+        totalTransferDurationMillis = stat.totalTransferDurationMillis.coerceAtLeast(0L)
       )
     )
   }
+
+  override suspend fun recordSpeedSample(dateIso: String, bytesPerSecond: Long) {
+    if (bytesPerSecond <= 0L) return
+    val current = statsDao.getByDateIso(dateIso)
+    statsDao.upsert(
+      DailyStatEntity(
+        dateIso = dateIso,
+        bytesDownloaded = current?.bytesDownloaded ?: 0L,
+        filesCompleted = current?.filesCompleted ?: 0,
+        filesFailed = current?.filesFailed ?: 0,
+        peakSpeedBps = maxOf(current?.peakSpeedBps ?: 0L, bytesPerSecond),
+        avgSpeedSumBps = (current?.avgSpeedSumBps ?: 0L) + bytesPerSecond,
+        avgSpeedSamples = (current?.avgSpeedSamples ?: 0) + 1,
+        totalTransferDurationMillis = current?.totalTransferDurationMillis ?: 0L
+      )
+    )
+  }
+
+  override suspend fun recordTransferOutcome(
+    dateIso: String,
+    bytesDelta: Long,
+    completedDelta: Int,
+    failedDelta: Int,
+    durationMillisDelta: Long
+  ) {
+    val current = statsDao.getByDateIso(dateIso)
+    statsDao.upsert(
+      DailyStatEntity(
+        dateIso = dateIso,
+        bytesDownloaded = ((current?.bytesDownloaded ?: 0L) + bytesDelta).coerceAtLeast(0L),
+        filesCompleted = ((current?.filesCompleted ?: 0) + completedDelta).coerceAtLeast(0),
+        filesFailed = ((current?.filesFailed ?: 0) + failedDelta).coerceAtLeast(0),
+        peakSpeedBps = current?.peakSpeedBps ?: 0L,
+        avgSpeedSumBps = current?.avgSpeedSumBps ?: 0L,
+        avgSpeedSamples = current?.avgSpeedSamples ?: 0,
+        totalTransferDurationMillis = ((current?.totalTransferDurationMillis ?: 0L) + durationMillisDelta).coerceAtLeast(0L)
+      )
+    )
+  }
+
+  private fun DailyStatEntity.toDomain() = DailyStatModel(
+    dateIso = dateIso,
+    bytesDownloaded = bytesDownloaded,
+    filesCompleted = filesCompleted,
+    filesFailed = filesFailed,
+    peakSpeedBps = peakSpeedBps,
+    avgSpeedSumBps = avgSpeedSumBps,
+    avgSpeedSamples = avgSpeedSamples,
+    totalTransferDurationMillis = totalTransferDurationMillis
+  )
 }
 
 class SettingsRepository(private val settingsDao: SettingsDao) : SettingsRepositoryContract {
@@ -966,7 +1030,16 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
     }.toMap()
     AppSettings(
       themeMode = map[KEY_THEME_MODE]?.let { enumOrDefault(it, ThemeMode.DARK) } ?: ThemeMode.DARK,
+      accentPreset = map[KEY_ACCENT_PRESET]?.let { enumOrDefault(it, AccentPreset.CYAN) } ?: AccentPreset.CYAN,
       dynamicColor = map[KEY_DYNAMIC_COLOR]?.toBooleanStrictOrNull() ?: false,
+      notificationsEnabled = map[KEY_NOTIFICATIONS_ENABLED]?.toBooleanStrictOrNull() ?: true,
+      notifyDownloadStarted = map[KEY_NOTIFY_DL_STARTED]?.toBooleanStrictOrNull() ?: false,
+      notifyDownloadCompleted = map[KEY_NOTIFY_DL_COMPLETED]?.toBooleanStrictOrNull() ?: true,
+      notifyDownloadFailed = map[KEY_NOTIFY_DL_FAILED]?.toBooleanStrictOrNull() ?: true,
+      notifyProxyDisconnected = map[KEY_NOTIFY_PROXY_DISCONNECTED]?.toBooleanStrictOrNull() ?: true,
+      notifyProxySwitched = map[KEY_NOTIFY_PROXY_SWITCHED]?.toBooleanStrictOrNull() ?: true,
+      notifyQueueCompleted = map[KEY_NOTIFY_QUEUE_COMPLETED]?.toBooleanStrictOrNull() ?: true,
+      notifyScheduledDownloadStarted = map[KEY_NOTIFY_SCHEDULE_STARTED]?.toBooleanStrictOrNull() ?: true,
       maxConcurrentDownloads = map[KEY_MAX_CONCURRENT]?.toIntOrNull()?.coerceIn(1, 8) ?: 3,
       defaultChunkCeiling = map[KEY_CHUNK_CEILING]?.toIntOrNull()?.coerceIn(1, 16) ?: 4,
       globalMaxChunkRequests = map[KEY_GLOBAL_MAX_REQUESTS]?.toIntOrNull()?.coerceIn(2, 32) ?: 8,
@@ -1012,7 +1085,16 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
   override suspend fun update(settings: AppSettings) {
     val entries = mutableListOf(
       AppSettingEntity(KEY_THEME_MODE, settings.themeMode.name),
+      AppSettingEntity(KEY_ACCENT_PRESET, settings.accentPreset.name),
       AppSettingEntity(KEY_DYNAMIC_COLOR, settings.dynamicColor.toString()),
+      AppSettingEntity(KEY_NOTIFICATIONS_ENABLED, settings.notificationsEnabled.toString()),
+      AppSettingEntity(KEY_NOTIFY_DL_STARTED, settings.notifyDownloadStarted.toString()),
+      AppSettingEntity(KEY_NOTIFY_DL_COMPLETED, settings.notifyDownloadCompleted.toString()),
+      AppSettingEntity(KEY_NOTIFY_DL_FAILED, settings.notifyDownloadFailed.toString()),
+      AppSettingEntity(KEY_NOTIFY_PROXY_DISCONNECTED, settings.notifyProxyDisconnected.toString()),
+      AppSettingEntity(KEY_NOTIFY_PROXY_SWITCHED, settings.notifyProxySwitched.toString()),
+      AppSettingEntity(KEY_NOTIFY_QUEUE_COMPLETED, settings.notifyQueueCompleted.toString()),
+      AppSettingEntity(KEY_NOTIFY_SCHEDULE_STARTED, settings.notifyScheduledDownloadStarted.toString()),
       AppSettingEntity(KEY_MAX_CONCURRENT, settings.maxConcurrentDownloads.toString()),
       AppSettingEntity(KEY_CHUNK_CEILING, settings.defaultChunkCeiling.toString()),
       AppSettingEntity(KEY_GLOBAL_MAX_REQUESTS, settings.globalMaxChunkRequests.toString()),
@@ -1054,7 +1136,16 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
 
   companion object {
     private const val KEY_THEME_MODE = "theme_mode"
+    private const val KEY_ACCENT_PRESET = "accent_preset"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+    private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
+    private const val KEY_NOTIFY_DL_STARTED = "notify_download_started"
+    private const val KEY_NOTIFY_DL_COMPLETED = "notify_download_completed"
+    private const val KEY_NOTIFY_DL_FAILED = "notify_download_failed"
+    private const val KEY_NOTIFY_PROXY_DISCONNECTED = "notify_proxy_disconnected"
+    private const val KEY_NOTIFY_PROXY_SWITCHED = "notify_proxy_switched"
+    private const val KEY_NOTIFY_QUEUE_COMPLETED = "notify_queue_completed"
+    private const val KEY_NOTIFY_SCHEDULE_STARTED = "notify_scheduled_download_started"
     private const val KEY_MAX_CONCURRENT = "max_concurrent"
     private const val KEY_CHUNK_CEILING = "chunk_ceiling"
     private const val KEY_GLOBAL_MAX_REQUESTS = "global_max_requests"

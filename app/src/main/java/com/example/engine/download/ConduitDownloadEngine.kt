@@ -81,7 +81,11 @@ class ConduitDownloadEngine(
   private val onPostFinalizeCategoryCopy: (suspend (DownloadTaskModel, File, String?) -> String?)? = null,
   private val onActiveStateChanged: ((Boolean) -> Unit)? = null,
   private val failoverGate: DownloadFailoverGate? = null,
-  private val onDailyBytesRecorded: (suspend () -> Unit)? = null
+  private val onDailyBytesRecorded: (suspend () -> Unit)? = null,
+  private val onDownloadStarted: ((taskId: Long, fileName: String) -> Unit)? = null,
+  private val onDownloadCompleted: ((taskId: Long, fileName: String, totalBytes: Long) -> Unit)? = null,
+  private val onDownloadFailed: ((taskId: Long, fileName: String, reason: String) -> Unit)? = null,
+  private val onQueueCompleted: ((completedCount: Int) -> Unit)? = null
 ) : DownloadEngine {
 
   companion object {
@@ -99,6 +103,8 @@ class ConduitDownloadEngine(
   private val activePolicyHolds = ConcurrentHashMap.newKeySet<String>()
   private val globalRateLimiter = TokenBucketRateLimiter(0L)
   private val maxChunkRetries = 3
+  private val completedThisSession = AtomicInteger(0)
+  @Volatile private var hadActiveSinceIdle = false
   @Volatile private var isShutDown = false
 
   private val _readiness = MutableStateFlow(
@@ -575,7 +581,9 @@ class ConduitDownloadEngine(
     }
 
     try {
+      hadActiveSinceIdle = true
       downloadRepository.updateStatus(taskId, DownloadStatus.PREPARING, null)
+      runCatching { onDownloadStarted?.invoke(taskId, task.fileName) }
 
       // 1. Resolve fresh ephemeral TDLib fileId from durable remoteFileId when restarting/resuming
       val activeFileId = resolveActiveFileId(task, accountId).getOrElse { err ->
@@ -702,6 +710,10 @@ class ConduitDownloadEngine(
                             speedWindowBytes.set(0L)
                           }
                           downloadRepository.updateProgress(taskId, writtenNow, currentBps, avgBps)
+                          if (windowElapsed >= 2000L && currentBps > 0L) {
+                            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMillisProvider()))
+                            runCatching { statsRepository.recordSpeedSample(today, currentBps) }
+                          }
                           publishMetrics(
                             taskId, task.totalBytes, writtenNow, currentBps, avgBps,
                             activeWorkers.get().toInt(), chunkStates.value,
@@ -786,17 +798,32 @@ class ConduitDownloadEngine(
               durationMillis = finalDuration
             )
           )
-          recordDailyStat(bytesDelta = check.finalSizeBytes, completedDelta = 1, failedDelta = 0)
+          val todayIso = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMillisProvider()))
+          if (finalAvgBps > 0L) {
+            runCatching { statsRepository.recordSpeedSample(todayIso, finalAvgBps) }
+          }
+          recordDailyStat(
+            bytesDelta = check.finalSizeBytes,
+            completedDelta = 1,
+            failedDelta = 0,
+            durationMillisDelta = finalDuration
+          )
           // Reclaim redundant TDLib cache copy once finalized safely in app-scoped folder
           runCatching { gateway.deleteCachedFile(accountId, activeFileId) }
           _liveMetrics.update { it - taskId }
-          logger?.info(
-            LogTag.DOWNLOAD,
-            "Completed '${finalFile.name}' (${check.finalSizeBytes} B, local SHA-256=${check.localSha256Hex.take(12)}…)."
+          val sessionDone = completedThisSession.incrementAndGet()
+          runCatching { onDownloadCompleted?.invoke(taskId, finalFile.name, check.finalSizeBytes) }
+          checkQueueCompletionNotification(sessionDone)
+          logger?.infoStructured(
+            category = com.example.domain.model.LogCategory.DOWNLOAD_ENGINE,
+            component = "ConduitDownloadEngine",
+            event = "download_completed",
+            message = "Completed '${finalFile.name}' (${check.finalSizeBytes} B, local SHA-256=${check.localSha256Hex.take(12)}…).",
+            diagnosticContext = "taskId=$taskId, durationMs=$finalDuration, avgBps=$finalAvgBps"
           )
         }
         is IntegrityVerificationResult.Failed -> {
-          failTask(taskId, check.reason)
+          failTask(taskId, check.reason, task.fileName)
           recordDailyStat(bytesDelta = 0L, completedDelta = 0, failedDelta = 1)
         }
       }
@@ -965,10 +992,32 @@ class ConduitDownloadEngine(
     }
   }
 
-  private suspend fun failTask(taskId: Long, reason: String) {
+  private suspend fun failTask(taskId: Long, reason: String, fileName: String? = null) {
     downloadRepository.updateStatus(taskId, DownloadStatus.FAILED, reason.take(240))
     _liveMetrics.update { it - taskId }
-    logger?.error(LogTag.DOWNLOAD, "Task #$taskId failed: $reason")
+    val resolvedName = fileName ?: runCatching { downloadRepository.getById(taskId)?.fileName }.getOrNull() ?: "Task #$taskId"
+    runCatching { onDownloadFailed?.invoke(taskId, resolvedName, reason) }
+    logger?.errorStructured(
+      category = com.example.domain.model.LogCategory.DOWNLOAD_ENGINE,
+      component = "ConduitDownloadEngine",
+      event = "download_failed",
+      message = "Task #$taskId ($resolvedName) failed: $reason",
+      errorCode = "DOWNLOAD_FAILED",
+      diagnosticContext = "taskId=$taskId"
+    )
+  }
+
+  private suspend fun checkQueueCompletionNotification(sessionCompletedCount: Int) {
+    if (!hadActiveSinceIdle) return
+    val pending = runCatching {
+      downloadRepository.getPendingOrActiveTasks()
+        .filter { it.hasTelegramSource && (it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.ACTIVE || it.status == DownloadStatus.PREPARING) }
+    }.getOrDefault(emptyList())
+    if (pending.isEmpty()) {
+      hadActiveSinceIdle = false
+      completedThisSession.set(0)
+      runCatching { onQueueCompleted?.invoke(sessionCompletedCount) }
+    }
   }
 
   private suspend fun pauseOrFailForError(task: DownloadTaskModel, reason: String) {
@@ -976,19 +1025,29 @@ class ConduitDownloadEngine(
       downloadRepository.updateStatus(task.id, DownloadStatus.PAUSED, reason.take(240))
       logger?.warn(LogTag.DOWNLOAD, "Task #${task.id} paused awaiting connection: $reason")
     } else {
-      failTask(task.id, reason)
+      failTask(task.id, reason, task.fileName)
     }
   }
 
-  private suspend fun recordDailyStat(bytesDelta: Long, completedDelta: Int, failedDelta: Int) {
+  private suspend fun recordDailyStat(
+    bytesDelta: Long,
+    completedDelta: Int,
+    failedDelta: Int,
+    durationMillisDelta: Long = 0L
+  ) {
     val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMillisProvider()))
-    val existing = statsRepository.recentDays.first().firstOrNull { it.dateIso == today }
+    val existing = statsRepository.getByDateIso(today)
+      ?: statsRepository.recentDays.first().firstOrNull { it.dateIso == today }
     statsRepository.upsert(
       DailyStatModel(
         dateIso = today,
         bytesDownloaded = (existing?.bytesDownloaded ?: 0L) + bytesDelta,
         filesCompleted = (existing?.filesCompleted ?: 0) + completedDelta,
-        filesFailed = (existing?.filesFailed ?: 0) + failedDelta
+        filesFailed = (existing?.filesFailed ?: 0) + failedDelta,
+        peakSpeedBps = existing?.peakSpeedBps ?: 0L,
+        avgSpeedSumBps = existing?.avgSpeedSumBps ?: 0L,
+        avgSpeedSamples = existing?.avgSpeedSamples ?: 0,
+        totalTransferDurationMillis = (existing?.totalTransferDurationMillis ?: 0L) + durationMillisDelta
       )
     )
     if (bytesDelta > 0L) {

@@ -137,6 +137,8 @@ class IntelligentProxyCoordinator(
   @Volatile private var onHoldDownloads: (suspend (String) -> Unit)? = null
   @Volatile private var onResumeDownloads: (suspend (String) -> Unit)? = null
   @Volatile private var onExhaustedDownloads: (suspend (String) -> Unit)? = null
+  @Volatile private var onProxyDisconnected: ((proxyLabel: String, reason: String) -> Unit)? = null
+  @Volatile private var onProxySwitched: ((fromLabel: String?, toLabel: String, reason: String) -> Unit)? = null
 
   private val _state = MutableStateFlow(ProxyFailoverState())
   val state: StateFlow<ProxyFailoverState> = _state.asStateFlow()
@@ -152,6 +154,14 @@ class IntelligentProxyCoordinator(
     onHoldDownloads = onHold
     onResumeDownloads = onResume
     onExhaustedDownloads = onExhausted
+  }
+
+  fun attachNotificationCallbacks(
+    onDisconnected: (proxyLabel: String, reason: String) -> Unit,
+    onSwitched: (fromLabel: String?, toLabel: String, reason: String) -> Unit
+  ) {
+    onProxyDisconnected = onDisconnected
+    onProxySwitched = onSwitched
   }
 
   fun startMonitoring(intervalMs: Long = 30_000L) {
@@ -486,7 +496,15 @@ class IntelligentProxyCoordinator(
         )
       }
       runCatching { onExhaustedDownloads?.invoke("No eligible proxy candidates") }
-      logger?.warn(LogTag.PROXY, "Failover exhausted ($reason): no eligible enabled proxies.")
+      runCatching { onProxyDisconnected?.invoke(failedLabel ?: "Active proxy", reason) }
+      logger?.warnStructured(
+        category = com.example.domain.model.LogCategory.PROXY_ENGINE,
+        component = "IntelligentProxyCoordinator",
+        event = "failover_exhausted",
+        message = "Failover exhausted ($reason): no eligible enabled proxies.",
+        errorCode = "PROXY_EXHAUSTED",
+        diagnosticContext = "failedProxy=${failedLabel ?: "none"}"
+      )
       return@withLock Result.failure(IllegalStateException("No eligible proxy candidates available."))
     }
 
@@ -550,7 +568,14 @@ class IntelligentProxyCoordinator(
             timestampMillis = switchTime
           )
         )
-        logger?.info(LogTag.PROXY, detailMsg)
+        logger?.infoStructured(
+          category = com.example.domain.model.LogCategory.PROXY_ENGINE,
+          component = "IntelligentProxyCoordinator",
+          event = "proxy_switched",
+          message = detailMsg,
+          diagnosticContext = "from=${failedLabel ?: "direct"}, to=${verifiedProfile.label}, latencyMs=${probe.latencyMs ?: -1}"
+        )
+        runCatching { onProxySwitched?.invoke(failedLabel, verifiedProfile.label, reason) }
 
         // Step 6 & Step 7: Release gate, notify download engine, and auto-resume eligible incomplete transfers.
         _isHolding.value = false

@@ -453,8 +453,11 @@ interface LogDao {
 
 @Dao
 interface StatsDao {
-  @Query("SELECT * FROM stats_daily ORDER BY dateIso DESC LIMIT 30")
+  @Query("SELECT * FROM stats_daily ORDER BY dateIso DESC LIMIT 365")
   fun observeRecentDays(): Flow<List<DailyStatEntity>>
+
+  @Query("SELECT * FROM stats_daily WHERE dateIso = :dateIso LIMIT 1")
+  suspend fun getByDateIso(dateIso: String): DailyStatEntity?
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsert(entity: DailyStatEntity)

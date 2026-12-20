@@ -101,6 +101,7 @@ class MainActivity : ComponentActivity() {
 
       ConduitTheme(
         themeMode = settings.themeMode,
+        accentPreset = settings.accentPreset,
         dynamicColor = settings.dynamicColor
       ) {
         ConduitAppShell(factory = factory)
@@ -217,7 +218,7 @@ private fun ConduitAppShell(factory: ConduitViewModelFactory) {
             },
             actions = {
               StatusPill(
-                text = "P7",
+                text = "P8",
                 tone = PillTone.PRIMARY,
                 modifier = Modifier.padding(end = 12.dp)
               )

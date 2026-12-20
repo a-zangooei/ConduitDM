@@ -43,6 +43,8 @@ import com.example.monitoring.BatteryStatusMonitor
 import com.example.monitoring.ConduitLogger
 import com.example.monitoring.NetworkMonitor
 import com.example.security.CredentialVault
+import com.example.service.AndroidNotificationDispatcher
+import com.example.service.ConduitNotificationCoordinator
 import com.example.service.DownloadForegroundService
 import com.example.service.DownloadRecoveryWorker
 import com.example.service.ScheduledDownloadWorker
@@ -88,10 +90,19 @@ class AppContainer(application: Application) {
   @Volatile
   var cachedLogRetention: Int = 500
 
+  @Volatile
+  var cachedSettings: com.example.domain.model.AppSettings = com.example.domain.model.AppSettings()
+
   val logger = ConduitLogger(logRepository) { cachedLogRetention }
   val errorHandler = ErrorHandler { severity, tag, message ->
     logger.log(severity, tag, message)
   }
+
+  val notificationCoordinator = ConduitNotificationCoordinator(
+    settingsProvider = { cachedSettings },
+    dispatcher = AndroidNotificationDispatcher(appContext),
+    logger = logger
+  )
 
   val telegramSessionRootDir: File = File(application.noBackupFilesDir, "tdlib").apply { mkdirs() }
 
@@ -163,12 +174,28 @@ class AppContainer(application: Application) {
     failoverGate = proxyCoordinator,
     onDailyBytesRecorded = {
       automationCoordinator.evaluateNow("daily_stats_updated")
+    },
+    onDownloadStarted = { taskId, fileName ->
+      notificationCoordinator.notifyDownloadStarted(taskId, fileName)
+    },
+    onDownloadCompleted = { taskId, fileName, totalBytes ->
+      notificationCoordinator.notifyDownloadCompleted(taskId, fileName, totalBytes)
+    },
+    onDownloadFailed = { taskId, fileName, reason ->
+      notificationCoordinator.notifyDownloadFailed(taskId, fileName, reason)
+    },
+    onQueueCompleted = { completedCount ->
+      notificationCoordinator.notifyQueueCompleted(completedCount)
     }
   ).also { engine ->
     proxyCoordinator.attachDownloadCallbacks(
       onHold = { reason -> engine.holdForProxyFailover(reason) },
       onResume = { reason -> engine.resumeAfterProxyFailover(reason) },
       onExhausted = { reason -> engine.pauseOnFailoverExhausted(reason) }
+    )
+    proxyCoordinator.attachNotificationCallbacks(
+      onDisconnected = { label, reason -> notificationCoordinator.notifyProxyDisconnected(label, reason) },
+      onSwitched = { fromLabel, toLabel, reason -> notificationCoordinator.notifyProxySwitched(fromLabel, toLabel, reason) }
     )
     proxyCoordinator.startMonitoring()
   }
@@ -188,9 +215,21 @@ class AppContainer(application: Application) {
     logger = logger,
     onWorkRescheduleRequested = { nextMillis ->
       ScheduledDownloadWorker.scheduleNextEvaluation(appContext, nextMillis)
+    },
+    onScheduleStarted = { scheduleLabel, pendingCount ->
+      notificationCoordinator.notifyScheduledDownloadStarted(scheduleLabel, pendingCount)
     }
   ).also { coordinator ->
     coordinator.startObserving(networkMonitor.snapshot, batteryMonitor.snapshot)
+  }
+
+  init {
+    appScope.launch {
+      settingsRepository.settings.collect { latest ->
+        cachedSettings = latest
+        cachedLogRetention = latest.logRetentionLimit
+      }
+    }
   }
 
   fun restoreSessionsAsync() {
@@ -244,9 +283,12 @@ class ConduitApplication : Application() {
   override fun onCreate() {
     super.onCreate()
     container = AppContainer(this)
-    container.logger.info(
-      LogTag.ENGINE,
-      "Conduit DM Phase 7 initialized (TDLib 1.8.72, libbox 2.1.6, DB v8, scheduling & automation active)."
+    container.logger.infoStructured(
+      category = com.example.domain.model.LogCategory.APPLICATION,
+      component = "ConduitApplication",
+      event = "app_initialized",
+      message = "Conduit DM Phase 8 initialized (TDLib 1.8.72, libbox 2.1.6, DB v9, structured logging & notifications active).",
+      diagnosticContext = "dbVersion=9, phase=8"
     )
     container.restoreSessionsAsync()
     container.reconcileDownloadsAsync()

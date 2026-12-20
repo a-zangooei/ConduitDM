@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     DailyStatEntity::class,
     AppSettingEntity::class
   ],
-  version = 8,
+  version = 9,
   exportSchema = false
 )
 abstract class ConduitDatabase : RoomDatabase() {
@@ -222,6 +222,37 @@ abstract class ConduitDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_8_9 = object : Migration(8, 9) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `logs` ADD COLUMN `category` TEXT NOT NULL DEFAULT 'APPLICATION'")
+        db.execSQL("ALTER TABLE `logs` ADD COLUMN `component` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `logs` ADD COLUMN `event` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `logs` ADD COLUMN `errorCode` TEXT")
+        db.execSQL("ALTER TABLE `logs` ADD COLUMN `diagnosticContext` TEXT")
+        db.execSQL(
+          """
+          UPDATE `logs` SET `category` = CASE `tag`
+            WHEN 'ENGINE' THEN 'TELEGRAM'
+            WHEN 'DOWNLOAD' THEN 'DOWNLOAD_ENGINE'
+            WHEN 'PROXY' THEN 'PROXY_ENGINE'
+            WHEN 'SCHEDULER' THEN 'SCHEDULER'
+            WHEN 'SECURITY' THEN 'AUTHENTICATION'
+            WHEN 'STORAGE' THEN 'STORAGE'
+            ELSE 'APPLICATION'
+          END,
+          `component` = `tag`,
+          `event` = 'legacy_entry'
+          """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_logs_category` ON `logs` (`category`)")
+
+        db.execSQL("ALTER TABLE `stats_daily` ADD COLUMN `peakSpeedBps` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `stats_daily` ADD COLUMN `avgSpeedSumBps` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `stats_daily` ADD COLUMN `avgSpeedSamples` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `stats_daily` ADD COLUMN `totalTransferDurationMillis` INTEGER NOT NULL DEFAULT 0")
+      }
+    }
+
     @Volatile
     private var instance: ConduitDatabase? = null
 
@@ -239,7 +270,8 @@ abstract class ConduitDatabase : RoomDatabase() {
             MIGRATION_4_5,
             MIGRATION_5_6,
             MIGRATION_6_7,
-            MIGRATION_7_8
+            MIGRATION_7_8,
+            MIGRATION_8_9
           )
           .build()
           .also { instance = it }

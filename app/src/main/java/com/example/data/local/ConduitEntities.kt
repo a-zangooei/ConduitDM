@@ -254,14 +254,19 @@ data class SchedulerExecutionEventEntity(
 
 @Entity(
   tableName = "logs",
-  indices = [Index("timestampMillis"), Index("severity"), Index("tag")]
+  indices = [Index("timestampMillis"), Index("severity"), Index("tag"), Index("category")]
 )
 data class LogEntryEntity(
   @PrimaryKey(autoGenerate = true) val id: Long = 0,
   val timestampMillis: Long,
   val severity: String,
   val tag: String,
-  val message: String
+  val message: String,
+  val category: String = "APPLICATION",
+  val component: String = "",
+  val event: String = "",
+  val errorCode: String? = null,
+  val diagnosticContext: String? = null
 )
 
 @Entity(tableName = "stats_daily")
@@ -269,7 +274,11 @@ data class DailyStatEntity(
   @PrimaryKey val dateIso: String,
   val bytesDownloaded: Long,
   val filesCompleted: Int,
-  val filesFailed: Int
+  val filesFailed: Int,
+  val peakSpeedBps: Long = 0L,
+  val avgSpeedSumBps: Long = 0L,
+  val avgSpeedSamples: Int = 0,
+  val totalTransferDurationMillis: Long = 0L
 )
 
 @Entity(

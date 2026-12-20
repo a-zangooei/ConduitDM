@@ -54,7 +54,8 @@ class DownloadAutomationCoordinator(
   private val logger: ConduitLogger? = null,
   private val clockMillis: () -> Long = { System.currentTimeMillis() },
   private val timezoneProvider: () -> TimeZone = { TimeZone.getDefault() },
-  private val onWorkRescheduleRequested: ((nextTriggerAtMillis: Long?) -> Unit)? = null
+  private val onWorkRescheduleRequested: ((nextTriggerAtMillis: Long?) -> Unit)? = null,
+  private val onScheduleStarted: ((scheduleLabel: String, pendingCount: Int) -> Unit)? = null
 ) {
   companion object {
     const val SCHEDULE_HOLD_PREFIX = "Held by schedule policy: "
@@ -518,7 +519,14 @@ class DownloadAutomationCoordinator(
             executedAtMillis = now
           )
         )
-        logger?.info(LogTag.SCHEDULER, "Executed schedule '${rule.label}' ($windowKey).")
+        logger?.infoStructured(
+          category = com.example.domain.model.LogCategory.SCHEDULER,
+          component = "DownloadAutomationCoordinator",
+          event = "schedule_executed",
+          message = "Executed schedule '${rule.label}' ($windowKey).",
+          diagnosticContext = "scheduleId=${rule.id}, net=${snapshot.network.transportLabel}"
+        )
+        runCatching { onScheduleStarted?.invoke(rule.label, 0) }
         fireAutomationRulesForTrigger(
           trigger = AutomationTriggerType.SCHEDULE_WINDOW_START,
           snapshot = snapshot,

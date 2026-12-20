@@ -1,6 +1,6 @@
 # Security Policy & Architecture — Conduit DM
 
-## Protections Implemented (Phase 1 – Phase 6)
+## Protections Implemented (Phase 1 – Phase 8)
 
 1. **Android Keystore Credential & Session Key Encryption**
    - Telegram API Hashes, MTProto secrets, proxy passwords, full tunnel configurations (`configEncrypted`), and subscription URLs (`subscriptionUrlEncrypted`) are encrypted via `CredentialVault` using `AndroidKeyStore` and `AES/GCM/NoPadding` (256-bit key, random per-value IV, 128-bit GCM auth tag).
@@ -13,7 +13,7 @@
 3. **TDLib Verbosity Suppression & Automatic Log Redaction**
    - `TdlibRealTransport` immediately executes `TdApi.SetLogVerbosityLevel(0)` and suppresses fatal/exception log callbacks to prevent internal TDLib dumps.
    - `ConduitVpnService` suppresses raw `libbox` debug lines (`writeDebugMessage`) and omits endpoint credentials from notifications and logs.
-   - `LogRedactor` executes before every write in `ConduitLogger`, scrubbing 32–64 char hex strings, `api_hash=`, `secret=`, `password=`, `passcode=`, `token=`, `auth_code=`, `login_code=`, `code=`, `encryption_key=`, `db_key=`, `tg://login?token=...`, `Bearer` tokens, phone numbers, and URI userinfo credentials.
+   - `LogRedactor` executes before every write in `ConduitLogger` (scrubbing `message`, `component`, `event`, `errorCode`, and `diagnosticContext`), before every `.log`/`.json` export in `LogFormatterAndFilter`, and before posting event notifications in `ConduitNotificationCoordinator`. Redacts 32–64 char hex strings, `api_hash=`, `secret=`, `password=`, `passcode=`, `token=`, `auth_code=`, `login_code=`, `code=`, `encryption_key=`, `db_key=`, `tg://login?token=...`, `Bearer` tokens, phone numbers, and URI userinfo credentials.
 
 4. **Backup & Data Extraction Hardening**
    - `android:allowBackup="false"` in `AndroidManifest.xml`.

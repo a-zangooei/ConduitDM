@@ -42,7 +42,13 @@
 - **Download Conditions & Automation Engine (`DownloadAutomationCoordinator` + `BatteryStatusMonitor`):** Wi-Fi / Unmetered / Any network, charging-only, Battery Saver pause/resume, min storage, daily transfer limit (pausing until local midnight reset), and `Trigger -> Conditions -> Action` automation rules executing through the real `ConduitDownloadEngine`.
 - **Background Execution & UI:** `ScheduledDownloadWorker` (`WorkManager`), `ScheduleSystemBroadcastReceiver` (`RECEIVE_BOOT_COMPLETED`, timezone/time change, non-exported, zero exact alarm permissions), upgraded `SchedulerScreen` (`Schedules` / `Rules` / `History` tabs), `DashboardScreen` next-run telemetry, and `SettingsScreen` policy controls (**72 / 72 tests passing**).
 
-## Phase 8 — Production Hardening & Release QA (Planned)
+## Phase 8 — Final UI/UX, Logging and Monitoring (Completed)
+- **Design System & Real-Time Dashboard:** Curated accent presets (`Cyan-Teal`, `Indigo`, `Emerald`, `Amber`) + dynamic color toggle alongside Light/Dark/System themes, `ConduitSpacing` tokens, `LoadingStatePanel`/`InlineErrorBanner`, and a real-time Dashboard powered by `StatisticsAggregator`.
+- **Structured Logging & Log Viewer (`MIGRATION_8_9`, Room v9):** 9 structured `LogCategory` values with `component`, `event`, `errorCode`, `diagnosticContext`, and `index_logs_category`; `LogFormatterAndFilter` providing redacted `.log`/`.json` SAF export, multi-select clipboard copy, search, severity/category/date filters (incl. custom `DateRangePicker`), and clear confirmation.
+- **Deduplicated Statistics & Notifications:** Fixed triple-counting in `StatisticsScreen` via `StatisticsAggregator`, persisted avg/peak speed metrics in `stats_daily`, added `Daily`/`Weekly`/`Monthly` Compose `Canvas` bar charts, and implemented `ConduitNotificationCoordinator` (3 channels, 7 events, `POST_NOTIFICATIONS` runtime flow, Settings toggles, throttling, redaction).
+- **Tests:** Added `ConduitMonitoringAndUiTest` (6 tests) and `MIGRATION_8_9` verification (**79 / 79 tests passing**).
+
+## Next — Release Packaging & Physical-Device QA (Planned)
 - Room `exportSchema = true` snapshot verification.
 - R8/ProGuard shrinking rules validation for TDLib & `libbox` JNI bindings and full release APK/AAB split builds.
-- Live multi-GB transfer, Doze/battery stress, and physical-device QA.
+- Live multi-GB transfer, notification shade / SAF export, Doze/battery stress, and physical-device QA.

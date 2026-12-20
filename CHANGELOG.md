@@ -2,6 +2,20 @@
 
 All notable changes to **Conduit DM** are documented here.
 
+## [8.0.0-phase8] — 2026-12-20
+
+### Added
+- **Design System & Reusable Components**: Added curated accent presets (`Cyan-Teal` default, `Indigo`, `Emerald`, `Amber`) with live swatches and Material You dynamic color toggle alongside Light/Dark/System themes (`Color.kt`, `Theme.kt`), centralized `ConduitSpacing` tokens, reusable `LoadingStatePanel` and `InlineErrorBanner`, and TopAppBar `P8` pill.
+- **Real-Time Dashboard (`DashboardScreen`)**: Displays live active, queued, completed, and failed counts, current & peak speed, deduplicated total & today transferred data, active account, active proxy, connection status, schedules, storage, vault health, quick actions, and engine readiness from real application state.
+- **Structured Logging & Log Viewer (`ConduitLogger`, `LogFormatterAndFilter`, `LogsScreen`)**: Upgraded Room to **v9** (`MIGRATION_8_9`) adding 9 `LogCategory` values (`Application`, `Telegram`, `Authentication`, `Download Engine`, `Proxy Engine`, `Scheduler`, `Storage`, `Database`, `Android Services`), `component`, `event`, `errorCode`, `diagnosticContext`, and `index_logs_category`. Scrubs sensitive values across all structured fields and exports. Rebuilt `LogsScreen` with search, severity/category/date filters (incl. custom `DateRangePicker`), multi-select clipboard copy, SAF `.log`/`.json` export, and clear confirmation.
+- **Statistics Charts & Speed Telemetry (`StatisticsAggregator`, `StatisticsScreen`)**: Added `peakSpeedBps`, `avgSpeedSumBps`, `avgSpeedSamples`, and `totalTransferDurationMillis` to `stats_daily` (sampled in `ConduitDownloadEngine` and preserved in `recordDailyStat(...)`). Rebuilt `StatisticsScreen` with deduplicated KPIs, interactive `Daily` / `Weekly` / `Monthly` Compose `Canvas` bar chart with accessibility semantics, smoothed proxy RTT bars, and proxy reliability/health history.
+- **Event Notification System (`ConduitNotificationCoordinator`)**: Added 3 channels (`conduit_events_downloads`, `conduit_events_proxy`, `conduit_events_scheduler`) covering 7 events (`DOWNLOAD_COMPLETED`, `DOWNLOAD_FAILED`, `QUEUE_COMPLETED`, `PROXY_DISCONNECTED`, `PROXY_SWITCHED`, `SCHEDULED_DOWNLOAD_STARTED` enabled by default; `DOWNLOAD_STARTED` off by default) with `POST_NOTIFICATIONS` runtime flow, master + per-event toggles in `SettingsScreen`, `10s` per-key throttling, and `LogRedactor` scrubbing.
+- **Tests & Docs**: Added `ConduitMonitoringAndUiTest` (6 tests) and `migration8To9AddsStructuredLogsAndSpeedStatsColumns` in `ConduitDatabaseTest` (**79 / 79 tests passing**); updated `DEVELOPMENT_STATUS.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `TESTING.md`, `SECURITY.md`, `README.md`, and `CHANGELOG.md`.
+
+### Fixed
+- **Statistics Triple-Counting Bug**: Replaced raw summation across `downloads + downloadHistory + dailyStats` in `StatisticsScreen` (and `DashboardScreen`) with `StatisticsAggregator`, preventing completed transfer bytes from being triple-counted and completed/failed counts from being double-counted.
+- **Daily Stats Speed Preservation**: Updated `ConduitDownloadEngine.recordDailyStat(...)` to preserve persisted `peakSpeedBps`, `avgSpeedSumBps`, `avgSpeedSamples`, and `totalTransferDurationMillis` when updating daily byte/outcome rollups.
+
 ## [7.0.0-phase7] — 2026-12-20
 
 ### Added

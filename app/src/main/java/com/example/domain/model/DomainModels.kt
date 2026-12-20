@@ -6,6 +6,46 @@ enum class ThemeMode(val label: String) {
   LIGHT("Light")
 }
 
+enum class AccentPreset(val label: String, val summary: String) {
+  CYAN("Cyan-Teal", "Precision technical cyan"),
+  INDIGO("Indigo", "Cool slate indigo"),
+  EMERALD("Emerald", "High-contrast signal green"),
+  AMBER("Amber", "Warm muted industrial amber")
+}
+
+enum class NotificationEventType(
+  val label: String,
+  val channelId: String,
+  val defaultEnabled: Boolean
+) {
+  DOWNLOAD_STARTED("Download started", "conduit_events_downloads", false),
+  DOWNLOAD_COMPLETED("Download completed", "conduit_events_downloads", true),
+  DOWNLOAD_FAILED("Download failed", "conduit_events_downloads", true),
+  QUEUE_COMPLETED("Queue completed", "conduit_events_downloads", true),
+  PROXY_DISCONNECTED("Proxy disconnected", "conduit_events_proxy", true),
+  PROXY_SWITCHED("Proxy switched", "conduit_events_proxy", true),
+  SCHEDULED_DOWNLOAD_STARTED("Scheduled download started", "conduit_events_scheduler", true)
+}
+
+enum class StatsRange(val label: String) {
+  DAILY("Daily"),
+  WEEKLY("Weekly"),
+  MONTHLY("Monthly")
+}
+
+enum class LogDateFilter(val label: String) {
+  ALL("All dates"),
+  TODAY("Today"),
+  LAST_24H("Last 24h"),
+  LAST_7D("Last 7d"),
+  CUSTOM("Custom")
+}
+
+enum class LogExportFormat(val label: String, val extension: String, val mimeType: String) {
+  PLAIN_TEXT("Plain Text (.log)", "log", "text/plain"),
+  JSON("Structured JSON (.json)", "json", "application/json")
+}
+
 enum class RetryBackoffMode(val label: String) {
   EXPONENTIAL("Exponential"),
   LINEAR("Linear"),
@@ -119,6 +159,18 @@ enum class LogSeverity(val label: String, val level: Int) {
   ERROR("ERROR", 3)
 }
 
+enum class LogCategory(val label: String) {
+  APPLICATION("Application"),
+  TELEGRAM("Telegram"),
+  AUTHENTICATION("Authentication"),
+  DOWNLOAD_ENGINE("Download Engine"),
+  PROXY_ENGINE("Proxy Engine"),
+  SCHEDULER("Scheduler"),
+  STORAGE("Storage"),
+  DATABASE("Database"),
+  ANDROID_SERVICES("Android Services")
+}
+
 enum class LogTag(val label: String) {
   ENGINE("ENGINE"),
   DOWNLOAD("DOWNLOAD"),
@@ -126,7 +178,17 @@ enum class LogTag(val label: String) {
   SCHEDULER("SCHEDULER"),
   SECURITY("SECURITY"),
   STORAGE("STORAGE"),
-  UI("UI")
+  UI("UI");
+
+  fun toCategory(): LogCategory = when (this) {
+    ENGINE -> LogCategory.TELEGRAM
+    DOWNLOAD -> LogCategory.DOWNLOAD_ENGINE
+    PROXY -> LogCategory.PROXY_ENGINE
+    SCHEDULER -> LogCategory.SCHEDULER
+    SECURITY -> LogCategory.AUTHENTICATION
+    STORAGE -> LogCategory.STORAGE
+    UI -> LogCategory.APPLICATION
+  }
 }
 
 data class EngineReadiness(
@@ -171,7 +233,16 @@ data class ManagedFileInfo(
 
 data class AppSettings(
   val themeMode: ThemeMode = ThemeMode.DARK,
+  val accentPreset: AccentPreset = AccentPreset.CYAN,
   val dynamicColor: Boolean = false,
+  val notificationsEnabled: Boolean = true,
+  val notifyDownloadStarted: Boolean = false,
+  val notifyDownloadCompleted: Boolean = true,
+  val notifyDownloadFailed: Boolean = true,
+  val notifyProxyDisconnected: Boolean = true,
+  val notifyProxySwitched: Boolean = true,
+  val notifyQueueCompleted: Boolean = true,
+  val notifyScheduledDownloadStarted: Boolean = true,
   val maxConcurrentDownloads: Int = 3,
   val defaultChunkCeiling: Int = 4,
   val globalMaxChunkRequests: Int = 8,
@@ -205,7 +276,20 @@ data class AppSettings(
   val tunnelFallbackDns: String = "8.8.8.8",
   val tunnelMtu: Int = 1420,
   val lastActiveTunnelId: Long? = null
-)
+) {
+  fun isNotificationEnabled(type: NotificationEventType): Boolean {
+    if (!notificationsEnabled) return false
+    return when (type) {
+      NotificationEventType.DOWNLOAD_STARTED -> notifyDownloadStarted
+      NotificationEventType.DOWNLOAD_COMPLETED -> notifyDownloadCompleted
+      NotificationEventType.DOWNLOAD_FAILED -> notifyDownloadFailed
+      NotificationEventType.QUEUE_COMPLETED -> notifyQueueCompleted
+      NotificationEventType.PROXY_DISCONNECTED -> notifyProxyDisconnected
+      NotificationEventType.PROXY_SWITCHED -> notifyProxySwitched
+      NotificationEventType.SCHEDULED_DOWNLOAD_STARTED -> notifyScheduledDownloadStarted
+    }
+  }
+}
 
 data class ApiCredentialProfile(
   val id: Long = 0,
@@ -399,15 +483,27 @@ data class LogEntryModel(
   val timestampMillis: Long = System.currentTimeMillis(),
   val severity: LogSeverity,
   val tag: LogTag,
-  val message: String
+  val message: String,
+  val category: LogCategory = tag.toCategory(),
+  val component: String = tag.label,
+  val event: String = "log",
+  val errorCode: String? = null,
+  val diagnosticContext: String? = null
 )
 
 data class DailyStatModel(
   val dateIso: String,
   val bytesDownloaded: Long = 0L,
   val filesCompleted: Int = 0,
-  val filesFailed: Int = 0
-)
+  val filesFailed: Int = 0,
+  val peakSpeedBps: Long = 0L,
+  val avgSpeedSumBps: Long = 0L,
+  val avgSpeedSamples: Int = 0,
+  val totalTransferDurationMillis: Long = 0L
+) {
+  val averageSpeedBps: Long
+    get() = if (avgSpeedSamples > 0) avgSpeedSumBps / avgSpeedSamples else 0L
+}
 
 data class DownloadHistoryModel(
   val id: Long = 0,

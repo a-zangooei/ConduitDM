@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
@@ -18,22 +19,33 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.domain.model.DownloadStatus
 import com.example.domain.model.ProxyFailureKind
 import com.example.domain.model.ProxyHealthStatus
+import com.example.domain.model.StatsRange
 import com.example.domain.util.Formatters
+import com.example.domain.util.StatisticsAggregator
+import com.example.domain.util.TransferChartPoint
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.MetricTile
 import com.example.ui.components.PillTone
@@ -54,86 +66,110 @@ fun StatisticsScreen(
   val proxies by viewModel.proxies.collectAsStateWithLifecycle()
   val dailyStats by viewModel.dailyStats.collectAsStateWithLifecycle()
   val proxyHealthEvents by viewModel.proxyHealthEvents.collectAsStateWithLifecycle()
+  val liveMetrics by viewModel.downloadLiveMetrics.collectAsStateWithLifecycle()
   val failoverState by viewModel.failoverState.collectAsStateWithLifecycle()
 
-  val semantic = ConduitThemeExtras.colors
-  val totalDownloadedBytes = downloads.sumOf { it.downloadedBytes } +
-    downloadHistory.sumOf { it.totalBytes } +
-    dailyStats.sumOf { it.bytesDownloaded }
-  val completedCount = downloads.count { it.status == DownloadStatus.COMPLETED } +
-    downloadHistory.count { it.finalStatus == DownloadStatus.COMPLETED }
-  val failedCount = downloads.count { it.status == DownloadStatus.FAILED } +
-    downloadHistory.count { it.finalStatus == DownloadStatus.FAILED }
-  val measuredProxies = proxies.filter {
-    (it.healthStatus == ProxyHealthStatus.REACHABLE || it.healthStatus == ProxyHealthStatus.TELEGRAM_VERIFIED) &&
-      (it.averageLatencyMs ?: it.lastLatencyMs) != null
-  }
-  val avgLatency = measuredProxies.mapNotNull { it.averageLatencyMs ?: it.lastLatencyMs }
-    .takeIf { it.isNotEmpty() }?.average()?.toLong()
+  var selectedRangeName by rememberSaveable { mutableStateOf(StatsRange.DAILY.name) }
+  val selectedRange = StatsRange.entries.firstOrNull { it.name == selectedRangeName } ?: StatsRange.DAILY
 
-  val totalProxyConnections = proxies.sumOf { it.totalConnections }
-  val totalProxySuccess = proxies.sumOf { it.successfulConnections }
-  val overallSuccessRate = if (totalProxyConnections > 0) {
-    ((totalProxySuccess * 100.0) / totalProxyConnections.toDouble()).toInt().coerceIn(0, 100)
-  } else 0
-  val totalProxiedBytes = proxies.sumOf { it.totalTransferredBytes }
-  val totalProxyUptimeMillis = proxies.sumOf { it.totalUptimeMillis }
+  val semantic = ConduitThemeExtras.colors
+  val stats = remember(downloads, downloadHistory, dailyStats, liveMetrics, proxies) {
+    StatisticsAggregator.aggregate(
+      downloads = downloads,
+      history = downloadHistory,
+      dailyStats = dailyStats,
+      liveMetrics = liveMetrics,
+      proxies = proxies
+    )
+  }
+  val chartPoints = remember(selectedRange, dailyStats) {
+    StatisticsAggregator.buildChartPoints(selectedRange, dailyStats)
+  }
+  val measuredProxies = remember(proxies) {
+    proxies.filter {
+      (it.healthStatus == ProxyHealthStatus.REACHABLE || it.healthStatus == ProxyHealthStatus.TELEGRAM_VERIFIED) &&
+        (it.averageLatencyMs ?: it.lastLatencyMs) != null
+    }
+  }
 
   LazyColumn(
     modifier = modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
+    // KPI Grid — Deduplicated Real Metrics
     item {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           MetricTile(
-            label = "Downloaded",
-            value = Formatters.formatBytes(totalDownloadedBytes),
-            subtitle = "Real persisted bytes",
+            label = "Total Transferred",
+            value = Formatters.formatBytes(stats.totalTransferredBytes),
+            subtitle = "Deduplicated real bytes",
             icon = Icons.Filled.BarChart,
             modifier = Modifier.weight(1f)
           )
           MetricTile(
-            label = "Avg Smoothed RTT",
-            value = if (avgLatency != null) "$avgLatency ms" else "—",
-            subtitle = "${measuredProxies.size} measured profile${if (measuredProxies.size == 1) "" else "s"}",
-            icon = Icons.Filled.Speed,
-            accent = semantic.success,
+            label = "Today / 7d",
+            value = Formatters.formatBytes(stats.todayBytes),
+            subtitle = "7d ${Formatters.formatBytes(stats.last7DaysBytes)} · 30d ${Formatters.formatBytes(stats.last30DaysBytes)}",
+            icon = Icons.Filled.BarChart,
+            accent = MaterialTheme.colorScheme.primary,
             modifier = Modifier.weight(1f)
           )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           MetricTile(
-            label = "Completed",
-            value = "$completedCount",
-            subtitle = "${downloadHistory.size} history · ${downloads.size} queue",
+            label = "Average Speed",
+            value = if (stats.averageSpeedBps > 0L) Formatters.formatBytesPerSecond(stats.averageSpeedBps) else "—",
+            subtitle = if (stats.aggregateLiveSpeedBps > 0L) "Live ${Formatters.formatBytesPerSecond(stats.aggregateLiveSpeedBps)}" else "Historical transfer mean",
+            icon = Icons.Filled.Speed,
+            accent = semantic.success,
+            modifier = Modifier.weight(1f)
+          )
+          MetricTile(
+            label = "Peak Speed",
+            value = if (stats.peakSpeedBps > 0L) Formatters.formatBytesPerSecond(stats.peakSpeedBps) else "—",
+            subtitle = "Highest recorded rate",
+            icon = Icons.Filled.Speed,
+            accent = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f)
+          )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          MetricTile(
+            label = "Successful",
+            value = "${stats.totalCompletedCount}",
+            subtitle = "${downloadHistory.size} history record(s)",
             icon = Icons.Filled.CheckCircle,
             accent = semantic.success,
             modifier = Modifier.weight(1f)
           )
           MetricTile(
             label = "Failed",
-            value = "$failedCount",
-            subtitle = "Retry-eligible",
+            value = "${stats.totalFailedCount}",
+            subtitle = "${stats.currentFailedCount} active failure(s)",
             icon = Icons.Filled.ErrorOutline,
-            accent = if (failedCount > 0) semantic.danger else semantic.mutedText,
+            accent = if (stats.totalFailedCount > 0) semantic.danger else semantic.mutedText,
             modifier = Modifier.weight(1f)
           )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           MetricTile(
-            label = "Proxy Success",
-            value = if (totalProxyConnections > 0) "$overallSuccessRate%" else "—",
-            subtitle = "$totalProxySuccess/$totalProxyConnections attempts · ${failoverState.rotationCount} rot",
+            label = "Proxy Reliability",
+            value = if (stats.proxySummary.totalAttempts > 0) "${stats.proxySummary.successRatePercent}%" else "—",
+            subtitle = "${stats.proxySummary.successfulAttempts}/${stats.proxySummary.totalAttempts} ok · ${failoverState.rotationCount} rot",
             icon = Icons.Filled.SwapHoriz,
-            accent = if (totalProxyConnections > 0 && overallSuccessRate >= 80) semantic.success else MaterialTheme.colorScheme.primary,
+            accent = if (stats.proxySummary.totalAttempts > 0 && stats.proxySummary.successRatePercent >= 80) {
+              semantic.success
+            } else {
+              MaterialTheme.colorScheme.primary
+            },
             modifier = Modifier.weight(1f)
           )
           MetricTile(
             label = "Proxied Data",
-            value = Formatters.formatBytes(totalProxiedBytes),
-            subtitle = "Uptime ${Formatters.formatDurationShort(totalProxyUptimeMillis)}",
+            value = Formatters.formatBytes(stats.proxySummary.totalProxiedBytes),
+            subtitle = "Uptime ${Formatters.formatDurationShort(stats.proxySummary.totalUptimeMillis)}",
             icon = Icons.Filled.Lan,
             modifier = Modifier.weight(1f)
           )
@@ -141,6 +177,34 @@ fun StatisticsScreen(
       }
     }
 
+    // Daily / Weekly / Monthly Bar Chart
+    item {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionHeader(title = "Transfer Volume")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          StatsRange.entries.forEach { range ->
+            FilterChip(
+              selected = selectedRange == range,
+              onClick = { selectedRangeName = range.name },
+              label = { Text(range.label) },
+              modifier = Modifier.testTag("stats_range_${range.name.lowercase()}")
+            )
+          }
+        }
+        val hasAnyData = chartPoints.any { it.bytesDownloaded > 0L }
+        if (!hasAnyData) {
+          EmptyStatePanel(
+            icon = Icons.Filled.BarChart,
+            title = "No ${selectedRange.label.lowercase()} transfers recorded yet",
+            description = "Completed download volumes populate this chart from persisted daily records automatically. Zero synthetic data is generated."
+          )
+        } else {
+          TransferBarChartCard(points = chartPoints, range = selectedRange)
+        }
+      }
+    }
+
+    // Measured Proxy Latency
     item {
       SectionHeader(title = "Measured Proxy Latency (Smoothed RTT)")
       Spacer(modifier = Modifier.height(6.dp))
@@ -148,7 +212,7 @@ fun StatisticsScreen(
         EmptyStatePanel(
           icon = Icons.Filled.Lan,
           title = "No latency probes recorded yet",
-          description = "Run a real Probe from the Proxies screen to populate smoothed round-trip latency bars here. No synthetic history is fabricated."
+          description = "Run a real Probe from the Proxies screen to populate smoothed round-trip latency bars here."
         )
       } else {
         val maxLatency = (measuredProxies.maxOfOrNull { it.averageLatencyMs ?: it.lastLatencyMs ?: 0L } ?: 1L).coerceAtLeast(1L)
@@ -184,6 +248,9 @@ fun StatisticsScreen(
                   modifier = Modifier
                     .fillMaxWidth()
                     .height(8.dp)
+                    .semantics {
+                      contentDescription = "${proxy.label} latency $latency milliseconds"
+                    }
                 ) {
                   drawRoundRect(
                     color = trackColor,
@@ -203,6 +270,7 @@ fun StatisticsScreen(
       }
     }
 
+    // Proxy Health & Failure History
     item {
       SectionHeader(title = "Proxy Health & Failure History")
       Spacer(modifier = Modifier.height(6.dp))
@@ -264,6 +332,7 @@ fun StatisticsScreen(
       }
     }
 
+    // Download History
     item {
       SectionHeader(title = "Download History")
       Spacer(modifier = Modifier.height(6.dp))
@@ -281,7 +350,13 @@ fun StatisticsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
               ) {
-                Text(item.fileName, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                Text(
+                  item.fileName,
+                  style = MaterialTheme.typography.titleSmall,
+                  modifier = Modifier.weight(1f),
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
                 Text(Formatters.formatBytes(item.totalBytes), style = MonoDataStyle, color = semantic.mutedText)
               }
               Spacer(modifier = Modifier.height(4.dp))
@@ -293,6 +368,106 @@ fun StatisticsScreen(
             }
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+private fun TransferBarChartCard(
+  points: List<TransferChartPoint>,
+  range: StatsRange
+) {
+  val semantic = ConduitThemeExtras.colors
+  val maxBytes = (points.maxOfOrNull { it.bytesDownloaded } ?: 1L).coerceAtLeast(1L)
+  val totalPeriodBytes = points.sumOf { it.bytesDownloaded }
+  val barColor = MaterialTheme.colorScheme.primary
+  val trackColor = MaterialTheme.colorScheme.surface
+  val axisColor = semantic.cardBorder
+
+  val summaryDescription = "${range.label} transfer chart totaling ${Formatters.formatBytes(totalPeriodBytes)}, peak ${Formatters.formatBytes(maxBytes)}"
+
+  TelemetryCard(
+    modifier = Modifier
+      .testTag("stats_bar_chart")
+      .semantics { contentDescription = summaryDescription }
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Text(
+        text = "${range.label} Total: ${Formatters.formatBytes(totalPeriodBytes)}",
+        style = MaterialTheme.typography.titleSmall
+      )
+      Text(
+        text = "Peak ${Formatters.formatBytes(maxBytes)}",
+        style = MonoDataStyle,
+        color = semantic.mutedText
+      )
+    }
+    Spacer(modifier = Modifier.height(14.dp))
+    Canvas(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(140.dp)
+    ) {
+      val count = points.size.coerceAtLeast(1)
+      val slotWidth = size.width / count.toFloat()
+      val barWidth = (slotWidth * 0.58f).coerceAtLeast(6f)
+      val bottomY = size.height - 2f
+
+      drawLine(
+        color = axisColor,
+        start = Offset(0f, bottomY),
+        end = Offset(size.width, bottomY),
+        strokeWidth = 2f
+      )
+      drawLine(
+        color = axisColor.copy(alpha = 0.45f),
+        start = Offset(0f, size.height * 0.5f),
+        end = Offset(size.width, size.height * 0.5f),
+        strokeWidth = 1f
+      )
+
+      points.forEachIndexed { index, point ->
+        val ratio = (point.bytesDownloaded.toFloat() / maxBytes.toFloat()).coerceIn(0f, 1f)
+        val x = index * slotWidth + (slotWidth - barWidth) / 2f
+        drawRoundRect(
+          color = trackColor.copy(alpha = 0.55f),
+          topLeft = Offset(x, 4f),
+          size = Size(barWidth, bottomY - 4f),
+          cornerRadius = CornerRadius(6f, 6f)
+        )
+        if (point.bytesDownloaded > 0L) {
+          val barHeight = ((bottomY - 4f) * ratio).coerceAtLeast(6f)
+          drawRoundRect(
+            color = barColor,
+            topLeft = Offset(x, bottomY - barHeight),
+            size = Size(barWidth, barHeight),
+            cornerRadius = CornerRadius(6f, 6f)
+          )
+        }
+      }
+    }
+    Spacer(modifier = Modifier.height(6.dp))
+    // Keep x-axis labels clean and uncluttered
+    val labelStep = if (points.size > 10) 2 else 1
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+      horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+      points.forEachIndexed { index, point ->
+        val show = index % labelStep == 0 || index == points.lastIndex
+        Text(
+          text = if (show) point.label else "",
+          style = MaterialTheme.typography.labelSmall,
+          color = semantic.mutedText,
+          textAlign = TextAlign.Center,
+          maxLines = 1,
+          modifier = Modifier.weight(1f)
+        )
       }
     }
   }

@@ -2,11 +2,13 @@
 
 **Independent Android Telegram Download Manager** built with Kotlin, Jetpack Compose, Material 3, Room, Android Keystore, TDLib, and WorkManager.
 
-> **Current Phase:** Phase 7 — Download Scheduling and Automation (one-time/daily/weekly/repeating schedules; timezone & reboot reconciliation; Wi-Fi/charging/Battery-Saver/storage/daily-limit conditions; rule-based `Trigger -> Conditions -> Action` automation engine executing through the real download engine; `WorkManager` best-effort background scheduling with zero exact alarm permissions; Room DB **v8**).
+> **Current Phase:** Phase 8 — Final UI/UX, Logging and Monitoring (curated accent presets + dynamic color alongside Light/Dark/System themes; real-time Dashboard; structured logging across 9 categories with redacted `.log`/`.json` export & date/category filtering; deduplicated Statistics with Daily/Weekly/Monthly bar charts and average/peak speed tracking; 3-channel / 7-event Android notifications with Settings controls; Room DB **v9**).
 >
 > **License & Scope Notice:** `net.clever-vpn:libbox-android:2.1.6` is licensed under **GNU GPLv3** (strong copyleft). Existing TCP/MTProto sockets cannot seamlessly migrate mid-connection; during failover, transfers pause cleanly while preserving completed chunks, verify Telegram connectivity on the replacement route, and auto-resume incomplete chunks. Scheduled runs use `WorkManager` and respect Doze/background limits without requesting exact alarm permissions. Locally computed SHA-256 hashes are explicitly labeled as local because Telegram does not provide a source checksum.
 
-## Key Capabilities (Phase 1 – Phase 7)
+## Key Capabilities (Phase 1 – Phase 8)
+
+- **Final UI/UX, Logging & Monitoring (Phase 8)**: Curated accent presets (`Cyan-Teal`, `Indigo`, `Emerald`, `Amber`) + dynamic color with Light/Dark/System themes, real-time Dashboard derived from live app state, structured logging across 9 categories with `component`/`event`/`errorCode`/`diagnosticContext` and redacted `.log`/`.json` SAF export + multi-select copy + custom date range filtering, deduplicated Statistics with `Daily`/`Weekly`/`Monthly` Canvas bar charts and avg/peak speed persistence, and 7-event throttled/redacted Android notifications (`POST_NOTIFICATIONS` runtime flow + Settings controls).
 
 - **Download Scheduling & Automation (Phase 7)**: One-time, daily, weekly, and repeating schedules (with overnight windows, timezone tracking, missed-schedule skipping, and duplicate execution prevention), Android network/charging/Battery-Saver/storage/daily-transfer condition monitoring, daily transfer limit midnight reset, `Trigger -> Conditions -> Action` automation rules executing real `ConduitDownloadEngine` actions, `WorkManager` + `RECEIVE_BOOT_COMPLETED` reboot/timezone reconciliation, and execution history UI.
 
@@ -17,30 +19,30 @@
 - **High-Performance Download Engine**: Aligned TDLib `offset`/`limit` chunk planning (4 KiB aligned, capped at `<= 1024` DB rows), positional `FileChannel` writes to `.part` files, dynamic per-file concurrency, `TokenBucketRateLimiter`, retry backoff, `StatFs` storage guards, pause/resume without re-downloading completed chunks, and restart recovery via `remoteFileId`.
 - **Foreground Execution & Recovery**: `DownloadForegroundService` (`foregroundServiceType="dataSync"`) with live progress/speed notification & Pause All action, and constrained `DownloadRecoveryWorker` (`WorkManager`).
 - **Real TDLib Multi-Account Authentication**: Phone login (country picker, dynamic delivery channel messaging, resend timer, expired/invalid/FLOOD_WAIT handling), 2FA password step, ZXing QR login, per-account Production/Test DC toggle, session restore, reconnect, and isolated logout.
-- **Persistent Room Database (v8)**: 13 relational tables (`automation_rules` & `scheduler_execution_history` added in v8) with explicit non-destructive migrations (`MIGRATION_1_2` through `MIGRATION_7_8`).
+- **Persistent Room Database (v9)**: 13 relational tables with explicit non-destructive migrations (`MIGRATION_1_2` through `MIGRATION_8_9`, adding structured log columns + category index and daily speed/duration metrics in v9).
 - **Android Keystore Vault & Hardened Security**: `AES/GCM/NoPadding` encryption with random per-value IVs, per-account 32-byte wrapped TDLib DB keys, `noBackupFilesDir/tdlib/` & `singbox/` isolation, `SetLogVerbosityLevel(0)`, `PathConfinement`, and automatic `LogRedactor`.
-- **Adaptive Material 3 UI**: Dual-mode Dark/Light/System themes with bundled `Space Grotesk`, `Inter`, and `JetBrains Mono` typography; `NavigationBar` + overflow sheet on phones and `NavigationRail` on tablets/foldables.
+- **Adaptive Material 3 UI**: Dual-mode Dark/Light/System themes with accent presets + dynamic color and bundled `Space Grotesk`, `Inter`, and `JetBrains Mono` typography; `NavigationBar` + overflow sheet on phones and `NavigationRail` on tablets/foldables.
 
 ## Navigation Sections
 
-1. Dashboard (active Telegram account, live speed / queue paused / failover & tunnel status, storage, network, vault health, engine readiness)
+1. Dashboard (active/queued/completed/failed counts, live & peak speed, deduplicated total/today data, active Telegram account, active proxy, connection status, schedules, storage, network, vault health, quick actions, engine readiness)
 2. Downloads (`t.me` Link / Saved Messages picker, queue controls, reordering, status/category filters, duplicate warning dialog, `DownloadDetailsSheet`, `ChunkProgressStrip`)
 3. Telegram Accounts (encrypted API ID/Hash profiles, isolated TDLib sessions, Phone/2FA/QR login, Test DC toggle)
 4. Proxies (live `IntelligentFailoverBanner` with manual Rotate & strategy chips, Telegram proxies & embedded tunnels, `ProxyHealthHistoryDialog`, Add/Edit/Duplicate/Delete/Import/Export/DNS-IPv6-MTU dialogs)
 5. Scheduler (`Schedules` / `Rules` / `History` tabs, live next-run & conditions, rule editor, execution history)
 6. File Manager (search, sort, category/partial filters, `FileProvider` Open/Share, file details, orphaned `.part` cleanup, export to `Downloads/ConduitDM/`, path-confined deletion)
-7. Statistics (real DB-derived counters, smoothed proxy RTT bars, proxy success/data/uptime stats, health & failure history, download history)
-8. Logs (filterable, automatically redacted diagnostic log stream)
-9. Settings (theme, global file/chunk/request caps, unlimited speed, priority aging, duplicate policy, Intelligent Proxy & Failover policies, Download Policies & Automation, category SAF copy folders, `libbox` GPLv3 notice, retention, vault diagnostics)
+7. Statistics (deduplicated KPIs, `Daily`/`Weekly`/`Monthly` Canvas bar charts, average & peak speed, smoothed proxy RTT bars, proxy success/data/uptime stats, health & failure history, download history)
+8. Logs (structured search, severity/category/date filters incl. custom range, multi-select copy, `.log`/`.json` redacted SAF export, clear confirmation)
+9. Settings (theme, accent presets & dynamic color, Notifications master + 7 event toggles, global file/chunk/request caps, unlimited speed, priority aging, duplicate policy, Intelligent Proxy & Failover policies, Download Policies & Automation, category SAF copy folders, `libbox` GPLv3 notice, retention, DB v9 & vault diagnostics)
 
 ## Documentation Index
 
-- `ARCHITECTURE.md` — Layered design, failover & download recovery flows, Room v8 schema
-- `ROADMAP.md` — Phased execution plan (Phase 1 – Phase 7 complete, Phase 8 planned)
+- `ARCHITECTURE.md` — Layered design, failover & download recovery flows, Room v9 schema
+- `ROADMAP.md` — Phased execution plan (Phase 1 – Phase 8 complete, Release QA planned)
 - `CHANGELOG.md` — Version history
 - `BUILD.md` — Build requirements, `libbox` AAR size/16 KB notes, Gradle configuration
-- `TESTING.md` — Test suites (**72 / 72**), offline benchmarks, and live-test disclaimer
-- `SECURITY.md` — Keystore encryption, VPN routing scope, `protect(fd)`, subscription hardening, FGS compliance
+- `TESTING.md` — Test suites (**79 / 79**), offline benchmarks, and live-test disclaimer
+- `SECURITY.md` — Keystore encryption, structured log/export/notification redaction, VPN routing scope, `protect(fd)`, subscription hardening, FGS compliance
 - `THIRD_PARTY_LICENSES.md` — Bundled dependency licenses (TDLib Boost 1.0, `libbox` **GNU GPLv3**, WorkManager Apache 2.0)
 - `DEVELOPMENT_STATUS.md` — Live phase progress, limitations, build/test status, and next tasks
 
