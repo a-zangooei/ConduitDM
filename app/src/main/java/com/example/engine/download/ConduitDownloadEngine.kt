@@ -30,6 +30,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -203,9 +204,17 @@ class ConduitDownloadEngine(
     val job = activeJobs.remove(taskId)
     downloadRepository.updateStatus(taskId, DownloadStatus.PAUSED, null)
     job?.cancel()
+    withTimeoutOrNull(2_000L) { job?.join() }
     val task = downloadRepository.getById(taskId)
     if (task?.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
-      runCatching { gateway.cancelFileDownload(task.accountId, task.telegramFileId) }
+      runCatching {
+        gateway.releaseFileDownloadLease(
+          accountId = task.accountId,
+          fileId = task.telegramFileId,
+          ownerId = taskOwnerId(taskId),
+          deleteCachedIfIdle = false
+        )
+      }
     }
     clearMetricsSpeed(taskId)
     refreshActiveFlag()
@@ -230,10 +239,18 @@ class ConduitDownloadEngine(
     val job = activeJobs.remove(taskId)
     downloadRepository.updateStatus(taskId, DownloadStatus.CANCELLED, null)
     job?.cancel()
+    withTimeoutOrNull(2_000L) { job?.join() }
     val task = downloadRepository.getById(taskId)
     if (task != null) {
       if (task.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
-        runCatching { gateway.cancelFileDownload(task.accountId, task.telegramFileId) }
+        runCatching {
+          gateway.releaseFileDownloadLease(
+            accountId = task.accountId,
+            fileId = task.telegramFileId,
+            ownerId = taskOwnerId(taskId),
+            deleteCachedIfIdle = true
+          )
+        }
       }
       task.tempRelativePath?.let { tempRel ->
         PathConfinement.resolveSafeChild(downloadRootProvider(), tempRel).getOrNull()?.let { f ->
@@ -280,10 +297,19 @@ class ConduitDownloadEngine(
     val pending = downloadRepository.getPendingOrActiveTasks()
     pending.forEach { task ->
       if (task.hasTelegramSource) {
-        activeJobs.remove(task.id)?.cancel()
+        val job = activeJobs.remove(task.id)
         downloadRepository.updateStatus(task.id, DownloadStatus.PAUSED, "Paused by user")
+        job?.cancel()
+        withTimeoutOrNull(2_000L) { job?.join() }
         if (task.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
-          runCatching { gateway.cancelFileDownload(task.accountId, task.telegramFileId) }
+          runCatching {
+            gateway.releaseFileDownloadLease(
+              accountId = task.accountId,
+              fileId = task.telegramFileId,
+              ownerId = taskOwnerId(task.id),
+              deleteCachedIfIdle = false
+            )
+          }
         }
         clearMetricsSpeed(task.id)
       }
@@ -410,7 +436,14 @@ class ConduitDownloadEngine(
       withTimeoutOrNull(2_000L) { job?.join() }
       val task = downloadRepository.getById(taskId)
       if (task?.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
-        runCatching { gateway.cancelFileDownload(task.accountId, task.telegramFileId) }
+        runCatching {
+          gateway.releaseFileDownloadLease(
+            accountId = task.accountId,
+            fileId = task.telegramFileId,
+            ownerId = taskOwnerId(taskId),
+            deleteCachedIfIdle = false
+          )
+        }
       }
       clearMetricsSpeed(taskId)
       heldCount++
@@ -471,7 +504,14 @@ class ConduitDownloadEngine(
       job?.cancel()
       withTimeoutOrNull(2_000L) { job?.join() }
       if (job != null && task.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
-        runCatching { gateway.cancelFileDownload(task.accountId, task.telegramFileId) }
+        runCatching {
+          gateway.releaseFileDownloadLease(
+            accountId = task.accountId,
+            fileId = task.telegramFileId,
+            ownerId = taskOwnerId(task.id),
+            deleteCachedIfIdle = false
+          )
+        }
       }
       clearMetricsSpeed(task.id)
       heldCount++
@@ -495,7 +535,14 @@ class ConduitDownloadEngine(
       withTimeoutOrNull(2_000L) { job?.join() }
       val task = downloadRepository.getById(taskId)
       if (task?.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
-        runCatching { gateway.cancelFileDownload(task.accountId, task.telegramFileId) }
+        runCatching {
+          gateway.releaseFileDownloadLease(
+            accountId = task.accountId,
+            fileId = task.telegramFileId,
+            ownerId = taskOwnerId(taskId),
+            deleteCachedIfIdle = false
+          )
+        }
       }
       clearMetricsSpeed(taskId)
     }
@@ -591,6 +638,11 @@ class ConduitDownloadEngine(
       return
     }
 
+    val ownerId = taskOwnerId(taskId)
+    var leaseFileId = 0
+    var leaseAcquired = false
+    var leaseReleased = false
+
     try {
       hadActiveSinceIdle = true
       downloadRepository.updateStatus(taskId, DownloadStatus.PREPARING, null)
@@ -601,6 +653,7 @@ class ConduitDownloadEngine(
         pauseOrFailForError(task, err.message ?: "Unable to resolve Telegram file handle.")
         return
       }
+      leaseFileId = activeFileId
       if (activeFileId != task.telegramFileId) {
         downloadRepository.updateTelegramFileId(taskId, activeFileId)
       }
@@ -679,6 +732,16 @@ class ConduitDownloadEngine(
 
         val incomplete = ChunkPlanner.findIncomplete(chunks)
         if (incomplete.isNotEmpty()) {
+          val firstIncompleteOffset = incomplete.minOfOrNull { it.startOffset } ?: 0L
+          gateway.acquireFileDownloadLease(
+            accountId = accountId,
+            fileId = activeFileId,
+            ownerId = ownerId,
+            priority = tdlibPriority,
+            initialStreamOffset = firstIncompleteOffset
+          ).getOrThrow()
+          leaseAcquired = true
+
           val workerSemaphore = Semaphore(concurrencyCtrl.effectiveLimit)
           coroutineScope {
             val jobs = incomplete.map { chunk ->
@@ -698,6 +761,7 @@ class ConduitDownloadEngine(
                       task = task,
                       accountId = accountId,
                       fileId = activeFileId,
+                      ownerId = ownerId,
                       priority = tdlibPriority,
                       chunk = chunk,
                       raf = raf,
@@ -782,6 +846,20 @@ class ConduitDownloadEngine(
         is IntegrityVerificationResult.Verified -> {
           val finalDuration = (System.currentTimeMillis() - startMillis).coerceAtLeast(1L)
           val finalAvgBps = (sessionWritten.get() * 1000L) / finalDuration
+          // Reclaim redundant TDLib cache copy only when no sibling lease depends on activeFileId
+          if (leaseAcquired && !leaseReleased) {
+            withContext(NonCancellable) {
+              runCatching {
+                gateway.releaseFileDownloadLease(
+                  accountId = accountId,
+                  fileId = activeFileId,
+                  ownerId = ownerId,
+                  deleteCachedIfIdle = true
+                )
+              }
+            }
+            leaseReleased = true
+          }
           downloadRepository.markCompleted(
             id = taskId,
             finalBytes = check.finalSizeBytes,
@@ -825,8 +903,6 @@ class ConduitDownloadEngine(
             failedDelta = 0,
             durationMillisDelta = finalDuration
           )
-          // Reclaim redundant TDLib cache copy once finalized safely in app-scoped folder
-          runCatching { gateway.deleteCachedFile(accountId, activeFileId) }
           _liveMetrics.update { it - taskId }
           val sessionDone = completedThisSession.incrementAndGet()
           runCatching { onDownloadCompleted?.invoke(taskId, finalFile.name, check.finalSizeBytes) }
@@ -876,13 +952,29 @@ class ConduitDownloadEngine(
         failTask(taskId, msg)
         recordDailyStat(bytesDelta = 0L, completedDelta = 0, failedDelta = 1)
       }
+    } finally {
+      if (leaseAcquired && !leaseReleased && leaseFileId != 0) {
+        withContext(NonCancellable) {
+          runCatching {
+            gateway.releaseFileDownloadLease(
+              accountId = accountId,
+              fileId = leaseFileId,
+              ownerId = ownerId,
+              deleteCachedIfIdle = false
+            )
+          }
+        }
+      }
     }
   }
+
+  private fun taskOwnerId(taskId: Long): String = "task:$taskId"
 
   private suspend fun downloadSingleChunk(
     task: DownloadTaskModel,
     accountId: Long,
     fileId: Int,
+    ownerId: String,
     priority: Int,
     chunk: DownloadChunkModel,
     raf: RandomAccessFile,
@@ -906,13 +998,14 @@ class ConduitDownloadEngine(
           throw StorageExhaustedException("Insufficient storage space (${freeBytes} B free).")
         }
 
-        // Request TDLib to download this exact aligned byte range
+        // Coordinate with per-file TDLib driver so concurrent chunks coalesce without canceling each other
         gateway.downloadRange(
           accountId = accountId,
           fileId = fileId,
           priority = priority,
           offset = chunk.startOffset,
-          limit = chunk.length
+          limit = chunk.length,
+          ownerId = ownerId
         ).getOrThrow()
 
         // Copy range into our .part file using bounded 128 KiB reads and positional FileChannel writes

@@ -368,6 +368,18 @@ class TdlibEngineManager(
     return transport.resolveRemoteFile(remoteFileId)
   }
 
+  override suspend fun acquireFileDownloadLease(
+    accountId: Long,
+    fileId: Int,
+    ownerId: String,
+    priority: Int,
+    initialStreamOffset: Long
+  ): Result<Unit> {
+    val transport = transports[accountId]
+      ?: return Result.failure(IllegalStateException("Telegram account #$accountId is disconnected."))
+    return transport.acquireFileDownloadLease(fileId, ownerId, priority, initialStreamOffset)
+  }
+
   override suspend fun downloadRange(
     accountId: Long,
     fileId: Int,
@@ -378,6 +390,19 @@ class TdlibEngineManager(
     val transport = transports[accountId]
       ?: return Result.failure(IllegalStateException("Telegram account #$accountId is disconnected."))
     return transport.downloadRange(fileId, priority, offset, limit)
+  }
+
+  override suspend fun downloadRange(
+    accountId: Long,
+    fileId: Int,
+    priority: Int,
+    offset: Long,
+    limit: Long,
+    ownerId: String
+  ): Result<Unit> {
+    val transport = transports[accountId]
+      ?: return Result.failure(IllegalStateException("Telegram account #$accountId is disconnected."))
+    return transport.downloadRange(fileId, priority, offset, limit, ownerId)
   }
 
   override suspend fun readRangePart(
@@ -399,6 +424,16 @@ class TdlibEngineManager(
   override suspend fun deleteCachedFile(accountId: Long, fileId: Int): Result<Unit> {
     val transport = transports[accountId] ?: return Result.success(Unit)
     return transport.deleteCachedFile(fileId)
+  }
+
+  override suspend fun releaseFileDownloadLease(
+    accountId: Long,
+    fileId: Int,
+    ownerId: String,
+    deleteCachedIfIdle: Boolean
+  ): Result<Unit> {
+    val transport = transports[accountId] ?: return Result.success(Unit)
+    return transport.releaseFileDownloadLease(fileId, ownerId, deleteCachedIfIdle)
   }
 
   fun hasAnyTransport(): Boolean = transports.isNotEmpty()

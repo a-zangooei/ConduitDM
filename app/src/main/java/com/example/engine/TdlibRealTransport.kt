@@ -26,8 +26,61 @@ class TdlibRealTransport(
   @Volatile
   private var client: Client? = null
 
+  @Volatile
+  private var fileCoordinator: TdlibFileDownloadCoordinator = createFileCoordinator()
+
+  private fun createFileCoordinator(): TdlibFileDownloadCoordinator =
+    TdlibFileDownloadCoordinator(
+      client = object : TdlibFileClient {
+        override suspend fun downloadFile(
+          fileId: Int,
+          priority: Int,
+          offset: Long,
+          limit: Long,
+          synchronous: Boolean
+        ): Result<TdFileSnapshot> =
+          sendObject(
+            TdApi.DownloadFile(
+              fileId,
+              priority.coerceIn(1, 32),
+              offset.coerceAtLeast(0L),
+              limit.coerceAtLeast(0L),
+              synchronous
+            )
+          ).mapCatching { obj ->
+            val file = obj as? TdApi.File ?: error("Unexpected response from DownloadFile.")
+            file.toSnapshot()
+          }
+
+        override suspend fun cancelDownloadFile(fileId: Int, onlyIfPending: Boolean): Result<Unit> =
+          sendUnit(TdApi.CancelDownloadFile(fileId, onlyIfPending))
+
+        override suspend fun getFile(fileId: Int): Result<TdFileSnapshot> =
+          sendObject(TdApi.GetFile(fileId)).mapCatching { obj ->
+            val file = obj as? TdApi.File ?: error("Unexpected response from GetFile.")
+            file.toSnapshot()
+          }
+
+        override suspend fun readFilePart(fileId: Int, offset: Long, count: Int): Result<ByteArray> =
+          sendObject(
+            TdApi.ReadFilePart(
+              fileId,
+              offset.coerceAtLeast(0L),
+              count.coerceAtLeast(1).toLong()
+            )
+          ).mapCatching { obj ->
+            val part = obj as? TdApi.Data ?: error("Unexpected response from ReadFilePart.")
+            part.data
+          }
+
+        override suspend fun deleteFile(fileId: Int): Result<Unit> =
+          sendUnit(TdApi.DeleteFile(fileId))
+      }
+    )
+
   override suspend fun start() {
     if (client != null) return
+    fileCoordinator = createFileCoordinator()
     onEvent(TelegramSessionEvent.ConnectionChanged(TelegramConnectionState.INITIALIZING))
     // Disable TDLib's internal file/logcat dumping to prevent sensitive payload leakage.
     runCatching {
@@ -48,6 +101,9 @@ class TdlibRealTransport(
 
   private fun handleUpdate(obj: TdApi.Object) {
     when (obj) {
+      is TdApi.UpdateFile -> {
+        fileCoordinator.onFileUpdate(obj.file.toSnapshot())
+      }
       is TdApi.UpdateConnectionState -> {
         val mapped = when (obj.state) {
           is TdApi.ConnectionStateWaitingForNetwork -> TelegramConnectionState.DISCONNECTED
@@ -224,6 +280,7 @@ class TdlibRealTransport(
 
   override suspend fun close() {
     val current = client ?: return
+    runCatching { fileCoordinator.shutdown() }
     runCatching { sendUnit(TdApi.Close()) }
     if (client === current) {
       client = null
@@ -286,38 +343,58 @@ class TdlibRealTransport(
     }
   }
 
-  override suspend fun downloadRange(fileId: Int, priority: Int, offset: Long, limit: Long): Result<Unit> {
-    val safeOffset = offset.coerceAtLeast(0L)
-    val safeLimit = limit.coerceAtLeast(0L)
-    return sendUnit(
-      TdApi.DownloadFile(
-        fileId,
-        priority.coerceIn(1, 32),
-        safeOffset,
-        safeLimit,
-        true
-      )
-    )
-  }
+  override suspend fun acquireFileDownloadLease(
+    fileId: Int,
+    ownerId: String,
+    priority: Int,
+    initialStreamOffset: Long
+  ): Result<Unit> =
+    fileCoordinator.acquireLease(fileId, ownerId, priority, initialStreamOffset)
 
-  override suspend fun readRangePart(fileId: Int, offset: Long, count: Int): Result<ByteArray> {
-    return sendObject(
-      TdApi.ReadFilePart(
-        fileId,
-        offset.coerceAtLeast(0L),
-        count.coerceAtLeast(1).toLong()
-      )
-    ).mapCatching { obj ->
-      val part = obj as? TdApi.Data ?: error("Unexpected response from ReadFilePart.")
-      part.data
-    }
-  }
+  override suspend fun downloadRange(fileId: Int, priority: Int, offset: Long, limit: Long): Result<Unit> =
+    fileCoordinator.awaitRange(fileId, priority, offset, limit)
+
+  override suspend fun downloadRange(
+    fileId: Int,
+    priority: Int,
+    offset: Long,
+    limit: Long,
+    ownerId: String
+  ): Result<Unit> =
+    fileCoordinator.awaitRange(fileId, priority, offset, limit, ownerId)
+
+  override suspend fun readRangePart(fileId: Int, offset: Long, count: Int): Result<ByteArray> =
+    fileCoordinator.readRangePart(fileId, offset, count)
 
   override suspend fun cancelFileDownload(fileId: Int): Result<Unit> =
-    sendUnit(TdApi.CancelDownloadFile(fileId, false))
+    fileCoordinator.cancelLegacyDownload(fileId)
 
   override suspend fun deleteCachedFile(fileId: Int): Result<Unit> =
-    sendUnit(TdApi.DeleteFile(fileId))
+    fileCoordinator.deleteCachedFileIfIdle(fileId)
+
+  override suspend fun releaseFileDownloadLease(
+    fileId: Int,
+    ownerId: String,
+    deleteCachedIfIdle: Boolean
+  ): Result<Unit> =
+    fileCoordinator.releaseLease(fileId, ownerId, deleteCachedIfIdle)
+
+  private fun TdApi.File.toSnapshot(): TdFileSnapshot {
+    val total = if (expectedSize > 0L) expectedSize else size.coerceAtLeast(0L)
+    val loc = local
+    return TdFileSnapshot(
+      fileId = id,
+      totalSize = total,
+      path = loc?.path.orEmpty(),
+      canBeDownloaded = loc?.canBeDownloaded ?: true,
+      canBeDeleted = loc?.canBeDeleted ?: true,
+      isDownloadingActive = loc?.isDownloadingActive ?: false,
+      isDownloadingCompleted = loc?.isDownloadingCompleted ?: false,
+      downloadOffset = loc?.downloadOffset ?: 0L,
+      downloadedPrefixSize = loc?.downloadedPrefixSize ?: 0L,
+      downloadedSize = loc?.downloadedSize ?: 0L
+    )
+  }
 
   override suspend fun testTelegramProxy(
     protocol: com.example.domain.model.ProxyProtocol,

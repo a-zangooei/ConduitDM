@@ -209,14 +209,35 @@ interface TelegramSessionTransport {
   suspend fun resolveRemoteFile(remoteFileId: String): Result<Int> =
     Result.failure(UnsupportedOperationException("Remote file lookup not supported by this transport."))
 
+  suspend fun acquireFileDownloadLease(
+    fileId: Int,
+    ownerId: String,
+    priority: Int,
+    initialStreamOffset: Long = 0L
+  ): Result<Unit> = Result.success(Unit)
+
   suspend fun downloadRange(fileId: Int, priority: Int, offset: Long, limit: Long): Result<Unit> =
     Result.failure(UnsupportedOperationException("Range download not supported by this transport."))
+
+  suspend fun downloadRange(
+    fileId: Int,
+    priority: Int,
+    offset: Long,
+    limit: Long,
+    ownerId: String
+  ): Result<Unit> = downloadRange(fileId, priority, offset, limit)
 
   suspend fun readRangePart(fileId: Int, offset: Long, count: Int): Result<ByteArray> =
     Result.failure(UnsupportedOperationException("Range read not supported by this transport."))
 
   suspend fun cancelFileDownload(fileId: Int): Result<Unit> = Result.success(Unit)
   suspend fun deleteCachedFile(fileId: Int): Result<Unit> = Result.success(Unit)
+
+  suspend fun releaseFileDownloadLease(
+    fileId: Int,
+    ownerId: String,
+    deleteCachedIfIdle: Boolean = false
+  ): Result<Unit> = if (deleteCachedIfIdle) deleteCachedFile(fileId) else cancelFileDownload(fileId)
 
   // Phase 5 Telegram proxy adapter hooks (MTProto, SOCKS5, HTTP, HTTPS)
   suspend fun testTelegramProxy(
