@@ -14,19 +14,22 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.ConduitApplication
 import com.example.MainActivity
+import com.example.R
+import com.example.domain.util.AggregateDownloadProgress
+import com.example.domain.util.DownloadProgressCalculator
 import com.example.domain.util.Formatters
+import com.example.ui.navigation.ConduitRoutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
  * Android 14+ compliant `dataSync` foreground service displaying live aggregate
- * download speed, active file count, and Pause All / Open controls.
+ * byte-based download progress, speed, and Pause All / Open Downloads controls.
  */
 class DownloadForegroundService : Service() {
 
@@ -57,14 +60,23 @@ class DownloadForegroundService : Service() {
       }
       else -> {
         if (app.container.storageMonitor.checkReadyOrError().isFailure) {
+          val state = app.container.storageMonitor.accessState.value
           app.container.logger.warn(
             com.example.domain.model.LogTag.STORAGE,
-            "DownloadForegroundService stopped: storage permission required for Download/ConduitDM."
+            "DownloadForegroundService stopped: storage unavailable for Download/ConduitDM."
           )
+          app.container.notificationCoordinator.notifyStorageAccessLost(state, hadActiveDownloads = true)
+          serviceScope.launch {
+            runCatching { app.container.downloadEngine.onStorageAccessRevoked() }
+          }
           stopServiceGracefully()
           return START_NOT_STICKY
         }
-        startAsForeground(buildNotification(activeCount = 1, bytesPerSec = 0L, progressPct = 0))
+        val initialAggregate = DownloadProgressCalculator.computeAggregate(
+          metricsList = app.container.downloadEngine.liveMetrics.value.values,
+          hasActiveFallback = true
+        )
+        startAsForeground(buildNotification(initialAggregate))
         observeProgress(app)
       }
     }
@@ -75,13 +87,24 @@ class DownloadForegroundService : Service() {
     serviceScope.launch {
       val manager = getSystemService(NotificationManager::class.java)
       while (isActive) {
+        if (app.container.storageMonitor.checkReadyOrError().isFailure) {
+          val state = app.container.storageMonitor.accessState.value
+          app.container.logger.warn(
+            com.example.domain.model.LogTag.STORAGE,
+            "DownloadForegroundService stopped mid-transfer: storage unavailable for Download/ConduitDM."
+          )
+          app.container.notificationCoordinator.notifyStorageAccessLost(state, hadActiveDownloads = true)
+          runCatching { app.container.downloadEngine.onStorageAccessRevoked() }
+          stopServiceGracefully()
+          return@launch
+        }
+
         val active = app.container.downloadEngine.hasActiveDownloads.value
         val metrics = app.container.downloadEngine.liveMetrics.value
-        val totalSpeed = metrics.values.sumOf { it.bytesPerSecond }
-        val activeCount = metrics.values.count { it.activeChunkWorkers > 0 }.coerceAtLeast(if (active) 1 else 0)
-        val totalChunks = metrics.values.sumOf { it.chunksTotal }
-        val doneChunks = metrics.values.sumOf { it.chunksCompleted }
-        val pct = if (totalChunks > 0) ((doneChunks * 100) / totalChunks).coerceIn(0, 100) else 0
+        val aggregate = DownloadProgressCalculator.computeAggregate(
+          metricsList = metrics.values,
+          hasActiveFallback = active
+        )
 
         if (!active) {
           val pending = runCatching { app.container.downloadRepository.getPendingOrActiveTasks() }.getOrDefault(emptyList())
@@ -91,7 +114,7 @@ class DownloadForegroundService : Service() {
           }
         }
 
-        manager?.notify(NOTIFICATION_ID, buildNotification(activeCount, totalSpeed, pct))
+        manager?.notify(NOTIFICATION_ID, buildNotification(aggregate))
         delay(600L)
       }
     }
@@ -110,12 +133,14 @@ class DownloadForegroundService : Service() {
     stopSelf()
   }
 
-  private fun buildNotification(activeCount: Int, bytesPerSec: Long, progressPct: Int): Notification {
+  private fun buildNotification(aggregate: AggregateDownloadProgress): Notification {
     val openIntent = PendingIntent.getActivity(
       this,
-      0,
+      NOTIFICATION_ID,
       Intent(this, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        putExtra(AndroidNotificationDispatcher.EXTRA_NOTIFICATION_ROUTE, ConduitRoutes.ROUTE_DOWNLOADS)
+        putExtra(AndroidNotificationDispatcher.EXTRA_NOTIFICATION_TOKEN, "fg_downloads_${System.currentTimeMillis()}")
       },
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
@@ -126,12 +151,32 @@ class DownloadForegroundService : Service() {
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
 
-    val speedLabel = if (bytesPerSec > 0L) "${Formatters.formatBytes(bytesPerSec)}/s" else "Preparing…"
+    val title = resources.getQuantityString(
+      R.plurals.active_downloads_title,
+      aggregate.activeCount,
+      aggregate.activeCount
+    )
+    val speedLabel = if (aggregate.bytesPerSecond > 0L) {
+      "${Formatters.formatBytes(aggregate.bytesPerSecond)}/s"
+    } else {
+      "Preparing…"
+    }
+    val downloadedText = Formatters.formatBytes(aggregate.downloadedBytes)
+    val body = if (aggregate.isIndeterminate || aggregate.totalBytes == null || aggregate.percent == null) {
+      if (aggregate.downloadedBytes > 0L) {
+        "$speedLabel · $downloadedText downloaded"
+      } else {
+        speedLabel
+      }
+    } else {
+      "$speedLabel · ${aggregate.percent}% ($downloadedText / ${Formatters.formatBytes(aggregate.totalBytes)})"
+    }
+
     return NotificationCompat.Builder(this, CHANNEL_ID)
       .setSmallIcon(android.R.drawable.stat_sys_download)
-      .setContentTitle("Conduit DM · $activeCount active download${if (activeCount == 1) "" else "s"}")
-      .setContentText("$speedLabel · $progressPct%")
-      .setProgress(100, progressPct, progressPct == 0)
+      .setContentTitle(title)
+      .setContentText(body)
+      .setProgress(100, aggregate.percent ?: 0, aggregate.isIndeterminate)
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setContentIntent(openIntent)

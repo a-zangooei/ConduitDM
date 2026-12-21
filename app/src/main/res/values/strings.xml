@@ -20,4 +20,8 @@
     <string name="cd_test_proxy">Test proxy reachability</string>
     <string name="cd_clear_search">Clear search query</string>
     <string name="cd_export_logs">Copy redacted logs</string>
+    <plurals name="active_downloads_title">
+        <item quantity="one">Conduit DM · %d active download</item>
+        <item quantity="other">Conduit DM · %d active downloads</item>
+    </plurals>
 </resources>

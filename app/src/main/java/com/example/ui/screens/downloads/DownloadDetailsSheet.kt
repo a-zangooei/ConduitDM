@@ -42,6 +42,7 @@ import com.example.domain.model.DownloadStatus
 import com.example.domain.model.DownloadTaskModel
 import com.example.domain.model.TelegramAccountModel
 import com.example.domain.model.TransferMetrics
+import com.example.domain.util.DownloadProgressCalculator
 import com.example.domain.util.Formatters
 import com.example.ui.components.ConduitKeyValueRow
 import com.example.ui.components.PillTone
@@ -71,7 +72,9 @@ fun DownloadDetailsSheet(
 
   val currentBps = metrics?.bytesPerSecond ?: task.bytesPerSecond
   val averageBps = metrics?.averageBytesPerSecond ?: task.averageBytesPerSecond
-  val pct = (task.progressFraction * 100f).toInt()
+  val progressState = remember(task, metrics) {
+    DownloadProgressCalculator.computeTaskProgress(task, metrics)
+  }
   val doneChunks = metrics?.chunksCompleted ?: chunks.count { it.isComplete }
   val totalChunks = metrics?.chunksTotal ?: chunks.size
 
@@ -113,20 +116,32 @@ fun DownloadDetailsSheet(
         }
       }
 
-      LinearProgressIndicator(
-        progress = { task.progressFraction },
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(6.dp)
-          .clip(RoundedCornerShape(999.dp)),
-        strokeCap = StrokeCap.Round
-      )
+      if (progressState.isIndeterminate || progressState.progressFraction == null) {
+        LinearProgressIndicator(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(6.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .testTag("detail_progress_bar"),
+          strokeCap = StrokeCap.Round
+        )
+      } else {
+        LinearProgressIndicator(
+          progress = { progressState.progressFraction },
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(6.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .testTag("detail_progress_bar"),
+          strokeCap = StrokeCap.Round
+        )
+      }
 
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        ConduitKeyValueRow("Progress", "$pct% (${Formatters.formatBytes(task.downloadedBytes)} / ${if (task.totalBytes > 0) Formatters.formatBytes(task.totalBytes) else "Unknown"})")
+        ConduitKeyValueRow("Progress", DownloadProgressCalculator.formatProgressSummary(progressState))
         ConduitKeyValueRow("Current Speed", if (task.status == DownloadStatus.ACTIVE) Formatters.formatBytesPerSecond(currentBps) else "0 B/s")
         ConduitKeyValueRow("Average Speed", Formatters.formatBytesPerSecond(averageBps))
-        ConduitKeyValueRow("Remaining Time", if (task.status == DownloadStatus.ACTIVE) Formatters.formatEta(metrics?.etaSeconds) else "--")
+        ConduitKeyValueRow("Remaining Time", if (task.status == DownloadStatus.ACTIVE && !progressState.isIndeterminate) Formatters.formatEta(metrics?.etaSeconds) else "--")
         ConduitKeyValueRow("Priority", "${task.priority.label}${if (metrics?.isAgeBoosted == true) " (boosted score ${metrics.effectivePriorityScore})" else ""}")
         ConduitKeyValueRow("Queue Position", "#${task.queueOrder}")
         ConduitKeyValueRow("Retry Count", "${task.retryCount} / ${task.maxRetries}")

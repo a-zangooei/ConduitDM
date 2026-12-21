@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,10 +48,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +78,9 @@ import com.example.ui.screens.logs.LogsScreen
 import com.example.ui.screens.proxies.ProxiesScreen
 import com.example.ui.screens.scheduler.SchedulerScreen
 import com.example.domain.contracts.StorageAccessState
+import com.example.domain.contracts.StorageErrorKind
+import com.example.service.AndroidNotificationDispatcher
+import com.example.service.NotificationNavigationTarget
 import com.example.storage.StorageMonitor
 import com.example.ui.screens.settings.SettingsScreen
 import com.example.ui.screens.statistics.StatisticsScreen
@@ -91,10 +98,12 @@ import com.example.ui.viewmodel.ProxiesViewModel
 import com.example.ui.viewmodel.SchedulerViewModel
 import com.example.ui.viewmodel.SettingsViewModel
 import com.example.ui.viewmodel.StatisticsViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
   private lateinit var appContainer: AppContainer
+  private val pendingNotificationTarget = MutableStateFlow<NotificationNavigationTarget?>(null)
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -102,17 +111,39 @@ class MainActivity : ComponentActivity() {
     appContainer = (application as ConduitApplication).container
     val factory = ConduitViewModelFactory(appContainer)
 
+    if (savedInstanceState == null) {
+      pendingNotificationTarget.value = AndroidNotificationDispatcher.parseNavigationTarget(intent)
+    }
+
     setContent {
       val mainVm: MainViewModel = viewModel(factory = factory)
       val settings by mainVm.settings.collectAsStateWithLifecycle()
+      val navTarget by pendingNotificationTarget.collectAsStateWithLifecycle()
 
       ConduitTheme(
         themeMode = settings.themeMode,
         accentPreset = settings.accentPreset,
         dynamicColor = settings.dynamicColor
       ) {
-        ConduitAppShell(factory = factory, storageMonitor = appContainer.storageMonitor)
+        ConduitAppShell(
+          factory = factory,
+          storageMonitor = appContainer.storageMonitor,
+          pendingNotificationTarget = navTarget,
+          onNotificationTargetConsumed = { token ->
+            if (pendingNotificationTarget.value?.token == token) {
+              pendingNotificationTarget.value = null
+            }
+          }
+        )
       }
+    }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    AndroidNotificationDispatcher.parseNavigationTarget(intent)?.let { target ->
+      pendingNotificationTarget.value = target
     }
   }
 
@@ -128,7 +159,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ConduitAppShell(
   factory: ConduitViewModelFactory,
-  storageMonitor: StorageMonitor
+  storageMonitor: StorageMonitor,
+  pendingNotificationTarget: NotificationNavigationTarget? = null,
+  onNotificationTargetConsumed: (String) -> Unit = {}
 ) {
   val navController = rememberNavController()
   val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -146,6 +179,9 @@ private fun ConduitAppShell(
   }
 
   var showMoreSheet by remember { mutableStateOf(false) }
+  var lastConsumedNotificationToken by rememberSaveable { mutableStateOf<String?>(null) }
+  var pendingDownloadsTaskId by rememberSaveable { mutableStateOf<Long?>(null) }
+  var pendingDownloadsTaskToken by rememberSaveable { mutableStateOf<String?>(null) }
 
   val navigateTo: (ConduitDestination) -> Unit = { dest ->
     if (dest.route != currentRoute) {
@@ -156,6 +192,32 @@ private fun ConduitAppShell(
       }
     }
     showMoreSheet = false
+  }
+
+  LaunchedEffect(pendingNotificationTarget) {
+    val target = pendingNotificationTarget ?: return@LaunchedEffect
+    if (target.token == lastConsumedNotificationToken) {
+      onNotificationTargetConsumed(target.token)
+      return@LaunchedEffect
+    }
+    lastConsumedNotificationToken = target.token
+    showMoreSheet = false
+
+    if (target.route == ConduitRoutes.ROUTE_STORAGE_PERMISSION) {
+      if (currentRoute != ConduitRoutes.ROUTE_STORAGE_PERMISSION) {
+        navController.navigate(ConduitRoutes.ROUTE_STORAGE_PERMISSION) {
+          launchSingleTop = true
+        }
+      }
+    } else {
+      val destination = ConduitDestination.fromRoute(target.route)
+      navigateTo(destination)
+      if (destination == ConduitDestination.DOWNLOADS && target.taskId != null && target.taskId > 0L) {
+        pendingDownloadsTaskId = target.taskId
+        pendingDownloadsTaskToken = target.token
+      }
+    }
+    onNotificationTargetConsumed(target.token)
   }
 
   // Handle back press on secondary screens cleanly
@@ -304,6 +366,43 @@ private fun ConduitAppShell(
             horizontalAlignment = Alignment.CenterHorizontally
           ) {
             if (!isStoragePermissionScreen && storageState !is StorageAccessState.Ready) {
+              val (bannerTitle, bannerBody, bannerAction, bannerCd, isErrorState) = when (val st = storageState) {
+                is StorageAccessState.PermissionRequired -> {
+                  if (st.requiresAllFilesSettings) {
+                    StorageBannerCopy(
+                      title = "All Files Access required",
+                      body = "Downloads are paused until access is granted in system settings.",
+                      action = "Grant",
+                      contentDescription = "All Files Access required",
+                      isError = false
+                    )
+                  } else {
+                    StorageBannerCopy(
+                      title = "Storage permission required",
+                      body = "Downloads are paused until storage write permission is allowed.",
+                      action = "Allow",
+                      contentDescription = "Storage permission required",
+                      isError = false
+                    )
+                  }
+                }
+                is StorageAccessState.Error -> {
+                  val heading = when (st.errorKind) {
+                    StorageErrorKind.VOLUME_UNAVAILABLE -> "Shared storage unavailable"
+                    StorageErrorKind.DIRECTORY_ACCESS_FAILED -> "Download folder inaccessible"
+                    StorageErrorKind.WRITE_PROBE_FAILED -> "Storage write test failed"
+                    StorageErrorKind.UNKNOWN -> "Download/ConduitDM unavailable"
+                  }
+                  StorageBannerCopy(
+                    title = heading,
+                    body = st.message,
+                    action = "Details",
+                    contentDescription = heading,
+                    isError = true
+                  )
+                }
+                is StorageAccessState.Ready -> StorageBannerCopy("", "", "", "", false)
+              }
               Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
                 shape = MaterialTheme.shapes.medium,
@@ -321,19 +420,19 @@ private fun ConduitAppShell(
                   horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                   Icon(
-                    imageVector = Icons.Filled.FolderOpen,
-                    contentDescription = "Storage permission required",
+                    imageVector = if (isErrorState) Icons.Filled.Warning else Icons.Filled.FolderOpen,
+                    contentDescription = bannerCd,
                     tint = MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.size(20.dp)
                   )
                   Column(modifier = Modifier.weight(1f)) {
                     Text(
-                      text = "All Files Access required",
+                      text = bannerTitle,
                       style = MaterialTheme.typography.labelLarge,
                       color = MaterialTheme.colorScheme.onErrorContainer
                     )
                     Text(
-                      text = "Downloads are paused until Download/ConduitDM is writable.",
+                      text = bannerBody,
                       style = MaterialTheme.typography.bodySmall,
                       color = MaterialTheme.colorScheme.onErrorContainer,
                       maxLines = 2,
@@ -348,7 +447,7 @@ private fun ConduitAppShell(
                     },
                     modifier = Modifier.testTag("storage_banner_grant_button")
                   ) {
-                    Text("Grant")
+                    Text(bannerAction)
                   }
                 }
               }
@@ -366,7 +465,18 @@ private fun ConduitAppShell(
               }
               composable(ConduitRoutes.ROUTE_DOWNLOADS) {
                 val vm: DownloadsViewModel = viewModel(factory = factory)
-                DownloadsScreen(viewModel = vm, onMessage = showMessage)
+                DownloadsScreen(
+                  viewModel = vm,
+                  onMessage = showMessage,
+                  pendingOpenTaskId = pendingDownloadsTaskId,
+                  pendingOpenTaskToken = pendingDownloadsTaskToken,
+                  onPendingTaskConsumed = { consumedToken ->
+                    if (pendingDownloadsTaskToken == consumedToken) {
+                      pendingDownloadsTaskId = null
+                      pendingDownloadsTaskToken = null
+                    }
+                  }
+                )
               }
               composable(ConduitRoutes.ROUTE_ACCOUNTS) {
                 val vm: AccountsViewModel = viewModel(factory = factory)
@@ -402,9 +512,9 @@ private fun ConduitAppShell(
                   onRefresh = {
                     val refreshed = storageMonitor.refreshAccessState()
                     if (refreshed is StorageAccessState.Ready) {
-                      showMessage("Storage access ready for Download/ConduitDM.")
                       navController.popBackStack()
                     }
+                    refreshed
                   },
                   onOpenSettings = {
                     navController.navigate(ConduitRoutes.ROUTE_SETTINGS) {
@@ -479,3 +589,11 @@ private fun ConduitAppShell(
     }
   }
 }
+
+private data class StorageBannerCopy(
+  val title: String,
+  val body: String,
+  val action: String,
+  val contentDescription: String,
+  val isError: Boolean
+)

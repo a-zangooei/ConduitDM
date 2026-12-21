@@ -51,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,6 +79,7 @@ import com.example.domain.model.EnqueueOutcome
 import com.example.domain.model.QueueReorderDirection
 import com.example.domain.model.ResolvedTelegramFile
 import com.example.domain.model.TransferMetrics
+import com.example.domain.util.DownloadProgressCalculator
 import com.example.domain.util.Formatters
 import com.example.storage.ExportOutcome
 import com.example.ui.components.ConfirmActionDialog
@@ -118,7 +120,10 @@ private data class PendingDuplicateRequest(
 fun DownloadsScreen(
   viewModel: DownloadsViewModel,
   onMessage: (String) -> Unit,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  pendingOpenTaskId: Long? = null,
+  pendingOpenTaskToken: String? = null,
+  onPendingTaskConsumed: (String) -> Unit = {}
 ) {
   val context = LocalContext.current
   val tasks by viewModel.tasks.collectAsStateWithLifecycle()
@@ -138,6 +143,27 @@ fun DownloadsScreen(
   var pendingDelete by remember { mutableStateOf<DownloadTaskModel?>(null) }
   var selectedDetailsTaskId by remember { mutableStateOf<Long?>(null) }
   var pendingDuplicate by remember { mutableStateOf<PendingDuplicateRequest?>(null) }
+
+  LaunchedEffect(pendingOpenTaskToken, pendingOpenTaskId, tasks) {
+    val token = pendingOpenTaskToken ?: return@LaunchedEffect
+    val targetId = pendingOpenTaskId ?: run {
+      onPendingTaskConsumed(token)
+      return@LaunchedEffect
+    }
+    if (tasks.any { it.id == targetId }) {
+      selectedDetailsTaskId = targetId
+      onPendingTaskConsumed(token)
+    } else {
+      // Allow initial Room Flow emission on cold start before reporting missing task.
+      kotlinx.coroutines.delay(250L)
+      if (tasks.any { it.id == targetId }) {
+        selectedDetailsTaskId = targetId
+      } else {
+        onMessage("That download is no longer in the queue.")
+      }
+      onPendingTaskConsumed(token)
+    }
+  }
 
   val aggregateSpeed = remember(liveMetrics) {
     liveMetrics.values.sumOf { it.bytesPerSecond }
@@ -649,14 +675,29 @@ private fun DownloadTaskCard(
     }
 
     Spacer(modifier = Modifier.height(10.dp))
-    LinearProgressIndicator(
-      progress = { task.progressFraction },
-      modifier = Modifier
-        .fillMaxWidth()
-        .height(5.dp)
-        .clip(RoundedCornerShape(999.dp)),
-      strokeCap = StrokeCap.Round
-    )
+    val progressState = remember(task, metrics) {
+      DownloadProgressCalculator.computeTaskProgress(task, metrics)
+    }
+    if (progressState.isIndeterminate || progressState.progressFraction == null) {
+      LinearProgressIndicator(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(5.dp)
+          .clip(RoundedCornerShape(999.dp))
+          .testTag("task_progress_${task.id}"),
+        strokeCap = StrokeCap.Round
+      )
+    } else {
+      LinearProgressIndicator(
+        progress = { progressState.progressFraction },
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(5.dp)
+          .clip(RoundedCornerShape(999.dp))
+          .testTag("task_progress_${task.id}"),
+        strokeCap = StrokeCap.Round
+      )
+    }
 
     if (chunkStates.isNotEmpty()) {
       Spacer(modifier = Modifier.height(6.dp))
@@ -677,10 +718,18 @@ private fun DownloadTaskCard(
       verticalAlignment = Alignment.CenterVertically
     ) {
       Text(
-        text = "${Formatters.formatBytes(task.downloadedBytes)} / ${if (task.totalBytes > 0) Formatters.formatBytes(task.totalBytes) else "Unknown"}",
+        text = if (progressState.isIndeterminate || progressState.totalBytes <= 0L) {
+          "${Formatters.formatBytes(progressState.downloadedBytes)} downloaded"
+        } else {
+          "${Formatters.formatBytes(progressState.downloadedBytes)} / ${Formatters.formatBytes(progressState.totalBytes)} · ${progressState.percent}%"
+        },
         style = MonoDataStyle,
-        color = semantic.mutedText
+        color = semantic.mutedText,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f, fill = false)
       )
+      Spacer(modifier = Modifier.width(8.dp))
       Text(
         text = if (task.status == DownloadStatus.ACTIVE && (speedBytesPerSec > 0L || avgBytesPerSec > 0L)) {
           "${Formatters.formatBytesPerSecond(speedBytesPerSec)} (avg ${Formatters.formatBytesPerSecond(avgBytesPerSec)}) · ETA ${Formatters.formatEta(metrics?.etaSeconds)}"

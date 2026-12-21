@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.domain.contracts.StorageAccessState
+import com.example.domain.contracts.StorageErrorKind
 import com.example.domain.util.Formatters
 import com.example.storage.StorageMonitor
 import com.example.ui.components.PhaseNoticeBanner
@@ -52,22 +53,46 @@ import com.example.ui.theme.MonoDataStyle
 @Composable
 fun StoragePermissionScreen(
   accessState: StorageAccessState,
-  onRefresh: () -> Unit,
+  onRefresh: () -> StorageAccessState,
   onOpenSettings: () -> Unit,
   onMessage: (String) -> Unit
 ) {
   val context = LocalContext.current
   val semantic = ConduitThemeExtras.colors
 
+  val reportRefreshResult: (StorageAccessState) -> Unit = { refreshed ->
+    when (refreshed) {
+      is StorageAccessState.Ready -> {
+        val msg = if (refreshed.availableBytes > 0L) {
+          "Storage ready for Download/ConduitDM (${Formatters.formatBytes(refreshed.availableBytes)} free)."
+        } else {
+          "Storage ready for Download/ConduitDM."
+        }
+        onMessage(msg)
+      }
+      is StorageAccessState.PermissionRequired -> {
+        onMessage(
+          if (refreshed.requiresAllFilesSettings) {
+            "Still missing All Files Access permission. Grant it in system settings."
+          } else {
+            "Still missing storage write permission."
+          }
+        )
+      }
+      is StorageAccessState.Error -> onMessage(refreshed.message)
+    }
+  }
+
   val legacyPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestMultiplePermissions()
   ) { results ->
     val writeGranted = results[Manifest.permission.WRITE_EXTERNAL_STORAGE] == true
-    onRefresh()
-    onMessage(
-      if (writeGranted) "Storage permission granted. Checking Download/ConduitDM…"
-      else "Storage permission denied. Downloads remain paused until access is granted."
-    )
+    val refreshed = onRefresh()
+    if (writeGranted) {
+      reportRefreshResult(refreshed)
+    } else {
+      onMessage("Storage permission denied. Downloads stay paused until write access is allowed.")
+    }
   }
 
   val openAllFilesSettings: () -> Unit = {
@@ -97,11 +122,15 @@ fun StoragePermissionScreen(
           PillTone.WARNING,
           accessState.reason
         )
-        is StorageAccessState.Error -> Triple(
-          "STORAGE ERROR",
-          PillTone.DANGER,
-          accessState.message
-        )
+        is StorageAccessState.Error -> {
+          val badgeLabel = when (accessState.errorKind) {
+            StorageErrorKind.VOLUME_UNAVAILABLE -> "STORAGE UNAVAILABLE"
+            StorageErrorKind.DIRECTORY_ACCESS_FAILED -> "FOLDER ERROR"
+            StorageErrorKind.WRITE_PROBE_FAILED -> "WRITE TEST FAILED"
+            StorageErrorKind.UNKNOWN -> "STORAGE ERROR"
+          }
+          Triple(badgeLabel, PillTone.DANGER, accessState.message)
+        }
       }
       PhaseNoticeBanner(badge = badge, message = summary, tone = tone)
     }
@@ -205,10 +234,10 @@ fun StoragePermissionScreen(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
-        if (accessState !is StorageAccessState.Ready) {
+        if (accessState is StorageAccessState.PermissionRequired) {
           Button(
             onClick = {
-              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+              if (accessState.requiresAllFilesSettings) {
                 openAllFilesSettings()
               } else {
                 legacyPermissionLauncher.launch(
@@ -226,9 +255,23 @@ fun StoragePermissionScreen(
             Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) "Grant All Files Access"
+              if (accessState.requiresAllFilesSettings) "Grant All Files Access"
               else "Grant Storage Permission"
             )
+          }
+          Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        if (accessState is StorageAccessState.Error) {
+          Button(
+            onClick = { reportRefreshResult(onRefresh()) },
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("storage_permission_retry_button")
+          ) {
+            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Retry Storage Check")
           }
           Spacer(modifier = Modifier.height(8.dp))
         }
@@ -238,10 +281,7 @@ fun StoragePermissionScreen(
           horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           OutlinedButton(
-            onClick = {
-              onRefresh()
-              onMessage("Checked Download/ConduitDM access status.")
-            },
+            onClick = { reportRefreshResult(onRefresh()) },
             modifier = Modifier
               .weight(1f)
               .testTag("storage_permission_recheck_button")
@@ -269,9 +309,9 @@ fun StoragePermissionScreen(
       Spacer(modifier = Modifier.height(6.dp))
       TelemetryCard {
         Text(
-          text = "• Adding new downloads, resuming queued tasks, and background workers/services are paused until permission is granted.\n" +
-            "• Accounts, Proxies, Tunnels, Logs, and Settings remain fully accessible.\n" +
-            "• Revoking access immediately stops active writes without deleting TDLib cache files.",
+          text = "• Adding new downloads, resuming queued tasks, and background transfers are paused while storage is unavailable.\n" +
+            "• Accounts, Proxies, Tunnels, Logs, and Settings remain accessible.\n" +
+            "• Tasks paused solely for storage access keep their TDLib cache and resume automatically once Download/ConduitDM is writable again (manual pauses and proxy/policy holds stay paused).",
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )

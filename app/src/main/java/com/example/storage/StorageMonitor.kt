@@ -11,6 +11,7 @@ import android.os.StatFs
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.example.domain.contracts.StorageAccessState
+import com.example.domain.contracts.StorageErrorKind
 import com.example.domain.contracts.StorageProvider
 import com.example.domain.model.DownloadCategory
 import com.example.domain.model.ManagedFileInfo
@@ -180,7 +181,8 @@ class StorageMonitor(
         if (mediaState != Environment.MEDIA_MOUNTED) {
           return StorageAccessState.Error(
             message = "Shared storage is not mounted (state=$mediaState).",
-            rootPath = root.absolutePath
+            rootPath = root.absolutePath,
+            errorKind = StorageErrorKind.VOLUME_UNAVAILABLE
           )
         }
         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
@@ -189,22 +191,24 @@ class StorageMonitor(
       if (state != null && !state.exists()) {
         state.mkdirs()
       }
-      if (!root.exists() && !root.mkdirs()) {
+      if (!root.isDirectory && !root.mkdirs()) {
         return StorageAccessState.Error(
           message = if (apiLevel == Build.VERSION_CODES.Q) {
             "Android 10 Scoped Storage blocked creating Download/ConduitDM. Ensure legacy external storage access is granted."
           } else {
             "Unable to create Download/ConduitDM directory."
           },
-          rootPath = root.absolutePath
+          rootPath = root.absolutePath,
+          errorKind = StorageErrorKind.DIRECTORY_ACCESS_FAILED
         )
       }
 
       val tdRoot = File(root, TDLIB_HIDDEN_DIR_NAME)
-      if (!tdRoot.exists() && !tdRoot.mkdirs()) {
+      if (!tdRoot.isDirectory && !tdRoot.mkdirs()) {
         return StorageAccessState.Error(
           message = "Unable to create hidden .tdlib cache folder inside Download/ConduitDM.",
-          rootPath = tdRoot.absolutePath
+          rootPath = tdRoot.absolutePath,
+          errorKind = StorageErrorKind.DIRECTORY_ACCESS_FAILED
         )
       }
       val nomedia = File(tdRoot, NOMEDIA_FILE_NAME)
@@ -220,7 +224,8 @@ class StorageMonitor(
       if (!probeOk) {
         return StorageAccessState.Error(
           message = "Write probe failed for Download/ConduitDM.",
-          rootPath = root.absolutePath
+          rootPath = root.absolutePath,
+          errorKind = StorageErrorKind.WRITE_PROBE_FAILED
         )
       }
 
@@ -233,13 +238,19 @@ class StorageMonitor(
       )
     }.getOrElse { err ->
       val detail = err.message ?: err.javaClass.simpleName
+      val kind = if (err is java.io.IOException) {
+        StorageErrorKind.WRITE_PROBE_FAILED
+      } else {
+        StorageErrorKind.UNKNOWN
+      }
       StorageAccessState.Error(
         message = if (apiLevel == Build.VERSION_CODES.Q) {
           "Android 10 denied direct write access to Download/ConduitDM ($detail). No private fallback is used."
         } else {
           "Cannot access Download/ConduitDM ($detail)."
         },
-        rootPath = root.absolutePath
+        rootPath = root.absolutePath,
+        errorKind = kind
       )
     }
   }

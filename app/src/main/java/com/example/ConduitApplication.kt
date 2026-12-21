@@ -238,6 +238,7 @@ class AppContainer(application: Application) {
     storageMonitor.onAccessTransition = { isReady ->
       appScope.launch {
         if (isReady) {
+          notificationCoordinator.clearStorageAccessLostAlert()
           logger.info(LogTag.STORAGE, "Storage access granted — restoring TDLib sessions and reconciling downloads.")
           runCatching { telegramEngine.restoreAuthorizedSessions() }
             .onFailure { logger.warn(LogTag.ENGINE, "Session restore after storage grant skipped: ${it.javaClass.simpleName}") }
@@ -245,7 +246,14 @@ class AppContainer(application: Application) {
             .onFailure { logger.warn(LogTag.DOWNLOAD, "Download resume after storage grant skipped: ${it.javaClass.simpleName}") }
           runCatching { automationCoordinator.evaluateNow("storage_granted") }
         } else {
-          logger.warn(LogTag.STORAGE, "Storage access revoked — halting active downloads while keeping TDLib caches.")
+          val hadActive = downloadEngine.hasActiveDownloads.value
+          if (hadActive) {
+            notificationCoordinator.notifyStorageAccessLost(
+              state = storageMonitor.accessState.value,
+              hadActiveDownloads = true
+            )
+          }
+          logger.warn(LogTag.STORAGE, "Storage access unavailable — halting active downloads while keeping TDLib caches.")
           runCatching { downloadEngine.onStorageAccessRevoked() }
             .onFailure { logger.warn(LogTag.DOWNLOAD, "Storage revoke handling skipped: ${it.javaClass.simpleName}") }
         }

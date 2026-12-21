@@ -7,6 +7,13 @@ import com.example.domain.model.StorageSnapshot
  * Real-time readiness state for Conduit DM's direct public Download/ConduitDM storage root.
  * No silent fallback to app-private filesDir/getExternalFilesDir is permitted.
  */
+enum class StorageErrorKind {
+  VOLUME_UNAVAILABLE,
+  DIRECTORY_ACCESS_FAILED,
+  WRITE_PROBE_FAILED,
+  UNKNOWN
+}
+
 sealed interface StorageAccessState {
   data class Ready(
     val rootPath: String,
@@ -24,7 +31,8 @@ sealed interface StorageAccessState {
 
   data class Error(
     val message: String,
-    val rootPath: String = ""
+    val rootPath: String = "",
+    val errorKind: StorageErrorKind = StorageErrorKind.UNKNOWN
   ) : StorageAccessState
 }
 

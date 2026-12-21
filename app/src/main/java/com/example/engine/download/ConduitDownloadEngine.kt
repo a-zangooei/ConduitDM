@@ -867,7 +867,7 @@ class ConduitDownloadEngine(
 
   private suspend fun runTaskLifecycle(taskId: Long, settings: AppSettings) {
     val startMillis = System.currentTimeMillis()
-    val task = downloadRepository.getById(taskId) ?: return
+    var task = downloadRepository.getById(taskId) ?: return
     val accountId = task.accountId ?: run {
       failTask(taskId, "Missing Telegram account binding.")
       return
@@ -933,12 +933,20 @@ class ConduitDownloadEngine(
         finalFile.length() == task.totalBytes
 
       if (!alreadyFinalizedOnDisk && lastSnapshot != null) {
+        if (task.totalBytes <= 0L && lastSnapshot.totalSize > 0L) {
+          task = task.copy(totalBytes = lastSnapshot.totalSize)
+          downloadRepository.updateFilePreparation(taskId, task.totalBytes, null)
+          if (chunks.isEmpty()) {
+            chunks = ChunkPlanner.planChunks(taskId, task.totalBytes)
+            downloadRepository.replaceChunksForTask(taskId, chunks)
+          }
+        }
         chunks = reconcileChunksWithSnapshot(taskId, chunks, lastSnapshot)
       }
 
       // 5. Storage capacity guard: single-copy needs 1x remaining bytes + headroom (not 2x)
       val alreadyCovered = chunks.filter { it.isComplete }.sumOf { it.length }
-      val remainingBytes = if (alreadyFinalizedOnDisk) 0L else (task.totalBytes - alreadyCovered).coerceAtLeast(0L)
+      val remainingBytes = if (alreadyFinalizedOnDisk || task.totalBytes <= 0L) 0L else (task.totalBytes - alreadyCovered).coerceAtLeast(0L)
       val freeBytes = availableBytesProvider()
       if (remainingBytes > 0L && freeBytes > 0L && remainingBytes + storageSafetyHeadroomBytes > freeBytes) {
         downloadRepository.updateStatus(
@@ -966,8 +974,8 @@ class ConduitDownloadEngine(
       downloadRepository.markStartedAt(taskId, startMillis)
       downloadRepository.updateStatus(taskId, DownloadStatus.ACTIVE, null)
       publishMetrics(
-        taskId, task.totalBytes, totalCovered.get(), 0L, 0L, 0,
-        chunkStates.value, 1, effectiveScore, ageBoosted
+        taskId, task.totalBytes, totalCovered.get(), 0L, 0L, 1,
+        chunkStates.value, 1, effectiveScore, ageBoosted, isVerifying = false
       )
 
       // 6. Drive incomplete chunks sequentially via bounded TDLib DownloadFile(offset, limit)
@@ -987,7 +995,7 @@ class ConduitDownloadEngine(
           currentCoroutineContext().ensureActive()
           if (!storageReadyProvider()) {
             onStorageAccessDenied?.invoke()
-            throw StoragePermissionRevokedException("All Files Access revoked during transfer.")
+            throw StoragePermissionRevokedException("Storage access became unavailable during transfer.")
           }
           acquireGlobalRequestSlot()
           updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.ACTIVE)
@@ -1017,7 +1025,7 @@ class ConduitDownloadEngine(
             updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.COMPLETED)
             publishMetrics(
               taskId, task.totalBytes, coveredNow, avgBps, avgBps,
-              1, chunkStates.value, 1, effectiveScore, ageBoosted
+              1, chunkStates.value, 1, effectiveScore, ageBoosted, isVerifying = false
             )
           } catch (ce: CancellationException) {
             updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.PENDING)
@@ -1035,9 +1043,13 @@ class ConduitDownloadEngine(
       currentCoroutineContext().ensureActive()
       if (!storageReadyProvider()) {
         onStorageAccessDenied?.invoke()
-        throw StoragePermissionRevokedException("All Files Access revoked before finalization.")
+        throw StoragePermissionRevokedException("Storage access became unavailable before finalization.")
       }
       downloadRepository.updateStatus(taskId, DownloadStatus.VERIFYING, null)
+      publishMetrics(
+        taskId, task.totalBytes, totalCovered.get(), 0L, 0L,
+        0, chunkStates.value, 1, effectiveScore, ageBoosted, isVerifying = true
+      )
 
       val fileKey = "$accountId:$activeFileId"
       val finalizeMutex = fileFinalizeMutexes.computeIfAbsent(fileKey) { Mutex() }
@@ -1263,7 +1275,7 @@ class ConduitDownloadEngine(
       failoverGate?.awaitReadyIfHolding()
       if (!storageReadyProvider()) {
         onStorageAccessDenied?.invoke()
-        throw StoragePermissionRevokedException("All Files Access revoked during chunk transfer.")
+        throw StoragePermissionRevokedException("Storage access became unavailable during chunk transfer.")
       }
       try {
         val freeBytes = availableBytesProvider()
@@ -1528,14 +1540,22 @@ class ConduitDownloadEngine(
     states: List<ChunkState>,
     effectiveConcurrency: Int,
     effectivePriorityScore: Int,
-    isAgeBoosted: Boolean
+    isAgeBoosted: Boolean,
+    isVerifying: Boolean = false
   ) {
-    val remaining = (totalBytes - writtenBytes).coerceAtLeast(0L)
+    val safeTotal = totalBytes.coerceAtLeast(0L)
+    val safeWritten = writtenBytes.coerceAtLeast(0L).let { w ->
+      if (safeTotal > 0L) w.coerceAtMost(safeTotal) else w
+    }
     val speedForEta = if (bytesPerSecond > 0L) bytesPerSecond else averageBytesPerSecond
-    val eta = if (speedForEta > 0L) remaining / speedForEta else null
+    val eta = if (safeTotal > 0L && speedForEta > 0L) {
+      (safeTotal - safeWritten).coerceAtLeast(0L) / speedForEta
+    } else null
     _liveMetrics.update { map ->
       map + (taskId to TransferMetrics(
         taskId = taskId,
+        downloadedBytes = safeWritten,
+        totalBytes = safeTotal,
         bytesPerSecond = bytesPerSecond,
         averageBytesPerSecond = averageBytesPerSecond,
         etaSeconds = eta,
@@ -1545,6 +1565,7 @@ class ConduitDownloadEngine(
         effectiveConcurrency = effectiveConcurrency,
         effectivePriorityScore = effectivePriorityScore,
         isAgeBoosted = isAgeBoosted,
+        isVerifying = isVerifying,
         chunkStates = states
       ))
     }
@@ -1553,7 +1574,7 @@ class ConduitDownloadEngine(
   private fun clearMetricsSpeed(taskId: Long) {
     _liveMetrics.update { map ->
       val existing = map[taskId] ?: return@update map
-      map + (taskId to existing.copy(bytesPerSecond = 0L, etaSeconds = null, activeChunkWorkers = 0))
+      map + (taskId to existing.copy(bytesPerSecond = 0L, etaSeconds = null, activeChunkWorkers = 0, isVerifying = false))
     }
   }
 
