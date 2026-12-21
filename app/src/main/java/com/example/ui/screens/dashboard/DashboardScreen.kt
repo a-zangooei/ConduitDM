@@ -1,9 +1,7 @@
 package com.example.ui.screens.dashboard
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,52 +9,64 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.model.AccountAuthState
 import com.example.domain.model.DownloadStatus
-import com.example.domain.model.EngineReadiness
+import com.example.domain.model.DownloadTaskModel
 import com.example.domain.model.ProxyCategory
 import com.example.domain.model.ProxyFailoverPhase
-import com.example.domain.model.ProxyHealthStatus
 import com.example.domain.model.TelegramConnectionState
+import com.example.domain.model.TransferMetrics
 import com.example.domain.model.TunnelState
-import com.example.domain.model.TunnelVerificationStatus
+import com.example.domain.util.AttentionSeverity
+import com.example.domain.util.DownloadProgressCalculator
 import com.example.domain.util.Formatters
+import com.example.domain.util.HomeAttentionItem
+import com.example.domain.util.HomeSummaryBuilder
+import com.example.domain.util.HomeTargetSection
+import com.example.domain.util.ScheduleCalculator
 import com.example.domain.util.ScheduleEvaluator
 import com.example.domain.util.StatisticsAggregator
-import com.example.ui.components.MetricTile
 import com.example.ui.components.PillTone
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -74,14 +84,9 @@ fun DashboardScreen(
 ) {
   val network by viewModel.network.collectAsStateWithLifecycle()
   val storage by viewModel.storage.collectAsStateWithLifecycle()
-  val vaultHealth by viewModel.vaultHealth.collectAsStateWithLifecycle()
-  val tgEngine by viewModel.telegramEngineReadiness.collectAsStateWithLifecycle()
-  val dlEngine by viewModel.downloadEngineReadiness.collectAsStateWithLifecycle()
-  val tunnelEngine by viewModel.tunnelEngineReadiness.collectAsStateWithLifecycle()
 
   val accounts by viewModel.accounts.collectAsStateWithLifecycle()
   val telegramSessions by viewModel.telegramSessions.collectAsStateWithLifecycle()
-  val apiProfiles by viewModel.apiProfiles.collectAsStateWithLifecycle()
   val activeAccount = accounts.firstOrNull { it.isActive } ?: accounts.firstOrNull()
   val activeConnection = activeAccount?.let { telegramSessions[it.id]?.connectionState ?: it.lastConnectionState }
   val downloads by viewModel.downloads.collectAsStateWithLifecycle()
@@ -97,7 +102,7 @@ fun DashboardScreen(
   val schedulerState by viewModel.schedulerRuntimeState.collectAsStateWithLifecycle()
 
   val semantic = ConduitThemeExtras.colors
-  val stats = androidx.compose.runtime.remember(downloads, downloadHistory, dailyStats, liveMetrics, proxies) {
+  val stats = remember(downloads, downloadHistory, dailyStats, liveMetrics, proxies) {
     StatisticsAggregator.aggregate(
       downloads = downloads,
       history = downloadHistory,
@@ -106,6 +111,7 @@ fun DashboardScreen(
       proxies = proxies
     )
   }
+
   val activeDownloads = stats.activeCount
   val queuedCount = stats.queuedCount
   val pausedCount = stats.pausedCount
@@ -118,52 +124,94 @@ fun DashboardScreen(
     it.isEnabled && ScheduleEvaluator.isWindowActiveNow(it.startMinuteOfDay, it.endMinuteOfDay, it.daysOfWeekMask)
   }
 
+  val headline = remember(
+    activeDownloads,
+    queuedCount,
+    pausedCount,
+    completedCount,
+    aggregateSpeedBps,
+    stats.totalTransferredBytes,
+    isQueuePaused
+  ) {
+    HomeSummaryBuilder.buildHeadline(
+      activeCount = activeDownloads,
+      queuedCount = queuedCount,
+      pausedCount = pausedCount,
+      completedCount = completedCount,
+      aggregateSpeedBps = aggregateSpeedBps,
+      totalTransferredBytes = stats.totalTransferredBytes,
+      isQueuePaused = isQueuePaused
+    )
+  }
+
+  val highlightTasks = remember(downloads) {
+    HomeSummaryBuilder.selectHighlightTasks(downloads, limit = 3)
+  }
+
+  val attentionItems = remember(
+    failedCount,
+    queuedCount,
+    pausedCount,
+    isQueuePaused,
+    activeAccount,
+    activeConnection,
+    storage,
+    proxyFailoverState,
+    tunnelState,
+    schedulerState
+  ) {
+    HomeSummaryBuilder.collectAttentionItems(
+      failedCount = failedCount,
+      queuedCount = queuedCount,
+      pausedCount = pausedCount,
+      isQueuePaused = isQueuePaused,
+      activeAccount = activeAccount,
+      activeConnection = activeConnection,
+      storage = storage,
+      proxyFailoverState = proxyFailoverState,
+      tunnelState = tunnelState,
+      schedulerState = schedulerState
+    )
+  }
+
   LazyColumn(
     modifier = modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
-    verticalArrangement = Arrangement.spacedBy(14.dp)
+    verticalArrangement = Arrangement.spacedBy(16.dp)
   ) {
-    // Hero status card with subtle geometric conduit motif
+    // 1. What is happening & what can I do next
     item {
-      val primary = MaterialTheme.colorScheme.primary
-      val surfaceVar = MaterialTheme.colorScheme.surfaceVariant
-      Box(
+      val heroTone = when (headline.badge) {
+        "ACTIVE" -> PillTone.SUCCESS
+        "PAUSED" -> PillTone.WARNING
+        "QUEUED" -> PillTone.PRIMARY
+        else -> PillTone.NEUTRAL
+      }
+      Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        tonalElevation = 2.dp,
         modifier = Modifier
           .fillMaxWidth()
-          .clip(MaterialTheme.shapes.large)
-          .background(
-            Brush.linearGradient(
-              colors = listOf(
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                surfaceVar
-              )
-            )
-          )
+          .testTag("home_transfer_hero")
       ) {
-        Canvas(modifier = Modifier.matchParentSize()) {
-          val lineColor = primary.copy(alpha = 0.08f)
-          drawLine(lineColor, Offset(size.width * 0.72f, 0f), Offset(size.width, size.height * 0.55f), strokeWidth = 2f)
-          drawLine(lineColor, Offset(size.width * 0.80f, 0f), Offset(size.width, size.height * 0.35f), strokeWidth = 1.5f)
-        }
-        Column(modifier = Modifier.padding(18.dp)) {
+        Column(
+          modifier = Modifier.padding(18.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
           ) {
             Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp)
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically
             ) {
-              StatusPill(
-                text = "LIVE · MONITORING",
-                tone = PillTone.PRIMARY,
-                showDot = true
-              )
+              StatusPill(text = headline.badge, tone = heroTone, showDot = activeDownloads > 0)
               StatusPill(
                 text = network.transportLabel.uppercase(),
-                tone = if (network.isConnected) PillTone.SUCCESS else PillTone.DANGER,
-                showDot = true
+                tone = if (network.isConnected) PillTone.PRIMARY else PillTone.DANGER
               )
             }
             IconButton(
@@ -172,407 +220,273 @@ fun DashboardScreen(
             ) {
               Icon(
                 imageVector = Icons.Filled.Refresh,
-                contentDescription = "Refresh system status",
+                contentDescription = "Refresh status",
                 tint = MaterialTheme.colorScheme.onSurface
               )
             }
           }
-          Spacer(modifier = Modifier.height(10.dp))
-          Text(
-            text = "Conduit Control Center",
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onSurface
-          )
-          Spacer(modifier = Modifier.height(4.dp))
-          Text(
-            text = "Live state from TDLib 1.8.72, libbox 2.1.6, scheduler automation, structured Room DB v10 logging, and event notifications.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = semantic.mutedText
-          )
-          Spacer(modifier = Modifier.height(12.dp))
-          Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Icon(
-              imageVector = if (network.isConnected) Icons.Filled.Wifi else Icons.Filled.WifiOff,
-              contentDescription = null,
-              modifier = Modifier.size(16.dp),
-              tint = if (network.isConnected) semantic.success else semantic.danger
-            )
+
+          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-              text = when {
-                !network.isConnected -> "No active internet connection"
-                network.isMetered -> "Connected · Metered network"
-                else -> "Connected · Unmetered network"
-              },
-              style = MaterialTheme.typography.labelMedium,
+              text = headline.headline,
+              style = MaterialTheme.typography.headlineSmall,
               color = MaterialTheme.colorScheme.onSurface
             )
+            Text(
+              text = buildString {
+                append(headline.supportingText)
+                if (!network.isConnected) append(" · Offline")
+                else if (network.isMetered) append(" · Metered network")
+              },
+              style = MaterialTheme.typography.bodyMedium,
+              color = semantic.mutedText
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            Button(
+              onClick = { onNavigate(ConduitDestination.DOWNLOADS) },
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("quick_action_downloads")
+            ) {
+              Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Open Downloads", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            val secondaryDest = if (activeAccount == null || activeAccount.authState != AccountAuthState.AUTHORIZED) {
+              ConduitDestination.ACCOUNTS
+            } else {
+              ConduitDestination.FILE_MANAGER
+            }
+            val secondaryLabel = if (secondaryDest == ConduitDestination.ACCOUNTS) "Accounts" else "Files"
+            val secondaryIcon = if (secondaryDest == ConduitDestination.ACCOUNTS) Icons.Filled.AccountCircle else Icons.Filled.Folder
+            OutlinedButton(
+              onClick = { onNavigate(secondaryDest) },
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("home_secondary_action_button")
+            ) {
+              Icon(secondaryIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(secondaryLabel, maxLines = 1)
+            }
           }
         }
       }
     }
 
-    // Real-time Telemetry Grid (Active, Queued, Completed, Failed, Speed, Total Data, Proxy, Schedules)
-    item {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          MetricTile(
-            label = "Active",
-            value = "$activeDownloads",
-            subtitle = if (isQueuePaused) "Queue paused" else "$pausedCount paused",
-            icon = Icons.Filled.Download,
-            accent = when {
-              isQueuePaused -> semantic.warning
-              activeDownloads > 0 -> semantic.success
-              else -> MaterialTheme.colorScheme.primary
-            },
-            modifier = Modifier.weight(1f)
-          )
-          MetricTile(
-            label = "Queued",
-            value = "$queuedCount",
-            subtitle = "$completedCount completed · $failedCount failed",
-            icon = Icons.Filled.Schedule,
-            accent = if (failedCount > 0) semantic.danger else MaterialTheme.colorScheme.primary,
-            modifier = Modifier.weight(1f)
-          )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          MetricTile(
-            label = "Live Speed",
-            value = if (aggregateSpeedBps > 0L) Formatters.formatBytesPerSecond(aggregateSpeedBps) else "0 B/s",
-            subtitle = if (stats.peakSpeedBps > 0L) "Peak ${Formatters.formatBytesPerSecond(stats.peakSpeedBps)}" else "Idle",
-            icon = Icons.Filled.Refresh,
-            accent = if (aggregateSpeedBps > 0L) semantic.success else semantic.mutedText,
-            modifier = Modifier.weight(1f)
-          )
-          MetricTile(
-            label = "Total Data",
-            value = Formatters.formatBytes(stats.totalTransferredBytes),
-            subtitle = "Today ${Formatters.formatBytes(stats.todayBytes)}",
-            icon = Icons.Filled.Storage,
-            accent = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.weight(1f)
-          )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          val proxyTileValue = when {
-            proxyFailoverState.phase == ProxyFailoverPhase.HOLDING_TRANSFERS ||
-              proxyFailoverState.phase == ProxyFailoverPhase.SWITCHING ||
-              proxyFailoverState.phase == ProxyFailoverPhase.VERIFYING_TELEGRAM -> "SWITCH"
-            proxyFailoverState.phase == ProxyFailoverPhase.EXHAUSTED -> "ALERT"
-            tunnelState is TunnelState.Connected -> when (proxyFailoverState.verificationStatus) {
-              TunnelVerificationStatus.VERIFIED -> "TUN OK"
-              TunnelVerificationStatus.TUNNEL_CONNECTED_VERIFYING -> "TUN CHK"
-              TunnelVerificationStatus.TELEGRAM_UNREACHABLE,
-              TunnelVerificationStatus.TIMED_OUT,
-              TunnelVerificationStatus.FAILED -> "TUN ERR"
-              else -> "TUN"
+    // 2. Needs Attention (rendered only when actionable)
+    if (attentionItems.isNotEmpty()) {
+      item {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          SectionHeader(title = "Needs Attention")
+          TelemetryCard(modifier = Modifier.testTag("home_attention_card")) {
+            attentionItems.forEachIndexed { index, item ->
+              AttentionRow(
+                item = item,
+                onClick = { onNavigate(mapTarget(item.target)) }
+              )
+              if (index < attentionItems.lastIndex) {
+                HorizontalDivider(
+                  modifier = Modifier.padding(vertical = 8.dp),
+                  color = ConduitThemeExtras.colors.cardBorder
+                )
+              }
             }
-            proxyFailoverState.telegramVerified -> "TG OK"
-            else -> "$reachableProxies/$tgProxies"
           }
-          val proxyTileSubtitle = when {
-            proxyFailoverState.phase == ProxyFailoverPhase.EXHAUSTED ->
-              proxyFailoverState.lastError ?: "No healthy proxy"
-            proxyFailoverState.isHoldingDownloads ||
-              proxyFailoverState.phase == ProxyFailoverPhase.SWITCHING ||
-              proxyFailoverState.phase == ProxyFailoverPhase.VERIFYING_TELEGRAM ->
-              proxyFailoverState.phase.label
+        }
+      }
+    }
+
+    // 3. Active & Next Transfers
+    if (highlightTasks.isNotEmpty()) {
+      item {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          SectionHeader(
+            title = if (activeDownloads > 0) "Active Transfers" else "Up Next in Queue",
+            actionLabel = "View All",
+            onActionClick = { onNavigate(ConduitDestination.DOWNLOADS) }
+          )
+          TelemetryCard(modifier = Modifier.testTag("home_active_transfers_card")) {
+            highlightTasks.forEachIndexed { index, task ->
+              HighlightTaskRow(
+                task = task,
+                metrics = liveMetrics[task.id],
+                onClick = { onNavigate(ConduitDestination.DOWNLOADS) }
+              )
+              if (index < highlightTasks.lastIndex) {
+                HorizontalDivider(
+                  modifier = Modifier.padding(vertical = 10.dp),
+                  color = ConduitThemeExtras.colors.cardBorder
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 4. Compact Queue & System Overview
+    item {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionHeader(
+          title = "Queue & System Overview",
+          actionLabel = "Statistics",
+          onActionClick = { onNavigate(ConduitDestination.STATISTICS) }
+        )
+        TelemetryCard {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            OverviewStatColumn(
+              label = "Queued",
+              value = "$queuedCount",
+              modifier = Modifier.weight(1f)
+            )
+            OverviewStatColumn(
+              label = "Completed",
+              value = "$completedCount",
+              modifier = Modifier.weight(1f)
+            )
+            OverviewStatColumn(
+              label = "Today",
+              value = Formatters.formatBytes(stats.todayBytes),
+              modifier = Modifier.weight(1f)
+            )
+          }
+
+          HorizontalDivider(
+            modifier = Modifier.padding(vertical = 12.dp),
+            color = semantic.cardBorder
+          )
+
+          val accountValue = when {
+            activeAccount == null -> "Not configured"
+            activeAccount.authState == AccountAuthState.AUTHORIZED -> {
+              activeAccount.displayName?.takeIf { it.isNotBlank() } ?: activeAccount.label
+            }
+            else -> "${activeAccount.label} (sign in)"
+          }
+          val accountTone = when (activeConnection) {
+            TelegramConnectionState.CONNECTED -> PillTone.SUCCESS
+            TelegramConnectionState.FAILED -> PillTone.DANGER
+            TelegramConnectionState.WAITING_FOR_AUTH -> PillTone.WARNING
+            else -> PillTone.NEUTRAL
+          }
+          OverviewNavRow(
+            icon = Icons.Filled.AccountCircle,
+            title = "Account",
+            subtitle = accountValue,
+            badgeText = (activeConnection ?: TelegramConnectionState.DISCONNECTED).label.uppercase(),
+            badgeTone = accountTone,
+            onClick = { onNavigate(ConduitDestination.ACCOUNTS) }
+          )
+
+          HorizontalDivider(
+            modifier = Modifier.padding(vertical = 8.dp),
+            color = semantic.cardBorder
+          )
+
+          OverviewNavRow(
+            icon = Icons.Filled.Folder,
+            title = "Storage",
+            subtitle = "${Formatters.formatBytes(storage.availableBytes)} free · ${storage.fileCount} files",
+            badgeText = if (storage.isLowSpace) "LOW" else "READY",
+            badgeTone = if (storage.isLowSpace) PillTone.WARNING else PillTone.NEUTRAL,
+            onClick = { onNavigate(ConduitDestination.FILE_MANAGER) }
+          )
+
+          HorizontalDivider(
+            modifier = Modifier.padding(vertical = 8.dp),
+            color = semantic.cardBorder
+          )
+
+          val proxySubtitle = when {
             tunnelState is TunnelState.Connected ->
               "${(tunnelState as TunnelState.Connected).protocol.label} · ${proxyFailoverState.verificationStatus.label}"
-            !proxyFailoverState.activeProxyLabel.isNullOrBlank() ->
-              buildString {
-                append(proxyFailoverState.activeProxyLabel)
-                proxyFailoverState.smoothedLatencyMs?.let { append(" · ${it}ms") }
-              }
-            tgProxies == 0 -> "Direct mode"
-            else -> "Verified / total"
+            !proxyFailoverState.activeProxyLabel.isNullOrBlank() -> proxyFailoverState.activeProxyLabel!!
+            tgProxies == 0 -> "Direct connection"
+            else -> "$reachableProxies / $tgProxies reachable"
           }
-          val proxyTileAccent = when {
-            proxyFailoverState.phase == ProxyFailoverPhase.EXHAUSTED -> semantic.danger
-            tunnelState is TunnelState.Connected -> when (proxyFailoverState.verificationStatus) {
-              TunnelVerificationStatus.VERIFIED -> semantic.success
-              TunnelVerificationStatus.TELEGRAM_UNREACHABLE,
-              TunnelVerificationStatus.TIMED_OUT,
-              TunnelVerificationStatus.FAILED -> semantic.danger
-              else -> semantic.warning
-            }
-            proxyFailoverState.isHoldingDownloads ||
-              proxyFailoverState.phase == ProxyFailoverPhase.SWITCHING ||
-              proxyFailoverState.phase == ProxyFailoverPhase.VERIFYING_TELEGRAM -> semantic.warning
-            proxyFailoverState.telegramVerified || reachableProxies > 0 -> semantic.success
-            else -> MaterialTheme.colorScheme.primary
+          val proxyBadge = when {
+            proxyFailoverState.phase == ProxyFailoverPhase.EXHAUSTED -> "ALERT"
+            tunnelState is TunnelState.Connected -> "TUNNEL"
+            proxyFailoverState.telegramVerified -> "VERIFIED"
+            else -> "$reachableProxies/$tgProxies"
           }
-          MetricTile(
-            label = "Active Proxy",
-            value = proxyTileValue,
-            subtitle = proxyTileSubtitle,
+          val proxyTone = when {
+            proxyFailoverState.phase == ProxyFailoverPhase.EXHAUSTED -> PillTone.DANGER
+            tunnelState is TunnelState.Connected || proxyFailoverState.telegramVerified -> PillTone.SUCCESS
+            else -> PillTone.NEUTRAL
+          }
+          OverviewNavRow(
             icon = Icons.Filled.Lan,
-            accent = proxyTileAccent,
-            modifier = Modifier.weight(1f)
+            title = "Proxies",
+            subtitle = proxySubtitle,
+            badgeText = proxyBadge,
+            badgeTone = proxyTone,
+            onClick = { onNavigate(ConduitDestination.PROXIES) },
+            modifier = Modifier.testTag("quick_action_proxies")
           )
+
+          HorizontalDivider(
+            modifier = Modifier.padding(vertical = 8.dp),
+            color = semantic.cardBorder
+          )
+
           val nextRun = schedulerState.nextRun
           val scheduleSubtitle = when {
             schedulerState.activeHoldReason != null -> schedulerState.activeHoldReason!!
             activeScheduleNow -> "Window active now"
-            nextRun != null -> "${nextRun.label} · ${com.example.domain.util.ScheduleCalculator.formatApproximateEta(nextRun.triggerAtMillis, System.currentTimeMillis())}"
-            else -> "No upcoming window"
+            nextRun != null -> "${nextRun.label} · ${ScheduleCalculator.formatApproximateEta(nextRun.triggerAtMillis, System.currentTimeMillis())}"
+            else -> "No active windows"
           }
-          MetricTile(
-            label = "Schedules",
-            value = "${schedules.count { it.isEnabled }}",
-            subtitle = scheduleSubtitle,
+          OverviewNavRow(
             icon = Icons.Filled.Schedule,
-            accent = when {
-              schedulerState.activeHoldReason != null -> semantic.warning
-              activeScheduleNow -> semantic.success
-              else -> semantic.mutedText
-            },
-            modifier = Modifier.weight(1f)
+            title = "Scheduler",
+            subtitle = scheduleSubtitle,
+            badgeText = "${schedules.count { it.isEnabled }} ON",
+            badgeTone = if (activeScheduleNow) PillTone.SUCCESS else PillTone.NEUTRAL,
+            onClick = { onNavigate(ConduitDestination.SCHEDULER) }
           )
         }
       }
     }
 
-    // Active Telegram Account Status
+    // 5. Quiet Tools & Diagnostics Shortcuts (Technical engine/version details live in Settings)
     item {
-      SectionHeader(
-        title = "Active Telegram Account",
-        actionLabel = "Accounts",
-        onActionClick = { onNavigate(ConduitDestination.ACCOUNTS) }
-      )
-      Spacer(modifier = Modifier.height(6.dp))
-      TelemetryCard {
-        if (activeAccount == null) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text("No account configured", style = MaterialTheme.typography.titleSmall)
-              Text(
-                "Add your API credentials and sign in with Phone or QR code.",
-                style = MaterialTheme.typography.bodySmall,
-                color = semantic.mutedText
-              )
-            }
-            StatusPill(text = "DISCONNECTED", tone = PillTone.NEUTRAL)
-          }
-        } else {
-          val conn = activeConnection ?: TelegramConnectionState.DISCONNECTED
-          val connTone = when (conn) {
-            TelegramConnectionState.CONNECTED -> PillTone.SUCCESS
-            TelegramConnectionState.INITIALIZING,
-            TelegramConnectionState.CONNECTING,
-            TelegramConnectionState.RECONNECTING -> PillTone.PRIMARY
-            TelegramConnectionState.WAITING_FOR_AUTH -> PillTone.WARNING
-            TelegramConnectionState.DISCONNECTED -> PillTone.NEUTRAL
-            TelegramConnectionState.FAILED -> PillTone.DANGER
-          }
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-              Text(activeAccount.label, style = MaterialTheme.typography.titleSmall)
-              Text(
-                text = if (activeAccount.authState == AccountAuthState.AUTHORIZED && !activeAccount.displayName.isNullOrBlank()) {
-                  buildString {
-                    append(activeAccount.displayName)
-                    if (!activeAccount.username.isNullOrBlank()) append(" (@${activeAccount.username})")
-                  }
-                } else {
-                  "Not signed in · ${if (activeAccount.useTestDc) "Test DC" else "Prod DC"}"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = semantic.mutedText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-              )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            StatusPill(text = conn.label.uppercase(), tone = connTone, showDot = true)
-          }
-        }
-      }
-    }
-
-    // Storage Card
-    item {
-      SectionHeader(
-        title = "Managed Storage",
-        actionLabel = "Files",
-        onActionClick = { onNavigate(ConduitDestination.FILE_MANAGER) }
-      )
-      Spacer(modifier = Modifier.height(6.dp))
-      TelemetryCard {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(
-              imageVector = Icons.Filled.Storage,
-              contentDescription = null,
-              tint = if (storage.isLowSpace) semantic.warning else MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(18.dp)
-            )
-            Text(
-              text = "${Formatters.formatBytes(storage.availableBytes)} free",
-              style = MonoDataStyle,
-              color = MaterialTheme.colorScheme.onSurface
-            )
-          }
-          StatusPill(
-            text = if (storage.isLowSpace) "LOW SPACE" else "${storage.fileCount} FILES",
-            tone = if (storage.isLowSpace) PillTone.WARNING else PillTone.NEUTRAL
-          )
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        LinearProgressIndicator(
-          progress = { storage.usedFraction },
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
+        OutlinedButton(
+          onClick = { onNavigate(ConduitDestination.LOGS) },
           modifier = Modifier
-            .fillMaxWidth()
-            .height(6.dp)
-            .clip(RoundedCornerShape(999.dp)),
-          color = if (storage.isLowSpace) semantic.warning else MaterialTheme.colorScheme.primary,
-          trackColor = MaterialTheme.colorScheme.surface,
-          strokeCap = StrokeCap.Round
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween
+            .weight(1f)
+            .heightIn(min = 48.dp)
+            .testTag("quick_action_logs")
         ) {
-          Text(
-            text = "Device total: ${Formatters.formatBytes(storage.totalBytes)}",
-            style = MaterialTheme.typography.bodySmall,
-            color = semantic.mutedText
-          )
-          Text(
-            text = "App data: ${Formatters.formatBytes(storage.usedByAppBytes)}",
-            style = MaterialTheme.typography.bodySmall,
-            color = semantic.mutedText
-          )
+          Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Logs", maxLines = 1)
         }
-      }
-    }
-
-    // Security Vault status
-    item {
-      TelemetryCard {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
+        OutlinedButton(
+          onClick = { onNavigate(ConduitDestination.SETTINGS) },
+          modifier = Modifier
+            .weight(1f)
+            .heightIn(min = 48.dp)
+            .testTag("home_settings_diagnostics_button")
         ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.weight(1f)
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Security,
-              contentDescription = null,
-              tint = if (vaultHealth.isHealthy) semantic.success else semantic.danger,
-              modifier = Modifier.size(20.dp)
-            )
-            Column {
-              Text(
-                text = "Credential Vault",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-              )
-              Text(
-                text = vaultHealth.detail,
-                style = MaterialTheme.typography.bodySmall,
-                color = semantic.mutedText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-              )
-            }
-          }
-          StatusPill(
-            text = if (vaultHealth.isHealthy) "VERIFIED" else "CHECK",
-            tone = if (vaultHealth.isHealthy) PillTone.SUCCESS else PillTone.DANGER,
-            showDot = true
-          )
+          Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Settings & Diagnostics", maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-      }
-    }
-
-    // Quick Actions
-    item {
-      SectionHeader(title = "Quick Actions")
-      Spacer(modifier = Modifier.height(6.dp))
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-          OutlinedButton(
-            onClick = { onNavigate(ConduitDestination.DOWNLOADS) },
-            modifier = Modifier
-              .weight(1f)
-              .testTag("quick_action_downloads")
-          ) {
-            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Downloads", maxLines = 1)
-          }
-          OutlinedButton(
-            onClick = { onNavigate(ConduitDestination.PROXIES) },
-            modifier = Modifier
-              .weight(1f)
-              .testTag("quick_action_proxies")
-          ) {
-            Icon(Icons.Filled.Lan, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Proxies", maxLines = 1)
-          }
-        }
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-          OutlinedButton(
-            onClick = { onNavigate(ConduitDestination.STATISTICS) },
-            modifier = Modifier
-              .weight(1f)
-              .testTag("quick_action_statistics")
-          ) {
-            Text("Statistics", maxLines = 1)
-          }
-          OutlinedButton(
-            onClick = { onNavigate(ConduitDestination.LOGS) },
-            modifier = Modifier
-              .weight(1f)
-              .testTag("quick_action_logs")
-          ) {
-            Text("Logs", maxLines = 1)
-          }
-        }
-      }
-    }
-
-    // Engine Readiness Cards
-    item {
-      SectionHeader(
-        title = "Engine Readiness",
-        actionLabel = "Settings",
-        onActionClick = { onNavigate(ConduitDestination.SETTINGS) }
-      )
-      Spacer(modifier = Modifier.height(6.dp))
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        EngineStatusRow(tgEngine)
-        EngineStatusRow(dlEngine)
-        EngineStatusRow(tunnelEngine)
       }
     }
 
@@ -580,37 +494,210 @@ fun DashboardScreen(
   }
 }
 
+private fun mapTarget(target: HomeTargetSection): ConduitDestination = when (target) {
+  HomeTargetSection.DOWNLOADS -> ConduitDestination.DOWNLOADS
+  HomeTargetSection.ACCOUNTS -> ConduitDestination.ACCOUNTS
+  HomeTargetSection.PROXIES -> ConduitDestination.PROXIES
+  HomeTargetSection.FILE_MANAGER -> ConduitDestination.FILE_MANAGER
+  HomeTargetSection.SCHEDULER -> ConduitDestination.SCHEDULER
+}
+
 @Composable
-private fun EngineStatusRow(engine: EngineReadiness) {
-  TelemetryCard {
+private fun AttentionRow(
+  item: HomeAttentionItem,
+  onClick: () -> Unit
+) {
+  val semantic = ConduitThemeExtras.colors
+  val isDanger = item.severity == AttentionSeverity.DANGER
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .heightIn(min = 48.dp)
+      .clickable(onClick = onClick)
+      .testTag("attention_item_${item.id}"),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(10.dp)
+  ) {
+    Icon(
+      imageVector = if (isDanger) Icons.Filled.ErrorOutline else Icons.Filled.Warning,
+      contentDescription = null,
+      tint = if (isDanger) semantic.danger else semantic.warning,
+      modifier = Modifier.size(20.dp)
+    )
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = item.title,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurface
+      )
+      Text(
+        text = item.detail,
+        style = MaterialTheme.typography.bodySmall,
+        color = semantic.mutedText,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis
+      )
+    }
+    TextButton(onClick = onClick) {
+      Text(item.actionLabel)
+    }
+  }
+}
+
+@Composable
+private fun HighlightTaskRow(
+  task: DownloadTaskModel,
+  metrics: TransferMetrics?,
+  onClick: () -> Unit
+) {
+  val semantic = ConduitThemeExtras.colors
+  val progressState = remember(task, metrics) {
+    DownloadProgressCalculator.computeTaskProgress(task, metrics)
+  }
+  val speedBps = metrics?.bytesPerSecond ?: task.bytesPerSecond
+  val tone = when (task.status) {
+    DownloadStatus.ACTIVE, DownloadStatus.VERIFYING -> PillTone.PRIMARY
+    DownloadStatus.PAUSED -> PillTone.WARNING
+    DownloadStatus.FAILED -> PillTone.DANGER
+    DownloadStatus.COMPLETED -> PillTone.SUCCESS
+    else -> PillTone.NEUTRAL
+  }
+
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable(onClick = onClick)
+      .testTag("home_transfer_${task.id}"),
+    verticalArrangement = Arrangement.spacedBy(6.dp)
+  ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically
     ) {
       Text(
-        text = engine.name,
+        text = task.fileName,
         style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = Modifier.weight(1f)
       )
-      Spacer(modifier = Modifier.width(8.dp))
-      StatusPill(
-        text = engine.phaseLabel.uppercase(),
-        tone = if (engine.isOperational) PillTone.SUCCESS else PillTone.WARNING
+      Spacer(Modifier.width(8.dp))
+      StatusPill(text = task.status.label.uppercase(), tone = tone)
+    }
+
+    if (progressState.isIndeterminate || progressState.progressFraction == null) {
+      LinearProgressIndicator(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(5.dp)
+          .clip(RoundedCornerShape(999.dp)),
+        strokeCap = StrokeCap.Round
+      )
+    } else {
+      LinearProgressIndicator(
+        progress = { progressState.progressFraction },
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(5.dp)
+          .clip(RoundedCornerShape(999.dp)),
+        strokeCap = StrokeCap.Round
       )
     }
-    Spacer(modifier = Modifier.height(6.dp))
+
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Text(
+        text = DownloadProgressCalculator.formatProgressSummary(progressState),
+        style = MonoDataStyle,
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f)
+      )
+      if (task.status == DownloadStatus.ACTIVE && speedBps > 0L) {
+        Spacer(Modifier.width(8.dp))
+        Text(
+          text = "${Formatters.formatBytesPerSecond(speedBps)} · ETA ${Formatters.formatEta(metrics?.etaSeconds)}",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.primary
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun OverviewStatColumn(
+  label: String,
+  value: String,
+  modifier: Modifier = Modifier
+) {
+  Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
     Text(
-      text = engine.summary,
-      style = MaterialTheme.typography.bodySmall,
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
       color = ConduitThemeExtras.colors.mutedText
     )
-    Spacer(modifier = Modifier.height(4.dp))
     Text(
-      text = "License: ${engine.licenseNote}",
-      style = MaterialTheme.typography.labelSmall,
-      color = MaterialTheme.colorScheme.primary
+      text = value,
+      style = MaterialTheme.typography.titleMedium,
+      color = MaterialTheme.colorScheme.onSurface,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis
+    )
+  }
+}
+
+@Composable
+private fun OverviewNavRow(
+  icon: ImageVector,
+  title: String,
+  subtitle: String,
+  badgeText: String,
+  badgeTone: PillTone,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val semantic = ConduitThemeExtras.colors
+  Row(
+    modifier = modifier
+      .fillMaxWidth()
+      .heightIn(min = 48.dp)
+      .clickable(onClick = onClick),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(10.dp)
+  ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.primary,
+      modifier = Modifier.size(20.dp)
+    )
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurface
+      )
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.bodySmall,
+        color = semantic.mutedText,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+      )
+    }
+    StatusPill(text = badgeText, tone = badgeTone)
+    Icon(
+      imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+      contentDescription = null,
+      tint = semantic.mutedText,
+      modifier = Modifier.size(18.dp)
     )
   }
 }

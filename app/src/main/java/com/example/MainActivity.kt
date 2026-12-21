@@ -3,7 +3,6 @@ package com.example
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -68,8 +68,6 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.ui.components.StatusPill
-import com.example.ui.components.PillTone
 import com.example.ui.navigation.ConduitDestination
 import com.example.ui.navigation.ConduitRoutes
 import com.example.ui.screens.accounts.AccountsScreen
@@ -201,10 +199,16 @@ private fun ConduitAppShell(
 
   val navigateTo: (ConduitDestination) -> Unit = { dest ->
     if (dest.route != currentRoute) {
-      navController.navigate(dest.route) {
-        popUpTo(ConduitRoutes.ROUTE_DASHBOARD) { saveState = true }
-        launchSingleTop = true
-        restoreState = true
+      if (ConduitDestination.shouldPopToRootOnNavigate(dest)) {
+        navController.navigate(dest.route) {
+          popUpTo(ConduitRoutes.ROUTE_DASHBOARD) { saveState = true }
+          launchSingleTop = true
+          restoreState = true
+        }
+      } else {
+        navController.navigate(dest.route) {
+          launchSingleTop = true
+        }
       }
     }
     showMoreSheet = false
@@ -236,16 +240,8 @@ private fun ConduitAppShell(
     onNotificationTargetConsumed(target.token)
   }
 
-  // Handle back press on secondary screens cleanly
-  if (isStoragePermissionScreen) {
-    BackHandler {
-      navController.popBackStack()
-    }
-  } else if (currentDestination != ConduitDestination.DASHBOARD) {
-    BackHandler {
-      navController.popBackStack(ConduitRoutes.ROUTE_DASHBOARD, inclusive = false)
-    }
-  }
+  val canNavigateBack = navController.previousBackStackEntry != null &&
+    (isStoragePermissionScreen || !currentDestination.isPrimaryTab)
 
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     val isExpanded = maxWidth >= 600.dp
@@ -288,7 +284,7 @@ private fun ConduitAppShell(
               titleContentColor = MaterialTheme.colorScheme.onBackground
             ),
             navigationIcon = {
-              if (isStoragePermissionScreen || (!currentDestination.isPrimaryTab && !isExpanded)) {
+              if (canNavigateBack) {
                 IconButton(
                   onClick = { navController.popBackStack() },
                   modifier = Modifier.testTag("topbar_back_button")
@@ -303,11 +299,7 @@ private fun ConduitAppShell(
             title = {
               Column {
                 Text(
-                  text = when {
-                    isStoragePermissionScreen -> "Storage Access"
-                    currentDestination == ConduitDestination.DASHBOARD -> "Conduit DM"
-                    else -> currentDestination.label
-                  },
+                  text = if (isStoragePermissionScreen) "Storage Access" else currentDestination.label,
                   style = MaterialTheme.typography.headlineSmall,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis
@@ -324,13 +316,6 @@ private fun ConduitAppShell(
                   overflow = TextOverflow.Ellipsis
                 )
               }
-            },
-            actions = {
-              StatusPill(
-                text = if (com.example.BuildConfig.VERSION_NAME == "0.0.0-dev") "DEV" else com.example.BuildConfig.VERSION_NAME.take(10),
-                tone = PillTone.PRIMARY,
-                modifier = Modifier.padding(end = 12.dp)
-              )
             }
           )
         },
@@ -350,7 +335,13 @@ private fun ConduitAppShell(
                       contentDescription = dest.label
                     )
                   },
-                  label = { Text(dest.shortLabel, maxLines = 1) },
+                  label = {
+                    Text(
+                      text = dest.shortLabel,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis
+                    )
+                  },
                   modifier = Modifier.testTag("nav_${dest.route}")
                 )
               }
@@ -364,7 +355,7 @@ private fun ConduitAppShell(
                     contentDescription = "More sections"
                   )
                 },
-                label = { Text("More", maxLines = 1) },
+                label = { Text("More", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 modifier = Modifier.testTag("nav_more")
               )
             }
@@ -557,6 +548,7 @@ private fun ConduitAppShell(
         modifier = Modifier
           .fillMaxWidth()
           .navigationBarsPadding()
+          .verticalScroll(rememberScrollState())
           .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
       ) {
@@ -573,6 +565,7 @@ private fun ConduitAppShell(
             color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
             modifier = Modifier
               .fillMaxWidth()
+              .heightIn(min = 48.dp)
               .testTag("more_${dest.route}")
           ) {
             Row(
@@ -586,7 +579,7 @@ private fun ConduitAppShell(
                 tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(22.dp)
               )
-              Column {
+              Column(modifier = Modifier.weight(1f)) {
                 Text(
                   text = dest.label,
                   style = MaterialTheme.typography.titleSmall,
@@ -595,7 +588,7 @@ private fun ConduitAppShell(
                 Text(
                   text = dest.subtitle,
                   style = MaterialTheme.typography.bodySmall,
-                  color = ConduitThemeExtras.colors.mutedText
+                  color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else ConduitThemeExtras.colors.mutedText
                 )
               }
             }

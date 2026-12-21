@@ -363,7 +363,7 @@ fun ConduitKeyValueRow(
   Row(
     modifier = modifier.fillMaxWidth(),
     horizontalArrangement = Arrangement.SpaceBetween,
-    verticalAlignment = Alignment.CenterVertically
+    verticalAlignment = Alignment.Top
   ) {
     Text(
       text = label,
@@ -375,8 +375,10 @@ fun ConduitKeyValueRow(
       text = value,
       style = MaterialTheme.typography.labelSmall,
       color = valueColor,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis
+      textAlign = TextAlign.End,
+      maxLines = 3,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.weight(1f)
     )
   }
 }

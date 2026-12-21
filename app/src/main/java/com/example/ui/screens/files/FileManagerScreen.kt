@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,7 +20,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
@@ -396,18 +400,36 @@ fun FileManagerScreen(
       Column(
         modifier = Modifier
           .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
           .navigationBarsPadding()
+          .imePadding()
           .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
       ) {
-        Text(file.name, style = MaterialTheme.typography.titleLarge)
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.Top
+        ) {
+          Text(
+            text = file.name,
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.weight(1f)
+          )
+          IconButton(
+            onClick = { detailFile = null },
+            modifier = Modifier.testTag("file_detail_close_button")
+          ) {
+            Icon(Icons.Filled.Close, contentDescription = "Close file details")
+          }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           StatusPill(
             text = if (isPartial) "PARTIAL" else file.category.label.uppercase(),
             tone = if (isPartial) PillTone.WARNING else PillTone.PRIMARY
           )
         }
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           ConduitKeyValueRow("Size", Formatters.formatBytes(file.sizeBytes))
           ConduitKeyValueRow("Category", file.category.label)
           ConduitKeyValueRow("Relative Path", file.relativePath)
@@ -434,7 +456,10 @@ fun FileManagerScreen(
                   res.onFailure { onMessage(it.message ?: "No compatible app found") }
                 }
               },
-              modifier = Modifier.weight(1f)
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("file_detail_open_button")
             ) {
               Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
@@ -446,7 +471,10 @@ fun FileManagerScreen(
                   res.onFailure { onMessage(it.message ?: "Unable to share file") }
                 }
               },
-              modifier = Modifier.weight(1f)
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("file_detail_share_button")
             ) {
               Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))

@@ -1,5 +1,6 @@
 package com.example.ui.screens.proxies
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -7,10 +8,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -129,7 +130,9 @@ internal fun AddEditProxyDialog(
     },
     text = {
       Column(
-        modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+        modifier = Modifier
+          .verticalScroll(rememberScrollState())
+          .imePadding(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
       ) {
         if (editingId == 0L) {
@@ -576,8 +579,10 @@ internal fun ImportProxyDialog(
     title = { Text("Import Proxy / Tunnel", style = MaterialTheme.typography.headlineSmall) },
     text = {
       Column(
-        modifier = Modifier.heightIn(max = 460.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        modifier = Modifier
+          .verticalScroll(rememberScrollState())
+          .imePadding(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
       ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           FilterChip(
@@ -621,27 +626,36 @@ internal fun ImportProxyDialog(
           ) {
             OutlinedButton(
               onClick = { rawText = onReadClipboard() },
-              modifier = Modifier.weight(1f).testTag("import_clipboard_button")
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("import_clipboard_button")
             ) {
               Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
-              Text("Paste", maxLines = 1)
+              Text("Paste", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             OutlinedButton(
               onClick = { onPickQrImage(groupName) },
-              modifier = Modifier.weight(1f).testTag("import_qr_picker_button")
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("import_qr_picker_button")
             ) {
               Icon(Icons.Filled.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
-              Text("QR", maxLines = 1)
+              Text("QR", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             OutlinedButton(
               onClick = { onPickConfigFile(groupName) },
-              modifier = Modifier.weight(1f).testTag("import_file_picker_button")
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("import_file_picker_button")
             ) {
               Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
-              Text("File", maxLines = 1)
+              Text("File", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
           }
         } else {
@@ -665,7 +679,9 @@ internal fun ImportProxyDialog(
             Button(
               onClick = { onFetchSubscription(subUrl) },
               enabled = !subscriptionLoading && subUrl.isNotBlank(),
-              modifier = Modifier.testTag("import_sub_fetch_button")
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("import_sub_fetch_button")
             ) {
               if (subscriptionLoading) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -686,13 +702,17 @@ internal fun ImportProxyDialog(
               style = MaterialTheme.typography.labelMedium,
               color = semantic.mutedText
             )
-            LazyColumn(
-              modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp),
+            Column(
+              modifier = Modifier.fillMaxWidth(),
               verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-              items(subscriptionItems, key = { it.id }) { item ->
+              subscriptionItems.forEach { item ->
                 Row(
-                  modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(enabled = item.isValid) { onToggleSubItem(item.id) }
+                    .padding(vertical = 4.dp),
                   verticalAlignment = Alignment.CenterVertically
                 ) {
                   Checkbox(
@@ -705,7 +725,7 @@ internal fun ImportProxyDialog(
                       text = item.config?.let { "${it.protocol.label} · ${it.label}" } ?: item.rawLine,
                       style = MaterialTheme.typography.bodySmall,
                       color = if (item.isValid) MaterialTheme.colorScheme.onSurface else semantic.danger,
-                      maxLines = 1,
+                      maxLines = 2,
                       overflow = TextOverflow.Ellipsis
                     )
                     if (!item.errorReason.isNullOrBlank()) {
@@ -713,7 +733,7 @@ internal fun ImportProxyDialog(
                         text = item.errorReason,
                         style = MaterialTheme.typography.labelSmall,
                         color = semantic.danger,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                       )
                     }
@@ -731,7 +751,7 @@ internal fun ImportProxyDialog(
         Button(
           onClick = { onImportRaw(rawText, ProxySourceType.SHARE_LINK, groupName) },
           enabled = rawText.isNotBlank(),
-          modifier = Modifier.testTag("import_uri_confirm")
+          modifier = Modifier.heightIn(min = 48.dp).testTag("import_uri_confirm")
         ) {
           Text("Import")
         }
@@ -740,7 +760,7 @@ internal fun ImportProxyDialog(
         Button(
           onClick = { onCommitSubscription(groupName) },
           enabled = selectedCount > 0,
-          modifier = Modifier.testTag("import_sub_commit_button")
+          modifier = Modifier.heightIn(min = 48.dp).testTag("import_sub_commit_button")
         ) {
           Text("Import ($selectedCount)")
         }
@@ -826,7 +846,12 @@ internal fun TunnelNetworkDialog(
     onDismissRequest = onDismiss,
     title = { Text("Tunnel DNS & IPv6", style = MaterialTheme.typography.headlineSmall) },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(
+        modifier = Modifier
+          .verticalScroll(rememberScrollState())
+          .imePadding(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
         Text(
           "Routing scope: Conduit DM traffic only (per-app allowlist). Changes apply on next tunnel start.",
           style = MaterialTheme.typography.bodySmall,
@@ -920,7 +945,10 @@ internal fun ProxyHealthHistoryDialog(
       )
     },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
         Text(
           text = "Connections: ${proxy.successfulConnections}/${proxy.totalConnections} (${proxy.successRatePercent}%) · " +
             "Failures: ${proxy.failedConnections} · Timeouts streak: ${proxy.consecutiveTimeouts}",
@@ -942,11 +970,11 @@ internal fun ProxyHealthHistoryDialog(
             color = semantic.mutedText
           )
         } else {
-          LazyColumn(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+          Column(
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(6.dp)
           ) {
-            items(events, key = { it.id }) { ev ->
+            events.forEach { ev ->
               Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
                   modifier = Modifier.fillMaxWidth(),

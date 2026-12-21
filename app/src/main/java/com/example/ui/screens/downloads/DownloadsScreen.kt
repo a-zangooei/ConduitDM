@@ -95,6 +95,7 @@ import com.example.domain.model.TransferMetrics
 import com.example.domain.util.DownloadActionSafety
 import com.example.domain.util.DownloadProgressCalculator
 import com.example.domain.util.Formatters
+import com.example.domain.util.QueueFilterHelper
 import com.example.domain.util.summarizeChunks
 import com.example.storage.ExportOutcome
 import com.example.ui.components.ConfirmActionDialog
@@ -243,16 +244,19 @@ fun DownloadsScreen(
       contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 88.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-      item {
-        val bannerMessage = when {
-          isQueuePaused -> "Queue is paused. New tasks stay queued until you tap Resume Queue. Global cap: ${settings.globalMaxChunkRequests} chunk req."
-          activeCount > 0 -> "$activeCount active transfer${if (activeCount == 1) "" else "s"} at ${Formatters.formatBytesPerSecond(aggregateSpeed)} · Direct single-copy TDLib in Download/ConduitDM/."
-          else -> "Fair age-boosted queue writing directly inside Download/ConduitDM/ via single-copy TDLib chunks."
+      if (isQueuePaused || activeCount > 0) {
+        item {
+          val bannerMessage = if (isQueuePaused) {
+            "Queue is paused. Waiting tasks stay queued until you tap Resume Queue."
+          } else {
+            "$activeCount active transfer${if (activeCount == 1) "" else "s"} at ${Formatters.formatBytesPerSecond(aggregateSpeed)}."
+          }
+          PhaseNoticeBanner(
+            badge = if (isQueuePaused) "QUEUE PAUSED" else "TRANSFERRING",
+            message = bannerMessage,
+            tone = if (isQueuePaused) PillTone.WARNING else PillTone.PRIMARY
+          )
         }
-        PhaseNoticeBanner(
-          badge = if (isQueuePaused) "QUEUE PAUSED" else "QUEUE MANAGER",
-          message = bannerMessage
-        )
       }
 
       // Real queue controls bar
@@ -324,6 +328,23 @@ fun DownloadsScreen(
                 Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Clear Done ($doneCount)")
+              }
+            }
+          }
+          val hasActiveFilters = selectedFilter != QueueFilter.ALL || selectedCategory != null || searchQuery.isNotBlank()
+          if (hasActiveFilters) {
+            item {
+              TextButton(
+                onClick = {
+                  selectedFilter = QueueFilter.ALL
+                  selectedCategory = null
+                  searchQuery = ""
+                },
+                modifier = Modifier.testTag("downloads_clear_filters_inline_button")
+              ) {
+                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Clear Filters")
               }
             }
           }
@@ -402,17 +423,27 @@ fun DownloadsScreen(
 
       if (filtered.isEmpty()) {
         item {
+          val activeFilterSummary = QueueFilterHelper.describeActiveFilters(
+            statusLabel = selectedFilter.takeIf { it != QueueFilter.ALL }?.label,
+            categoryLabel = selectedCategory?.label,
+            searchQuery = searchQuery
+          )
+          val resetFilters = {
+            selectedFilter = QueueFilter.ALL
+            selectedCategory = null
+            searchQuery = ""
+          }
           EmptyStatePanel(
             icon = Icons.Filled.Download,
-            title = if (tasks.isEmpty()) "No downloads queued yet" else "No matching tasks",
+            title = if (tasks.isEmpty()) "No downloads queued yet" else "No matching downloads",
             description = if (tasks.isEmpty()) {
               "Add a Telegram message link or pick a file from Saved Messages to start chunked, resumable transfers."
             } else {
-              "Try switching status/category filters or clearing your search query."
+              activeFilterSummary ?: "Try adjusting your filters or search query."
             },
-            actionLabel = if (tasks.isEmpty()) "Add Download" else null,
-            actionTestTag = "downloads_empty_add_button",
-            onAction = if (tasks.isEmpty()) ({ showAddDialog = true }) else null
+            actionLabel = if (tasks.isEmpty()) "Add Download" else "Clear Filters",
+            actionTestTag = if (tasks.isEmpty()) "downloads_empty_add_button" else "downloads_clear_filters_button",
+            onAction = if (tasks.isEmpty()) ({ showAddDialog = true }) else resetFilters
           )
         }
       } else {
@@ -692,20 +723,19 @@ private fun DownloadTaskCard(
       Column(modifier = Modifier.weight(1f)) {
         Text(
           text = task.fileName,
-          style = MaterialTheme.typography.titleSmall,
+          style = MaterialTheme.typography.titleMedium,
           color = MaterialTheme.colorScheme.onSurface,
           maxLines = 2,
           overflow = TextOverflow.Ellipsis
         )
         Spacer(modifier = Modifier.height(4.dp))
         Row(
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
-          StatusPill(text = task.category.label.uppercase(), tone = PillTone.NEUTRAL)
           Text(
-            text = "#${task.queueOrder}",
-            style = MonoDataStyle,
+            text = "#${task.queueOrder} · ${task.category.label}",
+            style = MaterialTheme.typography.labelMedium,
             color = semantic.mutedText
           )
           if (metrics?.isAgeBoosted == true) {
@@ -782,7 +812,7 @@ private fun DownloadTaskCard(
           "${Formatters.formatBytes(progressState.downloadedBytes)} / ${Formatters.formatBytes(progressState.totalBytes)} · ${progressState.percent}%"
         },
         style = MonoDataStyle,
-        color = semantic.mutedText,
+        color = MaterialTheme.colorScheme.onSurface,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.weight(1f, fill = false)
@@ -790,11 +820,12 @@ private fun DownloadTaskCard(
       Spacer(modifier = Modifier.width(8.dp))
       Text(
         text = if (task.status == DownloadStatus.ACTIVE && (speedBytesPerSec > 0L || avgBytesPerSec > 0L)) {
-          "${Formatters.formatBytesPerSecond(speedBytesPerSec)} (avg ${Formatters.formatBytesPerSecond(avgBytesPerSec)}) · ETA ${Formatters.formatEta(metrics?.etaSeconds)}"
+          val liveSpeed = Formatters.formatBytesPerSecond(speedBytesPerSec)
+          "$liveSpeed · ETA ${Formatters.formatEta(metrics?.etaSeconds)}"
         } else {
-          "${task.chunkLimit} ch · ${Formatters.formatSpeedKbps(task.speedLimitKbps)}"
+          "${task.chunkLimit} ch"
         },
-        style = MaterialTheme.typography.labelSmall,
+        style = MaterialTheme.typography.labelMedium,
         color = if (task.status == DownloadStatus.ACTIVE) MaterialTheme.colorScheme.primary else semantic.mutedText,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis
@@ -839,6 +870,13 @@ private fun DownloadTaskCard(
               color = semantic.mutedText
             )
           }
+          if (avgBytesPerSec > 0L) {
+            Text(
+              text = "Average speed: ${Formatters.formatBytesPerSecond(avgBytesPerSec)}",
+              style = MaterialTheme.typography.bodySmall,
+              color = semantic.mutedText
+            )
+          }
           if (task.retryCount > 0) {
             Text(
               text = "Retries: ${task.retryCount} / ${task.maxRetries}",
@@ -874,13 +912,17 @@ private fun DownloadTaskCard(
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically
     ) {
-      StatusPill(
-        text = "${task.priority.label.uppercase()} PRIORITY",
-        tone = if (task.priority == DownloadPriority.HIGH || task.priority == DownloadPriority.CRITICAL) {
-          PillTone.PRIMARY
+      Text(
+        text = "${task.priority.label} priority",
+        style = MaterialTheme.typography.labelMedium,
+        color = if (task.priority == DownloadPriority.HIGH || task.priority == DownloadPriority.CRITICAL) {
+          MaterialTheme.colorScheme.primary
         } else {
-          PillTone.NEUTRAL
-        }
+          semantic.mutedText
+        },
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f, fill = false)
       )
 
       Row(

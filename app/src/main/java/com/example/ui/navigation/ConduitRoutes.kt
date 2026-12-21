@@ -45,17 +45,17 @@ enum class ConduitDestination(
 ) {
   DASHBOARD(
     route = ConduitRoutes.ROUTE_DASHBOARD,
-    label = "Dashboard",
+    label = "Home",
     shortLabel = "Home",
     selectedIcon = Icons.Filled.Dashboard,
     unselectedIcon = Icons.Outlined.Dashboard,
     isPrimaryTab = true,
-    subtitle = "System status & quick telemetry"
+    subtitle = "Active transfers & queue status"
   ),
   DOWNLOADS(
     route = ConduitRoutes.ROUTE_DOWNLOADS,
     label = "Downloads",
-    shortLabel = "Queue",
+    shortLabel = "Downloads",
     selectedIcon = Icons.Filled.Download,
     unselectedIcon = Icons.Outlined.Download,
     isPrimaryTab = true,
@@ -63,12 +63,12 @@ enum class ConduitDestination(
   ),
   ACCOUNTS(
     route = ConduitRoutes.ROUTE_ACCOUNTS,
-    label = "Telegram Accounts",
+    label = "Accounts",
     shortLabel = "Accounts",
     selectedIcon = Icons.Filled.AccountCircle,
     unselectedIcon = Icons.Outlined.AccountCircle,
     isPrimaryTab = true,
-    subtitle = "API credentials & sessions"
+    subtitle = "Telegram credentials & sessions"
   ),
   PROXIES(
     route = ConduitRoutes.ROUTE_PROXIES,
@@ -82,7 +82,7 @@ enum class ConduitDestination(
   SCHEDULER(
     route = ConduitRoutes.ROUTE_SCHEDULER,
     label = "Scheduler",
-    shortLabel = "Schedule",
+    shortLabel = "Scheduler",
     selectedIcon = Icons.Filled.Schedule,
     unselectedIcon = Icons.Outlined.Schedule,
     isPrimaryTab = false,
@@ -90,7 +90,7 @@ enum class ConduitDestination(
   ),
   FILE_MANAGER(
     route = ConduitRoutes.ROUTE_FILE_MANAGER,
-    label = "File Manager",
+    label = "Files",
     shortLabel = "Files",
     selectedIcon = Icons.Filled.Folder,
     unselectedIcon = Icons.Outlined.Folder,
@@ -100,7 +100,7 @@ enum class ConduitDestination(
   STATISTICS(
     route = ConduitRoutes.ROUTE_STATISTICS,
     label = "Statistics",
-    shortLabel = "Stats",
+    shortLabel = "Statistics",
     selectedIcon = Icons.Filled.BarChart,
     unselectedIcon = Icons.Outlined.BarChart,
     isPrimaryTab = false,
@@ -122,7 +122,7 @@ enum class ConduitDestination(
     selectedIcon = Icons.Filled.Settings,
     unselectedIcon = Icons.Outlined.Settings,
     isPrimaryTab = false,
-    subtitle = "Theme, limits & engine info"
+    subtitle = "Theme, limits & diagnostics"
   );
 
   companion object {
@@ -130,5 +130,6 @@ enum class ConduitDestination(
     val secondaryDestinations: List<ConduitDestination> = entries.filterNot { it.isPrimaryTab }
     fun fromRoute(route: String?): ConduitDestination =
       entries.firstOrNull { it.route == route } ?: DASHBOARD
+    fun shouldPopToRootOnNavigate(destination: ConduitDestination): Boolean = destination.isPrimaryTab
   }
 }

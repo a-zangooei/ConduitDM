@@ -150,3 +150,18 @@ object AuthFormValidator {
     }
   }
 }
+
+object QueueFilterHelper {
+  fun describeActiveFilters(
+    statusLabel: String?,
+    categoryLabel: String?,
+    searchQuery: String
+  ): String? {
+    val parts = mutableListOf<String>()
+    if (!statusLabel.isNullOrBlank()) parts.add("status '$statusLabel'")
+    if (!categoryLabel.isNullOrBlank()) parts.add("type '$categoryLabel'")
+    if (searchQuery.isNotBlank()) parts.add("query '${searchQuery.trim()}'")
+    if (parts.isEmpty()) return null
+    return "No tasks match ${parts.joinToString(" · ")}."
+  }
+}

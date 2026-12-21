@@ -72,6 +72,7 @@ fun SettingsScreen(
   val vaultHealth by viewModel.vaultHealth.collectAsStateWithLifecycle()
   val dbReady by viewModel.dbReady.collectAsStateWithLifecycle()
   val tgReadiness by viewModel.telegramReadiness.collectAsStateWithLifecycle()
+  val dlReadiness by viewModel.downloadReadiness.collectAsStateWithLifecycle()
   val tunnelReadiness by viewModel.tunnelReadiness.collectAsStateWithLifecycle()
   val semantic = ConduitThemeExtras.colors
 
@@ -320,39 +321,26 @@ fun SettingsScreen(
         )
 
         Spacer(modifier = Modifier.height(6.dp))
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_speed_limit_info"),
+          verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text("Global speed limit (unavailable)", style = MaterialTheme.typography.bodyMedium, color = semantic.mutedText)
-            Text(
-              "Disabled in single-copy TDLib mode — TDLib owns the transfer stream without native KB/s throttling.",
-              style = MaterialTheme.typography.bodySmall,
-              color = semantic.mutedText
-            )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text("Speed limit", style = MaterialTheme.typography.titleSmall)
+            StatusPill(text = "UNLIMITED", tone = PillTone.NEUTRAL)
           }
-          Switch(
-            checked = true,
-            enabled = false,
-            onCheckedChange = {},
-            modifier = Modifier.testTag("settings_unlimited_speed_switch")
+          Text(
+            "Single-copy TDLib transfers run at native stream speed without manual KB/s throttling.",
+            style = MaterialTheme.typography.bodySmall,
+            color = semantic.mutedText
           )
         }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-          "Global speed limit: Unlimited (TDLib native stream)",
-          style = MaterialTheme.typography.titleSmall,
-          color = semantic.mutedText
-        )
-        Slider(
-          value = 0f,
-          onValueChange = {},
-          enabled = false,
-          valueRange = 0f..40f,
-          modifier = Modifier.testTag("settings_global_speed_slider")
-        )
 
         Spacer(modifier = Modifier.height(6.dp))
         val agingLabel = if (settings.priorityAgingMinutes <= 0) "Disabled" else "Every ${settings.priorityAgingMinutes} min"
@@ -796,6 +784,7 @@ fun SettingsScreen(
           )
           ConduitKeyValueRow("Telegram Engine", tgReadiness.phaseLabel)
           ConduitKeyValueRow("TDLib License", tgReadiness.licenseNote)
+          ConduitKeyValueRow("Download Engine", dlReadiness.phaseLabel)
           ConduitKeyValueRow("Tunnel Engine", tunnelReadiness.phaseLabel)
           ConduitKeyValueRow("libbox License", "GPLv3 (copyleft · 2.1.6)")
         }
