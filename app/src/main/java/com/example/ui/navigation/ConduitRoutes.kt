@@ -31,6 +31,7 @@ object ConduitRoutes {
   const val ROUTE_STATISTICS = "statistics"
   const val ROUTE_LOGS = "logs"
   const val ROUTE_SETTINGS = "settings"
+  const val ROUTE_STORAGE_PERMISSION = "storage_permission"
 }
 
 enum class ConduitDestination(
@@ -94,7 +95,7 @@ enum class ConduitDestination(
     selectedIcon = Icons.Filled.Folder,
     unselectedIcon = Icons.Outlined.Folder,
     isPrimaryTab = false,
-    subtitle = "Managed scoped storage"
+    subtitle = "Public Download/ConduitDM"
   ),
   STATISTICS(
     route = ConduitRoutes.ROUTE_STATISTICS,

@@ -37,6 +37,8 @@ class TdlibEngineManager(
   private val accountRepository: AccountRepositoryContract,
   private val secretCipher: SecretCipher,
   private val logger: ConduitLogger? = null,
+  private val tdlibFilesDirProvider: ((sessionDir: String) -> Result<File>)? = null,
+  private val tdlibFilesDirCleanup: ((sessionDir: String) -> Unit)? = null,
   private val transportFactory: ((onEvent: (TelegramSessionEvent) -> Unit) -> TelegramSessionTransport)? = null
 ) : TelegramEngine, TelegramFileGateway {
 
@@ -87,9 +89,22 @@ class TdlibEngineManager(
         accountRepository.updateAccountDbKey(accountId, encryptedKey)
       }
 
-      val accountRoot = File(sessionRootDir, sanitizeDirName(sessionDir)).apply { mkdirs() }
+      val safeSessionDir = sanitizeDirName(sessionDir)
+      val accountRoot = File(sessionRootDir, safeSessionDir).apply { mkdirs() }
       val dbDir = File(accountRoot, "db").apply { mkdirs() }
-      val filesDir = File(accountRoot, "files").apply { mkdirs() }
+      val filesDir = if (tdlibFilesDirProvider != null) {
+        tdlibFilesDirProvider.invoke(safeSessionDir).getOrElse { err ->
+          val authErr = AuthErrorInfo(
+            AuthFailureKind.OTHER,
+            err.message ?: "Storage permission required for Download/ConduitDM/.tdlib."
+          )
+          updateSession(accountId) { TelegramSessionReducer.reduce(it, TelegramSessionEvent.Error(authErr)) }
+          logger?.warn(LogTag.STORAGE, "Blocked TDLib session start for account #$accountId: ${err.message}")
+          return@withContext Result.failure(err)
+        }
+      } else {
+        File(accountRoot, "files").apply { mkdirs() }
+      }
 
       pendingParams[accountId] = PendingSessionParams(
         apiId = apiId,
@@ -355,8 +370,12 @@ class TdlibEngineManager(
     }
     // Remove only THIS account's isolated session directory — never touch sibling accounts.
     if (account != null) {
+      val safeDir = sanitizeDirName(account.sessionDirName)
       runCatching {
-        File(sessionRootDir, sanitizeDirName(account.sessionDirName)).deleteRecursively()
+        File(sessionRootDir, safeDir).deleteRecursively()
+      }
+      runCatching {
+        tdlibFilesDirCleanup?.invoke(safeDir)
       }
       accountRepository.clearAuthorizedSession(accountId)
     }
@@ -451,6 +470,25 @@ class TdlibEngineManager(
     val transport = transports[accountId]
       ?: return Result.failure(IllegalStateException("Telegram account #$accountId is disconnected."))
     return transport.downloadRange(fileId, priority, offset, limit, ownerId)
+  }
+
+  override suspend fun getFileSnapshot(accountId: Long, fileId: Int): Result<TdFileSnapshot> {
+    val transport = transports[accountId]
+      ?: return Result.failure(IllegalStateException("Telegram account #$accountId is disconnected."))
+    return transport.getFileSnapshot(fileId)
+  }
+
+  override suspend fun downloadChunk(
+    accountId: Long,
+    fileId: Int,
+    priority: Int,
+    offset: Long,
+    limit: Long,
+    ownerId: String
+  ): Result<TdFileSnapshot> {
+    val transport = transports[accountId]
+      ?: return Result.failure(IllegalStateException("Telegram account #$accountId is disconnected."))
+    return transport.downloadChunk(fileId, priority, offset, limit, ownerId)
   }
 
   override suspend fun readRangePart(

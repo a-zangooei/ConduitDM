@@ -79,6 +79,8 @@ interface DownloadEngine {
   suspend fun holdByPolicy(reasonPrefix: String, reason: String) = Unit
   suspend fun resumeByPolicy(reasonPrefix: String, reason: String) = Unit
   suspend fun pauseActiveByPolicy(reasonPrefix: String, reason: String) = Unit
+  suspend fun onStorageAccessRevoked() = Unit
+  suspend fun onStorageAccessGranted() = Unit
   suspend fun shutdown()
 }
 

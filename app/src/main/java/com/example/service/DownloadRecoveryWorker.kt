@@ -25,6 +25,14 @@ class DownloadRecoveryWorker(
     val app = applicationContext as? ConduitApplication ?: return Result.failure()
     val container = app.container
     return try {
+      if (container.storageMonitor.checkReadyOrError().isFailure) {
+        container.logger.warn(
+          LogTag.STORAGE,
+          "DownloadRecoveryWorker skipped dispatch: storage permission is required for Download/ConduitDM."
+        )
+        runCatching { container.downloadEngine.onStorageAccessRevoked() }
+        return Result.success()
+      }
       container.reconcileStartupSequential(trigger = "recovery_worker", enqueueRecoveryWorker = false)
       val settings = runCatching { container.settingsRepository.settings.first() }.getOrNull()
       val hasPending = container.downloadRepository.getPendingOrActiveTasks().any { it.hasTelegramSource }

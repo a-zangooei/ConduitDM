@@ -75,7 +75,6 @@ fun SettingsScreen(
   val tunnelReadiness by viewModel.tunnelReadiness.collectAsStateWithLifecycle()
   val semantic = ConduitThemeExtras.colors
 
-  var pendingSafCategory by remember { mutableStateOf<DownloadCategory?>(null) }
   var hasNotifPermission by remember {
     mutableStateOf(AndroidNotificationDispatcher.hasNotificationPermission(context))
   }
@@ -88,23 +87,6 @@ fun SettingsScreen(
       if (granted) "Notification permission granted"
       else "Notifications denied — enable in Android Settings to receive alerts"
     )
-  }
-
-  val folderPickerLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.OpenDocumentTree()
-  ) { uri ->
-    val category = pendingSafCategory
-    pendingSafCategory = null
-    if (uri != null && category != null) {
-      runCatching {
-        context.contentResolver.takePersistableUriPermission(
-          uri,
-          Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        )
-      }
-      viewModel.setCategorySafTreeUri(category, uri.toString())
-      onMessage("Linked custom SAF copy folder for ${category.label}")
-    }
   }
 
   LazyColumn(
@@ -344,30 +326,30 @@ fun SettingsScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Unlimited speed mode", style = MaterialTheme.typography.bodyMedium)
-            Text("Disable the global download rate cap", style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)
+            Text("Global speed limit (unavailable)", style = MaterialTheme.typography.bodyMedium, color = semantic.mutedText)
+            Text(
+              "Disabled in single-copy TDLib mode — TDLib owns the transfer stream without native KB/s throttling.",
+              style = MaterialTheme.typography.bodySmall,
+              color = semantic.mutedText
+            )
           }
           Switch(
-            checked = settings.globalSpeedLimitKbps == 0,
-            onCheckedChange = { unlimited ->
-              viewModel.updateSettings {
-                it.copy(globalSpeedLimitKbps = if (unlimited) 0 else 2048)
-              }
-            },
+            checked = true,
+            enabled = false,
+            onCheckedChange = {},
             modifier = Modifier.testTag("settings_unlimited_speed_switch")
           )
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-          "Global speed limit: ${Formatters.formatSpeedKbps(settings.globalSpeedLimitKbps)}",
-          style = MaterialTheme.typography.titleSmall
+          "Global speed limit: Unlimited (TDLib native stream)",
+          style = MaterialTheme.typography.titleSmall,
+          color = semantic.mutedText
         )
         Slider(
-          value = (settings.globalSpeedLimitKbps / 512f).coerceIn(0f, 40f),
-          onValueChange = { step ->
-            val kbps = step.toInt() * 512
-            viewModel.updateSettings { it.copy(globalSpeedLimitKbps = kbps) }
-          },
+          value = 0f,
+          onValueChange = {},
+          enabled = false,
           valueRange = 0f..40f,
           modifier = Modifier.testTag("settings_global_speed_slider")
         )
@@ -456,61 +438,24 @@ fun SettingsScreen(
       }
     }
 
-    // Category SAF Copy Folders
+    // Direct Public Storage Architecture
     item {
-      SectionHeader(title = "Category SAF Copy Folders")
+      SectionHeader(title = "Direct Public Storage")
       Spacer(modifier = Modifier.height(6.dp))
       TelemetryCard {
+        Text("Flat public root: Download/ConduitDM/", style = MaterialTheme.typography.titleSmall)
+        Spacer(modifier = Modifier.height(4.dp))
         Text(
-          "Downloads always finalize safely inside app-scoped category subfolders. Optionally link a custom SAF folder to receive a copy after finalization.",
+          "TDLib writes directly inside Download/ConduitDM/.tdlib/ (hidden with .nomedia) and finalizes completed downloads straight into Download/ConduitDM/ by same-volume rename without creating format subfolders or duplicate copies.",
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )
-        Spacer(modifier = Modifier.height(10.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          DownloadCategory.entries.forEachIndexed { index, category ->
-            val linked = settings.categorySafTreeUris[category]
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text(category.label, style = MaterialTheme.typography.titleSmall)
-                Text(
-                  text = if (linked.isNullOrBlank()) "App-scoped only (${category.folderName}/)" else "Custom SAF copy linked",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = if (linked.isNullOrBlank()) semantic.mutedText else semantic.success
-                )
-              }
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!linked.isNullOrBlank()) {
-                  TextButton(
-                    onClick = {
-                      viewModel.setCategorySafTreeUri(category, null)
-                      onMessage("Cleared SAF copy folder for ${category.label}")
-                    },
-                    modifier = Modifier.testTag("settings_saf_clear_${category.name.lowercase()}")
-                  ) {
-                    Text("Clear")
-                  }
-                }
-                OutlinedButton(
-                  onClick = {
-                    pendingSafCategory = category
-                    folderPickerLauncher.launch(null)
-                  },
-                  modifier = Modifier.testTag("settings_saf_pick_${category.name.lowercase()}")
-                ) {
-                  Text(if (linked.isNullOrBlank()) "Pick Folder" else "Change")
-                }
-              }
-            }
-            if (index < DownloadCategory.entries.lastIndex) {
-              HorizontalDivider()
-            }
-          }
-        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+          "Encrypted TDLib session databases stay isolated inside internal app storage.",
+          style = MaterialTheme.typography.bodySmall,
+          color = semantic.mutedText
+        )
       }
     }
 

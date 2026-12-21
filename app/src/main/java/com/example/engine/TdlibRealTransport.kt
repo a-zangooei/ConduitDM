@@ -399,6 +399,18 @@ class TdlibRealTransport(
   ): Result<Unit> =
     fileCoordinator.awaitRange(fileId, priority, offset, limit, ownerId)
 
+  override suspend fun getFileSnapshot(fileId: Int): Result<TdFileSnapshot> =
+    fileCoordinator.getFileSnapshot(fileId)
+
+  override suspend fun downloadChunk(
+    fileId: Int,
+    priority: Int,
+    offset: Long,
+    limit: Long,
+    ownerId: String
+  ): Result<TdFileSnapshot> =
+    fileCoordinator.downloadChunk(fileId, priority, offset, limit, ownerId)
+
   override suspend fun readRangePart(fileId: Int, offset: Long, count: Int): Result<ByteArray> =
     fileCoordinator.readRangePart(fileId, offset, count)
 

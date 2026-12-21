@@ -25,6 +25,8 @@ import com.example.domain.util.ChunkPlanner
 import com.example.domain.util.DownloadCategoryResolver
 import com.example.domain.util.FairQueueScheduler
 import com.example.domain.util.PathConfinement
+import com.example.engine.TdFileSnapshot
+import com.example.engine.TdlibFileDownloadCoordinator
 import com.example.monitoring.ConduitLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -33,10 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -48,14 +47,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-import java.io.RandomAccessFile
-import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -64,9 +59,13 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Standalone, UI-independent high-performance Telegram download engine.
- * Coordinates aligned TDLib range chunks, bounded positional FileChannel writes,
- * Room chunk durability, global/per-file concurrency, rate limiting, and integrity checks.
+ * Single-copy Telegram download orchestrator powered directly by TDLib's hidden
+ * `Download/ConduitDM/.tdlib/<account>/` storage and flat `Download/ConduitDM/` finalization.
+ *
+ * Drives sequential bounded `DownloadFile(offset, limit)` chunks per fileId (zero overlapping
+ * RPCs per file, full concurrency across distinct files), strictly distinguishes `downloadedSize`
+ * from `downloadOffset + downloadedPrefixSize`, and finalizes via same-volume rename with zero
+ * `.part` files and zero `ReadFilePart` copy loop.
  */
 class ConduitDownloadEngine(
   private val downloadRootProvider: () -> File,
@@ -80,7 +79,9 @@ class ConduitDownloadEngine(
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val storageSafetyHeadroomBytes: Long = 16L * 1024L * 1024L,
   private val nowMillisProvider: () -> Long = { System.currentTimeMillis() },
-  private val onPostFinalizeCategoryCopy: (suspend (DownloadTaskModel, File, String?) -> String?)? = null,
+  private val storageReadyProvider: () -> Boolean = { true },
+  private val onStorageAccessDenied: (() -> Unit)? = null,
+  private val onFileFinalized: ((File, String?) -> Unit)? = null,
   private val onActiveStateChanged: ((Boolean) -> Unit)? = null,
   private val failoverGate: DownloadFailoverGate? = null,
   private val onDailyBytesRecorded: (suspend () -> Unit)? = null,
@@ -92,6 +93,7 @@ class ConduitDownloadEngine(
 
   companion object {
     const val FAILOVER_HOLD_PREFIX = "Held for proxy failover: "
+    const val STORAGE_PERMISSION_PREFIX = "Held for storage permission: "
   }
 
   private val engineScope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -102,10 +104,9 @@ class ConduitDownloadEngine(
   private val globalActiveRequests = AtomicInteger(0)
   private val globalMaxRequests = AtomicInteger(8)
   private val activeJobs = ConcurrentHashMap<Long, Job>()
-  private val taskRateLimiters = ConcurrentHashMap<Long, TokenBucketRateLimiter>()
-  private val taskConcurrencyControllers = ConcurrentHashMap<Long, DynamicConcurrencyController>()
+  private val fileFinalizeMutexes = ConcurrentHashMap<String, Mutex>()
+  private val finalizedFileByKey = ConcurrentHashMap<String, File>()
   private val activePolicyHolds = ConcurrentHashMap.newKeySet<DownloadHoldReason>()
-  private val globalRateLimiter = TokenBucketRateLimiter(0L)
   private val maxChunkRetries = 3
   private val completedThisSession = AtomicInteger(0)
   @Volatile private var hadActiveSinceIdle = false
@@ -113,10 +114,10 @@ class ConduitDownloadEngine(
 
   private val _readiness = MutableStateFlow(
     EngineReadiness(
-      name = "Download Orchestrator (TDLib Chunks)",
+      name = "Download Orchestrator (Single-Copy TDLib)",
       phaseLabel = "Operational",
       isOperational = true,
-      summary = "Aligned offset/limit TDLib chunk engine with fair age-boosted queue, global request & speed limits, category folders, and local SHA-256 verification.",
+      summary = "Sequential bounded TDLib chunk engine writing directly inside Download/ConduitDM/.tdlib and finalizing by same-volume rename into flat Download/ConduitDM/.",
       licenseNote = "Internal Conduit DM engine (TDLib Boost 1.0)"
     )
   )
@@ -137,15 +138,19 @@ class ConduitDownloadEngine(
     chunkLimit: Int,
     speedLimitKbps: Int
   ): Result<Long> = withContext(ioDispatcher) {
+    if (!storageReadyProvider()) {
+      onStorageAccessDenied?.invoke()
+      return@withContext Result.failure(
+        IllegalStateException("Storage permission is required to download directly into Download/ConduitDM.")
+      )
+    }
     runCatching {
       val settings = currentSettings()
       val root = downloadRootProvider().apply { mkdirs() }
       val category = DownloadCategoryResolver.resolve(file.mimeType, file.fileName)
-      val categoryDir = File(root, category.folderName).apply { mkdirs() }
       val safeFinalName = ChunkPlanner.sanitizeFileName(file.fileName)
-      val uniqueTarget = ChunkPlanner.resolveUniqueFile(categoryDir, safeFinalName)
-      val finalRelativePath = "${category.folderName}/${uniqueTarget.name}"
-      val tempRelativePath = "$finalRelativePath.part"
+      val uniqueTarget = ChunkPlanner.resolveUniqueFile(root, safeFinalName)
+      val finalRelativePath = uniqueTarget.name
       val now = nowMillisProvider()
 
       val blockingHolds = (settings.activePolicyHoldReasons + activePolicyHolds) - DownloadHoldReason.PROXY_FAILOVER
@@ -163,7 +168,7 @@ class ConduitDownloadEngine(
           status = initialStatus,
           priority = priority,
           chunkLimit = chunkLimit.coerceIn(1, settings.defaultChunkCeiling.coerceAtLeast(1)),
-          speedLimitKbps = speedLimitKbps.coerceAtLeast(0),
+          speedLimitKbps = 0, // Transparently disabled in single-copy TDLib mode
           maxRetries = settings.retryMaxAttempts,
           destinationRelativePath = finalRelativePath,
           failureReason = initialReason,
@@ -173,7 +178,7 @@ class ConduitDownloadEngine(
           telegramFileId = file.telegramFileId,
           remoteFileId = file.remoteFileId,
           uniqueFileId = file.uniqueFileId,
-          tempRelativePath = tempRelativePath,
+          tempRelativePath = null,
           category = category,
           queuedAtMillis = now,
           createdAtMillis = now,
@@ -188,7 +193,7 @@ class ConduitDownloadEngine(
 
       logger?.info(
         LogTag.DOWNLOAD,
-        "Enqueued '${uniqueTarget.name}' [${category.label}] (${file.totalBytes} B, ch=${chunkLimit}, priority=${priority.label})."
+        "Enqueued '${uniqueTarget.name}' (${file.totalBytes} B, single-copy TDLib, priority=${priority.label})."
       )
       dispatchPendingTasks()
       taskId
@@ -199,8 +204,14 @@ class ConduitDownloadEngine(
     val task = downloadRepository.getById(taskId)
       ?: return@withContext Result.failure(IllegalArgumentException("Download task #$taskId not found."))
     if (!task.hasTelegramSource) {
-      // Queue-only manual metadata tasks stay persisted cleanly without fabricating transfers.
       return@withContext Result.success(Unit)
+    }
+    if (!storageReadyProvider()) {
+      onStorageAccessDenied?.invoke()
+      holdSingleTaskForStorage(task)
+      return@withContext Result.failure(
+        IllegalStateException("Storage permission is required to start downloads.")
+      )
     }
     if (task.status != DownloadStatus.QUEUED || task.policyHoldReasons.isNotEmpty() || task.failureReason != null) {
       downloadRepository.updateStatusAndHolds(taskId, DownloadStatus.QUEUED, null, emptySet())
@@ -229,7 +240,7 @@ class ConduitDownloadEngine(
     }
     clearMetricsSpeed(taskId)
     refreshActiveFlag()
-    logger?.info(LogTag.DOWNLOAD, "Paused task #$taskId (partial data & completed chunks preserved).")
+    logger?.info(LogTag.DOWNLOAD, "Paused task #$taskId (TDLib cache & completed chunks preserved).")
     dispatchPendingTasks()
     Result.success(Unit)
   }
@@ -240,6 +251,13 @@ class ConduitDownloadEngine(
     if (!task.hasTelegramSource) {
       downloadRepository.updateStatusAndHolds(taskId, DownloadStatus.QUEUED, null, emptySet())
       return@withContext Result.success(Unit)
+    }
+    if (!storageReadyProvider()) {
+      onStorageAccessDenied?.invoke()
+      holdSingleTaskForStorage(task)
+      return@withContext Result.failure(
+        IllegalStateException("Storage permission is required to resume downloads.")
+      )
     }
     downloadRepository.updateStatusAndHolds(taskId, DownloadStatus.QUEUED, null, emptySet())
     dispatchPendingTasks()
@@ -263,7 +281,8 @@ class ConduitDownloadEngine(
           )
         }
       }
-      task.tempRelativePath?.let { tempRel ->
+      // Clean up legacy .part file only if referenced by a pre-migration task
+      task.tempRelativePath?.takeIf { it.endsWith(".part", ignoreCase = true) }?.let { tempRel ->
         PathConfinement.resolveSafeChild(downloadRootProvider(), tempRel).getOrNull()?.let { f ->
           if (f.exists()) f.delete()
         }
@@ -271,7 +290,7 @@ class ConduitDownloadEngine(
     }
     _liveMetrics.update { it - taskId }
     refreshActiveFlag()
-    logger?.info(LogTag.DOWNLOAD, "Cancelled task #$taskId and removed temporary .part file.")
+    logger?.info(LogTag.DOWNLOAD, "Cancelled task #$taskId and released TDLib file lease.")
     dispatchPendingTasks()
     Result.success(Unit)
   }
@@ -294,6 +313,11 @@ class ConduitDownloadEngine(
 
   override suspend fun resumeQueue() {
     withContext(ioDispatcher) {
+      if (!storageReadyProvider()) {
+        onStorageAccessDenied?.invoke()
+        onStorageAccessRevoked()
+        return@withContext
+      }
       _isQueuePaused.value = false
       val settings = currentSettings()
       if (settings.queuePaused) {
@@ -306,6 +330,11 @@ class ConduitDownloadEngine(
 
   override suspend fun resumeScheduledQueue() {
     withContext(ioDispatcher) {
+      if (!storageReadyProvider()) {
+        onStorageAccessDenied?.invoke()
+        onStorageAccessRevoked()
+        return@withContext
+      }
       _isQueuePaused.value = false
       val settings = currentSettings()
       if (settings.queuePaused) {
@@ -344,6 +373,11 @@ class ConduitDownloadEngine(
   }
 
   override suspend fun resumeAll() = withContext(ioDispatcher) {
+    if (!storageReadyProvider()) {
+      onStorageAccessDenied?.invoke()
+      onStorageAccessRevoked()
+      return@withContext
+    }
     val tasks = downloadRepository.tasks.first()
     tasks
       .filter { it.hasTelegramSource && it.status == DownloadStatus.PAUSED }
@@ -352,6 +386,10 @@ class ConduitDownloadEngine(
   }
 
   override suspend fun retryAllFailed() = withContext(ioDispatcher) {
+    if (!storageReadyProvider()) {
+      onStorageAccessDenied?.invoke()
+      return@withContext
+    }
     val failed = downloadRepository.getFailedTasks()
     failed.forEach { task ->
       if (task.hasTelegramSource) {
@@ -371,7 +409,6 @@ class ConduitDownloadEngine(
       val idx = all.indexOfFirst { it.id == taskId }
       if (idx < 0) return@withContext
 
-      // Ensure distinct contiguous queue orders before swapping
       val reindexed = all.toMutableList()
       val target = reindexed.removeAt(idx)
       val newIdx = when (direction) {
@@ -391,10 +428,9 @@ class ConduitDownloadEngine(
   }
 
   override suspend fun updateTaskSpeedLimit(taskId: Long, speedLimitKbps: Int) {
+    // Transparently disabled in single-copy TDLib mode — persist 0 so UI reflects unlimited stream.
     withContext(ioDispatcher) {
-      val safeKbps = speedLimitKbps.coerceAtLeast(0)
-      downloadRepository.updateSpeedLimit(taskId, safeKbps)
-      taskRateLimiters[taskId]?.updateLimitBytesPerSecond(safeKbps * 1024L)
+      downloadRepository.updateSpeedLimit(taskId, 0)
     }
   }
 
@@ -404,27 +440,40 @@ class ConduitDownloadEngine(
       val ceiling = settings.globalMaxChunkRequests.coerceIn(1, 16)
       val safeLimit = chunkLimit.coerceIn(1, ceiling)
       downloadRepository.updateChunkLimit(taskId, safeLimit)
-      taskConcurrencyControllers[taskId]?.updateCeiling(safeLimit)
     }
   }
 
   override suspend fun applySettingsNow() = withContext(ioDispatcher) {
     val settings = currentSettings()
     _isQueuePaused.value = settings.queuePaused
-    globalRateLimiter.updateLimitBytesPerSecond(settings.globalSpeedLimitKbps * 1024L)
     globalMaxRequests.set(settings.globalMaxChunkRequests.coerceIn(2, 32))
     dispatchPendingTasks()
   }
 
+  override suspend fun onStorageAccessRevoked() {
+    holdByPolicy(STORAGE_PERMISSION_PREFIX, "All Files Access required for Download/ConduitDM")
+  }
+
+  override suspend fun onStorageAccessGranted() {
+    resumeByPolicy(STORAGE_PERMISSION_PREFIX, "Storage permission granted")
+    reconcileAfterRestart()
+  }
+
   override suspend fun reconcileAfterRestart() = withContext(ioDispatcher) {
+    if (!storageReadyProvider()) {
+      onStorageAccessRevoked()
+      return@withContext
+    }
     var shouldDispatch = false
     reconcileMutex.withLock {
       val settings = currentSettings()
       _isQueuePaused.value = settings.queuePaused
-      globalRateLimiter.updateLimitBytesPerSecond(settings.globalSpeedLimitKbps * 1024L)
       globalMaxRequests.set(settings.globalMaxChunkRequests.coerceIn(2, 32))
 
-      val persistedGlobalHolds = settings.activePolicyHoldReasons - DownloadHoldReason.PROXY_FAILOVER
+      val persistedGlobalHolds = settings.activePolicyHoldReasons - DownloadHoldReason.PROXY_FAILOVER - DownloadHoldReason.STORAGE_PERMISSION
+      if (DownloadHoldReason.STORAGE_PERMISSION in settings.activePolicyHoldReasons) {
+        persistGlobalHoldChange { it - DownloadHoldReason.STORAGE_PERMISSION }
+      }
       activePolicyHolds.clear()
       activePolicyHolds.addAll(persistedGlobalHolds)
 
@@ -437,7 +486,7 @@ class ConduitDownloadEngine(
         when {
           task.status in listOf(DownloadStatus.PREPARING, DownloadStatus.ACTIVE, DownloadStatus.VERIFYING) &&
             !activeJobs.containsKey(task.id) -> {
-            val activeHolds = persistedGlobalHolds + (task.effectiveHoldReasons - DownloadHoldReason.PROXY_FAILOVER)
+            val activeHolds = persistedGlobalHolds + (task.effectiveHoldReasons - DownloadHoldReason.PROXY_FAILOVER - DownloadHoldReason.STORAGE_PERMISSION)
             if (activeHolds.isNotEmpty()) {
               downloadRepository.updateStatusAndHolds(
                 id = task.id,
@@ -456,7 +505,21 @@ class ConduitDownloadEngine(
               requeuedCount++
             }
           }
-          // Backfill legacy failureReason-only hold metadata if present without breaking user pauses
+          task.status == DownloadStatus.PAUSED &&
+            DownloadHoldReason.STORAGE_PERMISSION in task.effectiveHoldReasons -> {
+            val remaining = (task.effectiveHoldReasons - DownloadHoldReason.STORAGE_PERMISSION) + persistedGlobalHolds
+            if (remaining.isEmpty()) {
+              downloadRepository.updateStatusAndHolds(task.id, DownloadStatus.QUEUED, null, emptySet())
+              requeuedCount++
+            } else {
+              downloadRepository.updateStatusAndHolds(
+                id = task.id,
+                status = DownloadStatus.PAUSED,
+                reason = formatHoldSummary(remaining),
+                policyHoldReasons = remaining
+              )
+            }
+          }
           task.status == DownloadStatus.PAUSED &&
             task.policyHoldReasons.isEmpty() &&
             task.effectiveHoldReasons.isNotEmpty() -> {
@@ -530,7 +593,7 @@ class ConduitDownloadEngine(
     if (heldCount > 0) {
       logger?.info(
         LogTag.DOWNLOAD,
-        "Held $heldCount active transfer(s) during proxy failover ($reason); completed chunks preserved."
+        "Held $heldCount active transfer(s) during proxy failover ($reason); TDLib cache & completed chunks preserved."
       )
     }
   }
@@ -690,7 +753,6 @@ class ConduitDownloadEngine(
       for (task in allTasks) {
         if (!task.hasTelegramSource || task.status != DownloadStatus.PAUSED) continue
         val taskHolds = task.effectiveHoldReasons
-        // Never touch user-paused tasks (empty effectiveHoldReasons) or tasks held solely for another reason
         if (holdKey !in taskHolds) continue
 
         val remainingTaskHolds = (taskHolds - holdKey) + remainingGlobal
@@ -711,7 +773,7 @@ class ConduitDownloadEngine(
     if (resumedCount > 0) {
       logger?.info(LogTag.SCHEDULER, "Resumed $resumedCount policy-held download(s) ($reason).")
     }
-    if (canDispatch) {
+    if (canDispatch && storageReadyProvider()) {
       dispatchPendingTasks()
     }
   }
@@ -720,20 +782,29 @@ class ConduitDownloadEngine(
     isShutDown = true
     val running = activeJobs.values.toList()
     activeJobs.clear()
-    taskRateLimiters.clear()
-    taskConcurrencyControllers.clear()
     running.forEach { it.cancel() }
     engineScope.cancel()
     refreshActiveFlag()
   }
 
+  private suspend fun holdSingleTaskForStorage(task: DownloadTaskModel) {
+    val holds = task.effectiveHoldReasons + DownloadHoldReason.STORAGE_PERMISSION
+    downloadRepository.updateStatusAndHolds(
+      id = task.id,
+      status = DownloadStatus.PAUSED,
+      reason = formatHoldFailureReason(STORAGE_PERMISSION_PREFIX, "All Files Access required for Download/ConduitDM", holds),
+      policyHoldReasons = holds
+    )
+  }
+
   private suspend fun dispatchPendingTasks() {
     if (isShutDown || !engineScope.isActive) return
+    if (!storageReadyProvider()) return
     schedulerMutex.withLock {
       if (isShutDown || !engineScope.isActive) return
+      if (!storageReadyProvider()) return
       val settings = currentSettings()
       _isQueuePaused.value = settings.queuePaused
-      globalRateLimiter.updateLimitBytesPerSecond(settings.globalSpeedLimitKbps * 1024L)
       globalMaxRequests.set(settings.globalMaxChunkRequests.coerceIn(2, 32))
       if (settings.queuePaused) return
       if (failoverGate?.isHolding?.value == true) return
@@ -777,10 +848,8 @@ class ConduitDownloadEngine(
         activeJobs[task.id] = job
         job.invokeOnCompletion {
           activeJobs.remove(task.id, job)
-          taskRateLimiters.remove(task.id)
-          taskConcurrencyControllers.remove(task.id)
           refreshActiveFlag()
-          if (!isShutDown && engineScope.isActive && failoverGate?.isHolding?.value != true) {
+          if (!isShutDown && engineScope.isActive && failoverGate?.isHolding?.value != true && storageReadyProvider()) {
             engineScope.launch {
               runCatching { dispatchPendingTasks() }
                 .onFailure { err ->
@@ -804,6 +873,12 @@ class ConduitDownloadEngine(
       return
     }
 
+    if (!storageReadyProvider()) {
+      onStorageAccessDenied?.invoke()
+      holdSingleTaskForStorage(task)
+      return
+    }
+
     val ownerId = taskOwnerId(taskId)
     var leaseFileId = 0
     var leaseAcquired = false
@@ -824,19 +899,14 @@ class ConduitDownloadEngine(
         downloadRepository.updateTelegramFileId(taskId, activeFileId)
       }
 
-      // 2. Ensure temp .part file path exists safely inside download root
+      // 2. Resolve flat final destination inside public Download/ConduitDM (zero subfolders, zero .part)
       val root = downloadRootProvider().apply { mkdirs() }
       val finalRel = task.destinationRelativePath.ifBlank { ChunkPlanner.sanitizeFileName(task.fileName) }
-      val tempRel = task.tempRelativePath?.takeIf { it.isNotBlank() } ?: "$finalRel.part"
-      val partFile = PathConfinement.resolveSafeChild(root, tempRel).getOrElse {
-        failTask(taskId, "Unsafe destination path rejected.")
-        return
-      }
       val finalFile = PathConfinement.resolveSafeChild(root, finalRel).getOrElse {
         failTask(taskId, "Unsafe final path rejected.")
         return
       }
-      downloadRepository.updateFilePreparation(taskId, task.totalBytes, tempRel)
+      downloadRepository.updateFilePreparation(taskId, task.totalBytes, null)
 
       // 3. Load or initialize persistent chunk manifest
       var chunks = downloadRepository.getChunksForTask(taskId)
@@ -845,39 +915,44 @@ class ConduitDownloadEngine(
         downloadRepository.replaceChunksForTask(taskId, chunks)
       }
 
-      // 4. Storage capacity guard before writing remaining bytes
-      val alreadyWritten = chunks.filter { it.isComplete }.sumOf { it.length }
-      val remainingBytes = (task.totalBytes - alreadyWritten).coerceAtLeast(0L)
+      // 4. Probe live TDLib file state for real resume reconciliation (never trust downloadedSize alone)
+      var lastSnapshot: TdFileSnapshot? = gateway.getFileSnapshot(accountId, activeFileId).getOrNull()
+      if (lastSnapshot != null) {
+        logger?.info(
+          LogTag.DOWNLOAD,
+          "TDLib snapshot for '${task.fileName}': offset=${lastSnapshot.downloadOffset}, prefix=${lastSnapshot.downloadedPrefixSize}, downloaded=${lastSnapshot.downloadedSize}, completed=${lastSnapshot.isDownloadingCompleted}"
+        )
+      }
+
+      // Crash-recovery: if already finalized in Download/ConduitDM with matching size, skip download.
+      val tdlibPathExists = lastSnapshot?.path?.isNotBlank() == true && File(lastSnapshot.path).exists()
+      val alreadyFinalizedOnDisk = !tdlibPathExists &&
+        finalFile.exists() &&
+        finalFile.isFile &&
+        task.totalBytes > 0L &&
+        finalFile.length() == task.totalBytes
+
+      if (!alreadyFinalizedOnDisk && lastSnapshot != null) {
+        chunks = reconcileChunksWithSnapshot(taskId, chunks, lastSnapshot)
+      }
+
+      // 5. Storage capacity guard: single-copy needs 1x remaining bytes + headroom (not 2x)
+      val alreadyCovered = chunks.filter { it.isComplete }.sumOf { it.length }
+      val remainingBytes = if (alreadyFinalizedOnDisk) 0L else (task.totalBytes - alreadyCovered).coerceAtLeast(0L)
       val freeBytes = availableBytesProvider()
-      if (freeBytes > 0L && remainingBytes + storageSafetyHeadroomBytes > freeBytes) {
+      if (remainingBytes > 0L && freeBytes > 0L && remainingBytes + storageSafetyHeadroomBytes > freeBytes) {
         downloadRepository.updateStatus(
           taskId,
           DownloadStatus.PAUSED,
           "Insufficient storage space (need ${remainingBytes + storageSafetyHeadroomBytes} B, free $freeBytes B)."
         )
-        logger?.warn(LogTag.STORAGE, "Paused '${task.fileName}': insufficient disk space.")
+        logger?.warn(LogTag.STORAGE, "Paused '${task.fileName}': insufficient disk space for single-copy download.")
         return
       }
 
-      // 5. Ensure pre-sized sparse/random-access .part file exists
-      partFile.parentFile?.mkdirs()
-      val raf = RandomAccessFile(partFile, "rw")
       val chunkStates = MutableStateFlow(chunks.map { if (it.isComplete) ChunkState.COMPLETED else ChunkState.PENDING })
-      val totalWritten = AtomicLong(alreadyWritten)
-      val sessionWritten = AtomicLong(0L)
-      val lastFlushMillis = AtomicLong(System.currentTimeMillis())
-      val speedWindowStartMillis = AtomicLong(System.currentTimeMillis())
-      val speedWindowBytes = AtomicLong(0L)
-      val taskRateLimiter = TokenBucketRateLimiter(task.speedLimitKbps * 1024L).also {
-        taskRateLimiters[taskId] = it
-      }
-      val concurrencyCtrl = DynamicConcurrencyController(
-        maxCeiling = task.chunkLimit.coerceIn(1, settings.globalMaxChunkRequests.coerceIn(1, 16))
-      ).also {
-        taskConcurrencyControllers[taskId] = it
-      }
-      val activeWorkers = AtomicLong(0L)
-      val dbChunkMutex = Mutex()
+      val totalCovered = AtomicLong(alreadyCovered)
+      val sessionBytes = AtomicLong(0L)
       val tdlibPriority = when (task.priority) {
         DownloadPriority.CRITICAL -> 32
         DownloadPriority.HIGH -> 24
@@ -888,144 +963,125 @@ class ConduitDownloadEngine(
       val effectiveScore = FairQueueScheduler.effectiveScore(task, agingNow, settings.priorityAgingMinutes)
       val ageBoosted = FairQueueScheduler.isAgeBoosted(task, agingNow, settings.priorityAgingMinutes)
 
-      try {
-        downloadRepository.markStartedAt(taskId, startMillis)
-        downloadRepository.updateStatus(taskId, DownloadStatus.ACTIVE, null)
-        publishMetrics(
-          taskId, task.totalBytes, totalWritten.get(), 0L, 0L, 0,
-          chunkStates.value, concurrencyCtrl.effectiveLimit, effectiveScore, ageBoosted
-        )
+      downloadRepository.markStartedAt(taskId, startMillis)
+      downloadRepository.updateStatus(taskId, DownloadStatus.ACTIVE, null)
+      publishMetrics(
+        taskId, task.totalBytes, totalCovered.get(), 0L, 0L, 0,
+        chunkStates.value, 1, effectiveScore, ageBoosted
+      )
 
-        val incomplete = ChunkPlanner.findIncomplete(chunks)
-        if (incomplete.isNotEmpty()) {
-          val firstIncompleteOffset = incomplete.minOfOrNull { it.startOffset } ?: 0L
-          gateway.acquireFileDownloadLease(
-            accountId = accountId,
-            fileId = activeFileId,
-            ownerId = ownerId,
-            priority = tdlibPriority,
-            initialStreamOffset = firstIncompleteOffset
-          ).getOrThrow()
-          leaseAcquired = true
+      // 6. Drive incomplete chunks sequentially via bounded TDLib DownloadFile(offset, limit)
+      val incomplete = if (alreadyFinalizedOnDisk) emptyList() else ChunkPlanner.findIncomplete(chunks)
+      if (incomplete.isNotEmpty()) {
+        val firstIncompleteOffset = incomplete.minOfOrNull { it.startOffset } ?: 0L
+        gateway.acquireFileDownloadLease(
+          accountId = accountId,
+          fileId = activeFileId,
+          ownerId = ownerId,
+          priority = tdlibPriority,
+          initialStreamOffset = firstIncompleteOffset
+        ).getOrThrow()
+        leaseAcquired = true
 
-          val workerSemaphore = Semaphore(concurrencyCtrl.effectiveLimit)
-          coroutineScope {
-            val jobs = incomplete.map { chunk ->
-              async(ioDispatcher) {
-                workerSemaphore.withPermit {
-                  ensureActive()
-                  // Respect dynamic backoff if concurrency dropped below configured ceiling
-                  while (activeWorkers.get() >= concurrencyCtrl.effectiveLimit) {
-                    ensureActive()
-                    delay(40L)
-                  }
-                  acquireGlobalRequestSlot()
-                  activeWorkers.incrementAndGet()
-                  updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.ACTIVE)
-                  try {
-                    downloadSingleChunk(
-                      task = task,
-                      accountId = accountId,
-                      fileId = activeFileId,
-                      ownerId = ownerId,
-                      priority = tdlibPriority,
-                      chunk = chunk,
-                      raf = raf,
-                      taskRateLimiter = taskRateLimiter,
-                      settings = settings,
-                      concurrencyCtrl = concurrencyCtrl,
-                      dbChunkMutex = dbChunkMutex,
-                      onBytesWritten = { delta ->
-                        val writtenNow = totalWritten.addAndGet(delta)
-                        val sessionBytes = sessionWritten.addAndGet(delta)
-                        val windowed = speedWindowBytes.addAndGet(delta)
-                        val now = System.currentTimeMillis()
-                        val elapsedFlush = now - lastFlushMillis.get()
-                        if (elapsedFlush >= 350L && lastFlushMillis.compareAndSet(lastFlushMillis.get(), now)) {
-                          val windowElapsed = (now - speedWindowStartMillis.get()).coerceAtLeast(1L)
-                          val currentBps = (windowed * 1000L) / windowElapsed
-                          val avgElapsed = (now - startMillis).coerceAtLeast(1L)
-                          val avgBps = (sessionBytes * 1000L) / avgElapsed
-                          if (windowElapsed >= 2000L) {
-                            speedWindowStartMillis.set(now)
-                            speedWindowBytes.set(0L)
-                          }
-                          downloadRepository.updateProgress(taskId, writtenNow, currentBps, avgBps)
-                          if (windowElapsed >= 2000L && currentBps > 0L) {
-                            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMillisProvider()))
-                            runCatching { statsRepository.recordSpeedSample(today, currentBps) }
-                          }
-                          publishMetrics(
-                            taskId, task.totalBytes, writtenNow, currentBps, avgBps,
-                            activeWorkers.get().toInt(), chunkStates.value,
-                            concurrencyCtrl.effectiveLimit, effectiveScore, ageBoosted
-                          )
-                        }
-                      },
-                      onStorageLow = {
-                        downloadRepository.updateStatus(
-                          taskId, DownloadStatus.PAUSED, "Insufficient storage space during transfer."
-                        )
-                      }
-                    )
-                    updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.COMPLETED)
-                    concurrencyCtrl.onChunkSuccess()
-                    val avgElapsed = (System.currentTimeMillis() - startMillis).coerceAtLeast(1L)
-                    val avgBps = (sessionWritten.get() * 1000L) / avgElapsed
-                    publishMetrics(
-                      taskId, task.totalBytes, totalWritten.get(),
-                      _liveMetrics.value[taskId]?.bytesPerSecond ?: avgBps, avgBps,
-                      activeWorkers.get().toInt(), chunkStates.value,
-                      concurrencyCtrl.effectiveLimit, effectiveScore, ageBoosted
-                    )
-                  } catch (ce: CancellationException) {
-                    updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.PENDING)
-                    throw ce
-                  } catch (e: Exception) {
-                    updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.FAILED)
-                    throw e
-                  } finally {
-                    activeWorkers.decrementAndGet()
-                    releaseGlobalRequestSlot()
-                  }
-                }
-              }
+        for (chunk in incomplete.sortedBy { it.chunkIndex }) {
+          currentCoroutineContext().ensureActive()
+          if (!storageReadyProvider()) {
+            onStorageAccessDenied?.invoke()
+            throw StoragePermissionRevokedException("All Files Access revoked during transfer.")
+          }
+          acquireGlobalRequestSlot()
+          updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.ACTIVE)
+          try {
+            val snap = downloadSingleChunkBounded(
+              task = task,
+              accountId = accountId,
+              fileId = activeFileId,
+              ownerId = ownerId,
+              priority = tdlibPriority,
+              chunk = chunk,
+              settings = settings
+            )
+            lastSnapshot = snap
+            val coveredNow = totalCovered.addAndGet(chunk.length)
+            val sessNow = sessionBytes.addAndGet(chunk.length)
+            val now = System.currentTimeMillis()
+            val avgElapsed = (now - startMillis).coerceAtLeast(1L)
+            val avgBps = (sessNow * 1000L) / avgElapsed
+
+            downloadRepository.updateProgress(taskId, coveredNow, avgBps, avgBps)
+            if (avgBps > 0L) {
+              val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMillisProvider()))
+              runCatching { statsRepository.recordSpeedSample(today, avgBps) }
             }
-            jobs.awaitAll()
+            failoverGate?.onBytesTransferred(chunk.length)
+            updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.COMPLETED)
+            publishMetrics(
+              taskId, task.totalBytes, coveredNow, avgBps, avgBps,
+              1, chunkStates.value, 1, effectiveScore, ageBoosted
+            )
+          } catch (ce: CancellationException) {
+            updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.PENDING)
+            throw ce
+          } catch (e: Exception) {
+            updateChunkState(chunkStates, chunk.chunkIndex, ChunkState.FAILED)
+            throw e
+          } finally {
+            releaseGlobalRequestSlot()
           }
         }
-        raf.fd.sync()
-      } finally {
-        runCatching { raf.close() }
       }
 
-      // 6. Verify chunk range continuity, exact size, compute local SHA-256, atomic rename
+      // 7. Single-copy finalization directly from TDLib local.path -> flat Download/ConduitDM/<name>
       currentCoroutineContext().ensureActive()
-      downloadRepository.updateStatus(taskId, DownloadStatus.VERIFYING, null)
-      val finalChunks = downloadRepository.getChunksForTask(taskId)
-      val sourceForVerify = if ((!partFile.exists() || partFile.length() == 0L) && finalFile.exists() && finalFile.length() == task.totalBytes) {
-        finalFile
-      } else {
-        partFile
+      if (!storageReadyProvider()) {
+        onStorageAccessDenied?.invoke()
+        throw StoragePermissionRevokedException("All Files Access revoked before finalization.")
       }
-      when (val check = FileFinalizer.verifyAndFinalize(sourceForVerify, finalFile, task.totalBytes, finalChunks)) {
+      downloadRepository.updateStatus(taskId, DownloadStatus.VERIFYING, null)
+
+      val fileKey = "$accountId:$activeFileId"
+      val finalizeMutex = fileFinalizeMutexes.computeIfAbsent(fileKey) { Mutex() }
+      var usedSiblingSource = false
+      val finalResult = finalizeMutex.withLock {
+        val freshSnap = gateway.getFileSnapshot(accountId, activeFileId).getOrNull() ?: lastSnapshot
+        val tdlibSourceFile = freshSnap?.path?.takeIf { it.isNotBlank() }?.let { File(it) }
+        val finalChunks = if (alreadyFinalizedOnDisk) {
+          chunks.map { it.copy(writtenBytes = it.length, isComplete = true, checksumVerified = true, lastError = null) }
+        } else {
+          downloadRepository.getChunksForTask(taskId)
+        }
+
+        val tdlibUsable = tdlibSourceFile != null && tdlibSourceFile.exists() && tdlibSourceFile.isFile &&
+          (task.totalBytes <= 0L || tdlibSourceFile.length() == task.totalBytes)
+        val siblingSource = if (!tdlibUsable) {
+          finalizedFileByKey[fileKey]?.takeIf {
+            it.exists() && it.isFile && (task.totalBytes <= 0L || it.length() == task.totalBytes) &&
+              runCatching { it.canonicalPath != finalFile.canonicalPath }.getOrDefault(false)
+          }
+        } else null
+
+        usedSiblingSource = siblingSource != null
+        val result = FileFinalizer.finalizeFromTdlibSource(
+          sourceFile = siblingSource ?: tdlibSourceFile,
+          destinationFile = finalFile,
+          expectedTotalBytes = task.totalBytes,
+          chunks = finalChunks,
+          availableBytesProvider = availableBytesProvider,
+          safetyHeadroomBytes = storageSafetyHeadroomBytes,
+          copyOnly = usedSiblingSource
+        )
+        if (result.verification is IntegrityVerificationResult.Verified && !usedSiblingSource) {
+          finalizedFileByKey[fileKey] = finalFile
+        }
+        result
+      }
+
+      when (val check = finalResult.verification) {
         is IntegrityVerificationResult.Verified -> {
           val finalDuration = (System.currentTimeMillis() - startMillis).coerceAtLeast(1L)
-          val finalAvgBps = (sessionWritten.get() * 1000L) / finalDuration
-          // Reclaim redundant TDLib cache copy only when no sibling lease depends on activeFileId
-          if (leaseAcquired && !leaseReleased) {
-            withContext(NonCancellable) {
-              runCatching {
-                gateway.releaseFileDownloadLease(
-                  accountId = accountId,
-                  fileId = activeFileId,
-                  ownerId = ownerId,
-                  deleteCachedIfIdle = true
-                )
-              }
-            }
-            leaseReleased = true
-          }
+          val finalAvgBps = (sessionBytes.get() * 1000L) / finalDuration
+
+          // Persist completion metadata and trigger MediaStore scan before deleting TDLib record.
           downloadRepository.markCompleted(
             id = taskId,
             finalBytes = check.finalSizeBytes,
@@ -1035,18 +1091,26 @@ class ConduitDownloadEngine(
           )
           downloadRepository.updateProgress(taskId, check.finalSizeBytes, 0L, finalAvgBps)
 
-          val configuredTreeUri = currentSettings().categorySafTreeUris[task.category]
-          val copyHook = onPostFinalizeCategoryCopy
-          if (!configuredTreeUri.isNullOrBlank() && copyHook != null) {
-            runCatching {
-              val copiedUri = copyHook(task, finalFile, configuredTreeUri)
-              if (!copiedUri.isNullOrBlank()) {
-                downloadRepository.updateExportedSafUri(taskId, copiedUri)
+          // Safety gate: ONLY delete TDLib cache record when destination exists with expected size
+          // AND its canonical path differs from TDLib's source path.
+          val destConfirmed = finalFile.exists() &&
+            (task.totalBytes <= 0L || finalFile.length() == task.totalBytes)
+          val allowDeleteRecord = destConfirmed && (finalResult.canSafelyDeleteTdlibRecord || usedSiblingSource)
+          if (leaseAcquired && !leaseReleased) {
+            withContext(NonCancellable) {
+              runCatching {
+                gateway.releaseFileDownloadLease(
+                  accountId = accountId,
+                  fileId = activeFileId,
+                  ownerId = ownerId,
+                  deleteCachedIfIdle = allowDeleteRecord
+                )
               }
-            }.onFailure { err ->
-              logger?.warn(LogTag.STORAGE, "Optional SAF category copy skipped for '${finalFile.name}': ${err.message}")
             }
+            leaseReleased = true
           }
+
+          runCatching { onFileFinalized?.invoke(finalFile, task.mimeType) }
 
           historyRepository.record(
             DownloadHistoryModel(
@@ -1077,8 +1141,8 @@ class ConduitDownloadEngine(
             category = com.example.domain.model.LogCategory.DOWNLOAD_ENGINE,
             component = "ConduitDownloadEngine",
             event = "download_completed",
-            message = "Completed '${finalFile.name}' (${check.finalSizeBytes} B, local SHA-256=${check.localSha256Hex.take(12)}…).",
-            diagnosticContext = "taskId=$taskId, durationMs=$finalDuration, avgBps=$finalAvgBps"
+            message = "Completed '${finalFile.name}' (${check.finalSizeBytes} B, rename=${!finalResult.usedCopyFallback}, recovered=${finalResult.recoveredFromDestination}).",
+            diagnosticContext = "taskId=$taskId, durationMs=$finalDuration, avgBps=$finalAvgBps, tdlibDelete=$allowDeleteRecord"
           )
         }
         is IntegrityVerificationResult.Failed -> {
@@ -1088,6 +1152,16 @@ class ConduitDownloadEngine(
       }
     } catch (_: CancellationException) {
       // Status already set by pauseTask / cancelTask / pauseAll / holdForProxyFailover / holdByPolicy
+    } catch (sr: StoragePermissionRevokedException) {
+      val current = downloadRepository.getById(taskId)
+      val holds = (current?.effectiveHoldReasons ?: emptySet()) + DownloadHoldReason.STORAGE_PERMISSION
+      downloadRepository.updateStatusAndHolds(
+        id = taskId,
+        status = DownloadStatus.PAUSED,
+        reason = formatHoldFailureReason(STORAGE_PERMISSION_PREFIX, sr.message.orEmpty(), holds),
+        policyHoldReasons = holds
+      )
+      logger?.warn(LogTag.STORAGE, "Paused task #$taskId due to revoked storage permission; TDLib cache preserved.")
     } catch (fe: FailoverInterruptedException) {
       val current = downloadRepository.getById(taskId)
       val holds = (current?.effectiveHoldReasons ?: emptySet()) + DownloadHoldReason.PROXY_FAILOVER
@@ -1140,38 +1214,64 @@ class ConduitDownloadEngine(
     }
   }
 
-  private fun taskOwnerId(taskId: Long): String = "task:$taskId"
+  private suspend fun reconcileChunksWithSnapshot(
+    taskId: Long,
+    chunks: List<DownloadChunkModel>,
+    snapshot: TdFileSnapshot
+  ): List<DownloadChunkModel> {
+    if (chunks.isEmpty()) return chunks
+    val updated = ArrayList<DownloadChunkModel>(chunks.size)
+    for (chunk in chunks) {
+      if (chunk.isComplete) {
+        updated.add(chunk)
+        continue
+      }
+      val covered = TdlibFileDownloadCoordinator.isRangeSatisfied(
+        snapshot = snapshot,
+        offset = chunk.startOffset,
+        limit = chunk.length
+      )
+      if (covered) {
+        downloadRepository.updateChunkProgress(
+          taskId = taskId,
+          chunkIndex = chunk.chunkIndex,
+          writtenBytes = chunk.length,
+          isComplete = true,
+          verified = true,
+          error = null
+        )
+        updated.add(chunk.copy(writtenBytes = chunk.length, isComplete = true, checksumVerified = true, lastError = null))
+      } else {
+        updated.add(chunk)
+      }
+    }
+    return updated
+  }
 
-  private suspend fun downloadSingleChunk(
+  private suspend fun downloadSingleChunkBounded(
     task: DownloadTaskModel,
     accountId: Long,
     fileId: Int,
     ownerId: String,
     priority: Int,
     chunk: DownloadChunkModel,
-    raf: RandomAccessFile,
-    taskRateLimiter: TokenBucketRateLimiter,
-    settings: AppSettings,
-    concurrencyCtrl: DynamicConcurrencyController,
-    dbChunkMutex: Mutex,
-    onBytesWritten: suspend (Long) -> Unit,
-    onStorageLow: suspend () -> Unit
-  ) {
-    val channel = raf.channel
+    settings: AppSettings
+  ): TdFileSnapshot {
     var attempt = 0
     while (true) {
       currentCoroutineContext().ensureActive()
       failoverGate?.awaitReadyIfHolding()
+      if (!storageReadyProvider()) {
+        onStorageAccessDenied?.invoke()
+        throw StoragePermissionRevokedException("All Files Access revoked during chunk transfer.")
+      }
       try {
-        // Re-check disk headroom before writing chunk
         val freeBytes = availableBytesProvider()
         if (freeBytes > 0L && chunk.length + storageSafetyHeadroomBytes > freeBytes) {
-          onStorageLow()
           throw StorageExhaustedException("Insufficient storage space (${freeBytes} B free).")
         }
 
-        // Coordinate with per-file TDLib driver so concurrent chunks coalesce without canceling each other
-        gateway.downloadRange(
+        val snap = gateway.downloadChunk(
           accountId = accountId,
           fileId = fileId,
           priority = priority,
@@ -1180,52 +1280,26 @@ class ConduitDownloadEngine(
           ownerId = ownerId
         ).getOrThrow()
 
-        // Copy range into our .part file using bounded 128 KiB reads and positional FileChannel writes
-        var cursor = 0L
-        while (cursor < chunk.length) {
-          currentCoroutineContext().ensureActive()
-          failoverGate?.awaitReadyIfHolding()
-          val want = minOf(ChunkPlanner.READ_BUFFER_BYTES.toLong(), chunk.length - cursor).toInt()
-          val bytes = gateway.readRangePart(
-            accountId = accountId,
-            fileId = fileId,
-            offset = chunk.startOffset + cursor,
-            count = want
-          ).getOrThrow()
-
-          if (bytes.isEmpty()) {
-            throw IllegalStateException("Empty read returned for chunk #${chunk.chunkIndex} at offset ${chunk.startOffset + cursor}.")
-          }
-
-          globalRateLimiter.acquire(bytes.size)
-          taskRateLimiter.acquire(bytes.size)
-
-          val buf = ByteBuffer.wrap(bytes)
-          var localPos = chunk.startOffset + cursor
-          while (buf.hasRemaining()) {
-            val wrote = channel.write(buf, localPos)
-            localPos += wrote
-          }
-
-          cursor += bytes.size
-          failoverGate?.onBytesTransferred(bytes.size.toLong())
-          onBytesWritten(bytes.size.toLong())
-        }
-
-        // Persist completed chunk immediately so it is never re-downloaded on crash/pause
-        dbChunkMutex.withLock {
-          downloadRepository.updateChunkProgress(
-            taskId = task.id,
-            chunkIndex = chunk.chunkIndex,
-            writtenBytes = chunk.length,
-            isComplete = true,
-            verified = true,
-            error = null
+        if (!TdlibFileDownloadCoordinator.isRangeSatisfied(snap, chunk.startOffset, chunk.length)) {
+          throw IllegalStateException(
+            "TDLib returned incomplete prefix for chunk #${chunk.chunkIndex} " +
+              "(offset=${snap.downloadOffset}, prefix=${snap.downloadedPrefixSize}, downloaded=${snap.downloadedSize})."
           )
         }
-        return
+
+        downloadRepository.updateChunkProgress(
+          taskId = task.id,
+          chunkIndex = chunk.chunkIndex,
+          writtenBytes = chunk.length,
+          isComplete = true,
+          verified = true,
+          error = null
+        )
+        return snap
       } catch (ce: CancellationException) {
         throw ce
+      } catch (sr: StoragePermissionRevokedException) {
+        throw sr
       } catch (fe: FailoverInterruptedException) {
         throw fe
       } catch (se: StorageExhaustedException) {
@@ -1240,14 +1314,7 @@ class ConduitDownloadEngine(
             throw FailoverInterruptedException(msg)
           }
         }
-        if (msg.contains("FLOOD_WAIT", ignoreCase = true)) {
-          concurrencyCtrl.onRateLimited()
-        } else {
-          concurrencyCtrl.onTransientFailure()
-        }
-        dbChunkMutex.withLock {
-          downloadRepository.incrementChunkRetry(task.id, chunk.chunkIndex, msg.take(180))
-        }
+        downloadRepository.incrementChunkRetry(task.id, chunk.chunkIndex, msg.take(180))
         if (attempt > maxChunkRetries) {
           throw IllegalStateException("Chunk #${chunk.chunkIndex} failed after $attempt attempts: $msg", e)
         }
@@ -1256,6 +1323,8 @@ class ConduitDownloadEngine(
       }
     }
   }
+
+  private fun taskOwnerId(taskId: Long): String = "task:$taskId"
 
   private suspend fun resolveActiveFileId(task: DownloadTaskModel, accountId: Long): Result<Int> {
     val remote = task.remoteFileId
@@ -1295,6 +1364,7 @@ class ConduitDownloadEngine(
     reasonPrefix.startsWith("Held for daily transfer limit") -> DownloadHoldReason.DAILY_LIMIT
     reasonPrefix.startsWith("Held by schedule policy") -> DownloadHoldReason.SCHEDULE_WINDOW
     reasonPrefix.startsWith("Held for download condition") -> DownloadHoldReason.CONDITION
+    reasonPrefix.startsWith(STORAGE_PERMISSION_PREFIX) -> DownloadHoldReason.STORAGE_PERMISSION
     else -> DownloadHoldReason.PROXY_FAILOVER
   }
 
@@ -1304,6 +1374,7 @@ class ConduitDownloadEngine(
     DownloadHoldReason.SCHEDULE_WINDOW -> "Held by schedule policy: "
     DownloadHoldReason.CONDITION -> "Held for download condition: "
     DownloadHoldReason.PROXY_FAILOVER -> FAILOVER_HOLD_PREFIX
+    DownloadHoldReason.STORAGE_PERMISSION -> STORAGE_PERMISSION_PREFIX
   }
 
   private fun formatHoldFailureReason(
@@ -1347,6 +1418,7 @@ class ConduitDownloadEngine(
         msg.startsWith("Held for daily transfer limit:") -> setOf(DownloadHoldReason.DAILY_LIMIT)
         msg.startsWith("Held by schedule policy:") -> setOf(DownloadHoldReason.SCHEDULE_WINDOW)
         msg.startsWith("Held for download condition:") -> setOf(DownloadHoldReason.CONDITION)
+        msg.startsWith(STORAGE_PERMISSION_PREFIX) -> setOf(DownloadHoldReason.STORAGE_PERMISSION)
         msg.startsWith(FAILOVER_HOLD_PREFIX) || msg.startsWith("Proxy failover exhausted:") ->
           setOf(DownloadHoldReason.PROXY_FAILOVER)
         else -> emptySet()
@@ -1507,5 +1579,6 @@ class ConduitDownloadEngine(
   }
 
   private class StorageExhaustedException(message: String) : Exception(message)
+  private class StoragePermissionRevokedException(message: String) : Exception(message)
   private class FailoverInterruptedException(message: String) : Exception(message)
 }

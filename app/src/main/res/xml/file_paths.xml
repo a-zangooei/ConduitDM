@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <!-- Primary single-copy public storage root: Download/ConduitDM/ -->
+    <external-path
+        name="conduit_public_downloads"
+        path="Download/ConduitDM/" />
+    <!-- Legacy app-scoped paths retained read-only so previously completed files remain openable/shareable -->
     <external-files-path
         name="conduit_external_downloads"
         path="Download/ConduitDM/" />

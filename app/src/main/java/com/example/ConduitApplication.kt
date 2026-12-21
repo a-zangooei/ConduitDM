@@ -114,7 +114,11 @@ class AppContainer(application: Application) {
     sessionRootDir = telegramSessionRootDir,
     accountRepository = accountRepository,
     secretCipher = credentialVault,
-    logger = logger
+    logger = logger,
+    tdlibFilesDirProvider = { sessionDir -> storageMonitor.ensureTdlibDirectoryLayout(sessionDir) },
+    tdlibFilesDirCleanup = { sessionDir ->
+      runCatching { storageMonitor.tdlibAccountFilesDir(sessionDir).deleteRecursively() }
+    }
   )
 
   val telegramEngine: TelegramEngine = tdlibManager
@@ -154,7 +158,9 @@ class AppContainer(application: Application) {
   val downloadEngine: DownloadEngine = ConduitDownloadEngine(
     downloadRootProvider = { storageMonitor.downloadRoot },
     availableBytesProvider = {
-      runCatching { android.os.StatFs(storageMonitor.downloadRoot.absolutePath).availableBytes }.getOrDefault(0L)
+      if (storageMonitor.isReady()) {
+        runCatching { android.os.StatFs(storageMonitor.downloadRoot.absolutePath).availableBytes }.getOrDefault(0L)
+      } else 0L
     },
     gateway = telegramFileGateway,
     downloadRepository = downloadRepository,
@@ -162,11 +168,9 @@ class AppContainer(application: Application) {
     statsRepository = statsRepository,
     settingsRepository = settingsRepository,
     logger = logger,
-    onPostFinalizeCategoryCopy = { task, finalizedFile, treeUri ->
-      if (treeUri.isNullOrBlank()) null
-      else com.example.storage.FileActionsHelper
-        .copyToSafTree(appContext, finalizedFile, treeUri, task.mimeType)
-        .getOrNull()
+    storageReadyProvider = { storageMonitor.checkReadyOrError().isSuccess },
+    onFileFinalized = { finalizedFile, mimeType ->
+      com.example.storage.FileActionsHelper.scanMediaFile(appContext, finalizedFile, mimeType)
     },
     onActiveStateChanged = { isActive ->
       if (isActive) {
@@ -214,8 +218,11 @@ class AppContainer(application: Application) {
     networkProvider = { networkMonitor.snapshot.value },
     batteryProvider = { batteryMonitor.snapshot.value },
     availableStorageBytesProvider = {
-      runCatching { android.os.StatFs(storageMonitor.downloadRoot.absolutePath).availableBytes }.getOrDefault(0L)
+      if (storageMonitor.isReady()) {
+        runCatching { android.os.StatFs(storageMonitor.downloadRoot.absolutePath).availableBytes }.getOrDefault(0L)
+      } else 0L
     },
+    storageReadyProvider = { storageMonitor.checkReadyOrError().isSuccess },
     logger = logger,
     onWorkRescheduleRequested = { nextMillis ->
       ScheduledDownloadWorker.scheduleNextEvaluation(appContext, nextMillis)
@@ -228,6 +235,23 @@ class AppContainer(application: Application) {
   }
 
   init {
+    storageMonitor.onAccessTransition = { isReady ->
+      appScope.launch {
+        if (isReady) {
+          logger.info(LogTag.STORAGE, "Storage access granted — restoring TDLib sessions and reconciling downloads.")
+          runCatching { telegramEngine.restoreAuthorizedSessions() }
+            .onFailure { logger.warn(LogTag.ENGINE, "Session restore after storage grant skipped: ${it.javaClass.simpleName}") }
+          runCatching { downloadEngine.onStorageAccessGranted() }
+            .onFailure { logger.warn(LogTag.DOWNLOAD, "Download resume after storage grant skipped: ${it.javaClass.simpleName}") }
+          runCatching { automationCoordinator.evaluateNow("storage_granted") }
+        } else {
+          logger.warn(LogTag.STORAGE, "Storage access revoked — halting active downloads while keeping TDLib caches.")
+          runCatching { downloadEngine.onStorageAccessRevoked() }
+            .onFailure { logger.warn(LogTag.DOWNLOAD, "Storage revoke handling skipped: ${it.javaClass.simpleName}") }
+        }
+      }
+    }
+    storageMonitor.refreshAccessState()
     appScope.launch {
       settingsRepository.settings.collect { latest ->
         cachedSettings = latest
@@ -249,12 +273,19 @@ class AppContainer(application: Application) {
     startupReconcileMutex.withLock {
       runCatching { tunnelEngine.reconcileAfterRestart() }
         .onFailure { logger.warn(LogTag.PROXY, "Tunnel reconcile skipped: ${it.javaClass.simpleName}") }
-      runCatching { telegramEngine.restoreAuthorizedSessions() }
-        .onFailure { logger.warn(LogTag.ENGINE, "Session restore skipped: ${it.javaClass.simpleName}") }
-      runCatching { downloadEngine.reconcileAfterRestart() }
-        .onFailure { logger.warn(LogTag.DOWNLOAD, "Download reconcile skipped: ${it.javaClass.simpleName}") }
-      runCatching { automationCoordinator.evaluateNow(trigger) }
-        .onFailure { logger.warn(LogTag.SCHEDULER, "Scheduler reconcile skipped: ${it.javaClass.simpleName}") }
+      val storageReady = storageMonitor.checkReadyOrError().isSuccess
+      if (storageReady) {
+        runCatching { telegramEngine.restoreAuthorizedSessions() }
+          .onFailure { logger.warn(LogTag.ENGINE, "Session restore skipped: ${it.javaClass.simpleName}") }
+        runCatching { downloadEngine.reconcileAfterRestart() }
+          .onFailure { logger.warn(LogTag.DOWNLOAD, "Download reconcile skipped: ${it.javaClass.simpleName}") }
+        runCatching { automationCoordinator.evaluateNow(trigger) }
+          .onFailure { logger.warn(LogTag.SCHEDULER, "Scheduler reconcile skipped: ${it.javaClass.simpleName}") }
+      } else {
+        logger.warn(LogTag.STORAGE, "Startup storage check requires permission; deferring TDLib session restore and download dispatch.")
+        runCatching { downloadEngine.onStorageAccessRevoked() }
+          .onFailure { logger.warn(LogTag.DOWNLOAD, "Storage hold reconciliation skipped: ${it.javaClass.simpleName}") }
+      }
       if (enqueueRecoveryWorker) {
         val currentSettings = runCatching { settingsRepository.settings.first() }.getOrNull()
         DownloadRecoveryWorker.enqueue(
@@ -328,7 +359,9 @@ class ConduitApplication : Application() {
   }
 
   override fun onTerminate() {
-    container.release()
+    if (::container.isInitialized) {
+      container.release()
+    }
     super.onTerminate()
   }
 }

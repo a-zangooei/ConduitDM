@@ -252,6 +252,10 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
     onResult: (Result<EnqueueOutcome>) -> Unit
   ) {
     viewModelScope.launch {
+      if (container.storageMonitor.checkReadyOrError().isFailure) {
+        onResult(Result.failure(IllegalStateException("Grant All Files Access to download directly into Download/ConduitDM.")))
+        return@launch
+      }
       val s = settings.value
       if (!allowDuplicate && s.duplicatePolicy != DuplicatePolicy.OFF && s.duplicatePolicy != DuplicatePolicy.ALLOW_WITH_SUFFIX) {
         val existing = tasks.value
@@ -283,7 +287,7 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
         file = file,
         priority = priority,
         chunkLimit = chunkLimit.coerceIn(1, 16),
-        speedLimitKbps = speedLimitKbps.coerceAtLeast(0)
+        speedLimitKbps = 0
       )
       onResult(result.map { EnqueueOutcome.Enqueued(it) })
     }
@@ -423,19 +427,28 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
     }
   }
 
+  fun openCompletedTask(
+    context: Context,
+    task: DownloadTaskModel,
+    onResult: (Result<Unit>) -> Unit
+  ) {
+    val file = container.storageMonitor.resolveExistingFile(task.destinationRelativePath)
+    if (file == null || !file.exists()) {
+      onResult(Result.failure(IllegalStateException("Finalized file not found on disk.")))
+      return
+    }
+    onResult(FileActionsHelper.openFile(context, file))
+  }
+
   fun exportCompletedTask(
     context: Context,
     task: DownloadTaskModel,
     onResult: (ExportOutcome) -> Unit
   ) {
     viewModelScope.launch {
-      val resolved = PathConfinement.resolveSafeChild(
-        container.storageMonitor.downloadRoot,
-        task.destinationRelativePath
-      )
-      val file = resolved.getOrNull()
+      val file = container.storageMonitor.resolveExistingFile(task.destinationRelativePath)
       if (file == null || !file.exists()) {
-        onResult(ExportOutcome.Failed("Finalized file not found in app storage."))
+        onResult(ExportOutcome.Failed("Finalized file not found on disk."))
         return@launch
       }
       val outcome = DownloadsExporter.exportToPublicDownloads(context, file, task.mimeType)
@@ -452,10 +465,8 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
     viewModelScope.launch {
       val outcome = withContext(Dispatchers.IO) {
         runCatching {
-          val file = PathConfinement.resolveSafeChild(
-            container.storageMonitor.downloadRoot,
-            task.destinationRelativePath
-          ).getOrThrow()
+          val file = container.storageMonitor.resolveExistingFile(task.destinationRelativePath)
+            ?: error("Finalized file not found on disk.")
           context.contentResolver.openOutputStream(destinationUri)?.use { out ->
             FileInputStream(file).use { input -> input.copyTo(out) }
           } ?: error("Could not open selected destination.")
@@ -1292,20 +1303,18 @@ class FileManagerViewModel(private val container: AppContainer) : ViewModel() {
   }
 
   fun openFile(context: Context, file: ManagedFileInfo, onResult: (Result<Unit>) -> Unit) {
-    val resolved = PathConfinement.resolveSafeChild(container.storageMonitor.downloadRoot, file.relativePath)
-    val diskFile = resolved.getOrNull()
+    val diskFile = container.storageMonitor.resolveExistingFile(file.relativePath)
     if (diskFile == null) {
-      onResult(Result.failure(IllegalStateException("Unsafe or invalid file path.")))
+      onResult(Result.failure(IllegalStateException("File no longer exists on disk.")))
       return
     }
     onResult(FileActionsHelper.openFile(context, diskFile))
   }
 
   fun shareFile(context: Context, file: ManagedFileInfo, onResult: (Result<Unit>) -> Unit) {
-    val resolved = PathConfinement.resolveSafeChild(container.storageMonitor.downloadRoot, file.relativePath)
-    val diskFile = resolved.getOrNull()
+    val diskFile = container.storageMonitor.resolveExistingFile(file.relativePath)
     if (diskFile == null) {
-      onResult(Result.failure(IllegalStateException("Unsafe or invalid file path.")))
+      onResult(Result.failure(IllegalStateException("File no longer exists on disk.")))
       return
     }
     onResult(FileActionsHelper.shareFile(context, diskFile))
@@ -1340,8 +1349,7 @@ class FileManagerViewModel(private val container: AppContainer) : ViewModel() {
     onResult: (ExportOutcome) -> Unit
   ) {
     viewModelScope.launch {
-      val target = PathConfinement.resolveSafeChild(container.storageMonitor.downloadRoot, file.relativePath)
-      val diskFile = target.getOrNull()
+      val diskFile = container.storageMonitor.resolveExistingFile(file.relativePath)
       if (diskFile == null || !diskFile.exists()) {
         onResult(ExportOutcome.Failed("File no longer exists on disk."))
         return@launch
@@ -1363,10 +1371,8 @@ class FileManagerViewModel(private val container: AppContainer) : ViewModel() {
     viewModelScope.launch {
       val outcome = withContext(Dispatchers.IO) {
         runCatching {
-          val diskFile = PathConfinement.resolveSafeChild(
-            container.storageMonitor.downloadRoot,
-            file.relativePath
-          ).getOrThrow()
+          val diskFile = container.storageMonitor.resolveExistingFile(file.relativePath)
+            ?: error("File no longer exists on disk.")
           context.contentResolver.openOutputStream(destinationUri)?.use { out ->
             FileInputStream(diskFile).use { input -> input.copyTo(out) }
           } ?: error("Could not open selected destination.")
@@ -1469,14 +1475,6 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
       container.settingsRepository.update(updated)
       container.cachedLogRetention = updated.logRetentionLimit
       container.downloadEngine.applySettingsNow()
-    }
-  }
-
-  fun setCategorySafTreeUri(category: DownloadCategory, treeUri: String?) {
-    updateSettings { current ->
-      val next = current.categorySafTreeUris.toMutableMap()
-      if (treeUri.isNullOrBlank()) next.remove(category) else next[category] = treeUri
-      current.copy(categorySafTreeUris = next)
     }
   }
 

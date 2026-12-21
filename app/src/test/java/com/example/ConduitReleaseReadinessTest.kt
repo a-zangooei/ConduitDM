@@ -15,6 +15,7 @@ import com.example.domain.model.DownloadPriority
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.ResolvedTelegramFile
 import com.example.domain.model.SavedMediaItem
+import com.example.engine.TdFileSnapshot
 import com.example.engine.download.ConduitDownloadEngine
 import com.example.engine.download.TelegramFileGateway
 import com.example.engine.proxy.SubscriptionFetcher
@@ -39,10 +40,14 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
-private class StressTelegramFileGateway : TelegramFileGateway {
+private class StressTelegramFileGateway(
+  private val tdlibCacheRoot: File
+) : TelegramFileGateway {
   val payloads = ConcurrentHashMap<String, ByteArray>()
   val fileIdToRemote = ConcurrentHashMap<Int, String>()
   val remoteToFileId = ConcurrentHashMap<String, Int>()
+  val cacheFiles = ConcurrentHashMap<Int, File>()
+  val downloadedPrefix = ConcurrentHashMap<Int, Long>()
   val perChunkDelayMs = AtomicLong(0L)
   val activeNow = AtomicInteger(0)
   val peakWorkers = AtomicInteger(0)
@@ -84,13 +89,37 @@ private class StressTelegramFileGateway : TelegramFileGateway {
     return Result.success(id)
   }
 
-  override suspend fun downloadRange(
+  override suspend fun getFileSnapshot(accountId: Long, fileId: Int): Result<TdFileSnapshot> {
+    val remote = fileIdToRemote[fileId]
+      ?: return Result.failure(IllegalStateException("Unknown fileId=$fileId"))
+    val data = payloads[remote]
+      ?: return Result.failure(IllegalStateException("Missing payload for $remote"))
+    val file = cacheFiles[fileId]
+    val dl = downloadedPrefix[fileId] ?: 0L
+    return Result.success(
+      TdFileSnapshot(
+        fileId = fileId,
+        totalSize = data.size.toLong(),
+        path = if (file != null && file.exists()) file.absolutePath else "",
+        canBeDownloaded = true,
+        canBeDeleted = true,
+        isDownloadingActive = false,
+        isDownloadingCompleted = dl >= data.size.toLong(),
+        downloadOffset = 0L,
+        downloadedPrefixSize = dl,
+        downloadedSize = dl
+      )
+    )
+  }
+
+  override suspend fun downloadChunk(
     accountId: Long,
     fileId: Int,
     priority: Int,
     offset: Long,
-    limit: Long
-  ): Result<Unit> {
+    limit: Long,
+    ownerId: String
+  ): Result<TdFileSnapshot> {
     val now = activeNow.incrementAndGet()
     peakWorkers.updateAndGet { maxOf(it, now) }
     try {
@@ -99,29 +128,62 @@ private class StressTelegramFileGateway : TelegramFileGateway {
       if (failNextCount.get() > 0 && failNextCount.decrementAndGet() >= 0) {
         return Result.failure(IllegalStateException("Transient failover drop"))
       }
-      return Result.success(Unit)
+      val remote = fileIdToRemote[fileId]
+        ?: return Result.failure(IllegalStateException("Unknown fileId=$fileId"))
+      val data = payloads[remote]
+        ?: return Result.failure(IllegalStateException("Missing payload for $remote"))
+      val file = cacheFiles.getOrPut(fileId) {
+        tdlibCacheRoot.mkdirs()
+        File(tdlibCacheRoot, "$remote.bin")
+      }
+      val start = offset.coerceIn(0L, data.size.toLong()).toInt()
+      val end = if (limit <= 0L) data.size else (offset + limit).coerceIn(start.toLong(), data.size.toLong()).toInt()
+      java.io.RandomAccessFile(file, "rw").use { raf ->
+        raf.seek(start.toLong())
+        raf.write(data, start, end - start)
+      }
+      val newMax = maxOf(downloadedPrefix[fileId] ?: 0L, end.toLong())
+      downloadedPrefix[fileId] = newMax
+      return Result.success(
+        TdFileSnapshot(
+          fileId = fileId,
+          totalSize = data.size.toLong(),
+          path = file.absolutePath,
+          canBeDownloaded = true,
+          canBeDeleted = true,
+          isDownloadingActive = false,
+          isDownloadingCompleted = newMax >= data.size.toLong(),
+          downloadOffset = 0L,
+          downloadedPrefixSize = newMax,
+          downloadedSize = newMax
+        )
+      )
     } finally {
       activeNow.decrementAndGet()
     }
   }
+
+  override suspend fun downloadRange(
+    accountId: Long,
+    fileId: Int,
+    priority: Int,
+    offset: Long,
+    limit: Long
+  ): Result<Unit> = downloadChunk(accountId, fileId, priority, offset, limit, "legacy").map { }
 
   override suspend fun readRangePart(
     accountId: Long,
     fileId: Int,
     offset: Long,
     count: Int
-  ): Result<ByteArray> {
-    val remote = fileIdToRemote[fileId]
-      ?: return Result.failure(IllegalStateException("Unknown fileId=$fileId"))
-    val data = payloads[remote]
-      ?: return Result.failure(IllegalStateException("Missing payload for $remote"))
-    val start = offset.toInt().coerceIn(0, data.size)
-    val end = (offset + count).toInt().coerceIn(start, data.size)
-    return Result.success(data.copyOfRange(start, end))
-  }
+  ): Result<ByteArray> = Result.failure(AssertionError("readRangePart must not be called in single-copy engine"))
 
   override suspend fun cancelFileDownload(accountId: Long, fileId: Int): Result<Unit> = Result.success(Unit)
-  override suspend fun deleteCachedFile(accountId: Long, fileId: Int): Result<Unit> = Result.success(Unit)
+  override suspend fun deleteCachedFile(accountId: Long, fileId: Int): Result<Unit> {
+    cacheFiles.remove(fileId)?.delete()
+    downloadedPrefix.remove(fileId)
+    return Result.success(Unit)
+  }
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -170,7 +232,7 @@ class ConduitReleaseReadinessTest {
     val dlRepo = DownloadRepository(db.downloadDao())
 
     for (chunks in listOf(1, 2, 4, 8)) {
-      val gateway = StressTelegramFileGateway().apply { perChunkDelayMs.set(4L) }
+      val gateway = StressTelegramFileGateway(File(tempRoot, ".tdlib/stress_$chunks")).apply { perChunkDelayMs.set(4L) }
       val file = gateway.registerFile("matrix_$chunks", payload)
       settingsRepo.update(
         AppSettings(
@@ -216,7 +278,7 @@ class ConduitReleaseReadinessTest {
 
   @Test
   fun stressQueueHandlesFiftyTasksWithoutCorruption() = runBlocking {
-    val gateway = StressTelegramFileGateway()
+    val gateway = StressTelegramFileGateway(File(tempRoot, ".tdlib/stress_queue"))
     val settingsRepo = SettingsRepository(db.settingsDao())
     val dlRepo = DownloadRepository(db.downloadDao())
     settingsRepo.update(
@@ -266,7 +328,7 @@ class ConduitReleaseReadinessTest {
   fun stressRepeatedFailoverAndFlapsPreservesCompletedBytes() = runBlocking {
     val payload = ByteArray(1024 * 1024) { ((it * 13) and 0xFF).toByte() }
     val expectedHash = sha256Hex(payload)
-    val gateway = StressTelegramFileGateway().apply {
+    val gateway = StressTelegramFileGateway(File(tempRoot, ".tdlib/stress_flap")).apply {
       perChunkDelayMs.set(5L)
       failNextCount.set(2)
     }

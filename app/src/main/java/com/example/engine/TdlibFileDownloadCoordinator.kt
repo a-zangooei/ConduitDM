@@ -58,13 +58,12 @@ interface TdlibFileClient {
 /**
  * Coordinates all TDLib file transfer operations per `fileId` inside an account session:
  *
- * 1. **Single Coalesced DownloadFile Per File**: Never issues overlapping `DownloadFile` RPCs
- *    for the same `fileId`. Multiple concurrent chunk workers coalesce onto a single streaming
- *    `DownloadFile(synchronous = false)` driven by `UpdateFile` events, while independent files
- *    remain completely concurrent with zero global serialization.
- * 2. **Range Readiness & Streaming**: Chunk workers wait only until `[offset, offset + limit)` is
- *    covered by `[downloadOffset, downloadOffset + downloadedPrefixSize)` (or `isDownloadingCompleted`)
- *    and immediately read bounded blocks via `ReadFilePart`.
+ * 1. **Single Active DownloadFile Per File**: Never issues overlapping `DownloadFile` RPCs
+ *    for the same `fileId`. Supports sequential bounded chunk requests (`offset`, `limit`)
+ *    for single-copy downloads while keeping distinct files completely concurrent.
+ * 2. **Strict Range Readiness**: A chunk `[offset, offset + limit)` is satisfied only when
+ *    covered by `[downloadOffset, downloadOffset + downloadedPrefixSize)` or when
+ *    `isDownloadingCompleted == true` — never from `downloadedSize` alone.
  * 3. **Lease-Counted Ownership**: Each task acquires a task-scoped lease (`ownerId`). Pausing or
  *    canceling one task revokes only its own lease and waiters; `CancelDownloadFile` (and optional
  *    `DeleteFile`) is issued only when the last lease on that `fileId` drops.
@@ -95,12 +94,14 @@ class TdlibFileDownloadCoordinator(
     val ownerId: String,
     val offset: Long,
     val limit: Long,
-    val deferred: CompletableDeferred<Unit>
+    val bounded: Boolean,
+    val deferred: CompletableDeferred<TdFileSnapshot>
   )
 
   private data class StartArgs(
     val priority: Int,
-    val offset: Long
+    val offset: Long,
+    val limit: Long
   )
 
   private class FileEntry(val fileId: Int) {
@@ -114,6 +115,8 @@ class TdlibFileDownloadCoordinator(
     var updateSeq: Long = 0L
     var activeAttemptStartedDownload: Boolean = false
     var sawDownloadingActiveInAttempt: Boolean = false
+    var activeAttemptOffset: Long = 0L
+    var activeAttemptLimit: Long = 0L
     var probedInitialFileState: Boolean = false
     var driverJob: Job? = null
     val wakeChannel = Channel<Unit>(Channel.CONFLATED)
@@ -147,6 +150,20 @@ class TdlibFileDownloadCoordinator(
     }
   }
 
+  suspend fun getFileSnapshot(fileId: Int): Result<TdFileSnapshot> {
+    if (isShutDown) {
+      return Result.failure(IllegalStateException("Telegram session is closed."))
+    }
+    val res = client.getFile(fileId)
+    res.onSuccess { snap ->
+      val entry = entries[fileId]
+      if (entry != null) {
+        applyFileUpdate(entry, snap)
+      }
+    }
+    return res
+  }
+
   suspend fun acquireLease(
     fileId: Int,
     ownerId: String,
@@ -177,13 +194,51 @@ class TdlibFileDownloadCoordinator(
     return Result.success(Unit)
   }
 
+  /**
+   * Drives a single sequential bounded `DownloadFile(offset, limit, synchronous = false)` request
+   * for the specified chunk and returns the live [TdFileSnapshot] once the range is covered by
+   * `[downloadOffset, downloadOffset + downloadedPrefixSize)` or `isDownloadingCompleted`.
+   */
+  suspend fun downloadChunk(
+    fileId: Int,
+    priority: Int,
+    offset: Long,
+    limit: Long,
+    ownerId: String = DEFAULT_LEGACY_OWNER
+  ): Result<TdFileSnapshot> =
+    waitForRangeInternal(
+      fileId = fileId,
+      priority = priority,
+      offset = offset,
+      limit = limit,
+      ownerId = ownerId,
+      bounded = limit > 0L
+    )
+
   suspend fun awaitRange(
     fileId: Int,
     priority: Int,
     offset: Long,
     limit: Long,
     ownerId: String = DEFAULT_LEGACY_OWNER
-  ): Result<Unit> {
+  ): Result<Unit> =
+    waitForRangeInternal(
+      fileId = fileId,
+      priority = priority,
+      offset = offset,
+      limit = limit,
+      ownerId = ownerId,
+      bounded = false
+    ).map { }
+
+  private suspend fun waitForRangeInternal(
+    fileId: Int,
+    priority: Int,
+    offset: Long,
+    limit: Long,
+    ownerId: String,
+    bounded: Boolean
+  ): Result<TdFileSnapshot> {
     if (isShutDown) {
       return Result.failure(IllegalStateException("Telegram session is closed."))
     }
@@ -192,10 +247,10 @@ class TdlibFileDownloadCoordinator(
     val safePriority = priority.coerceIn(1, 32)
 
     val waiterId = waiterSeq.incrementAndGet()
-    val deferred = CompletableDeferred<Unit>()
+    val deferred = CompletableDeferred<TdFileSnapshot>()
     var boundEntry: FileEntry? = null
 
-    val immediateSatisfied = entriesMutex.withLock {
+    val immediateSnapshot: TdFileSnapshot? = entriesMutex.withLock {
       val entry = entries.getOrPut(fileId) { FileEntry(fileId) }
       boundEntry = entry
       entry.stateMutex.withLock {
@@ -213,7 +268,7 @@ class TdlibFileDownloadCoordinator(
 
         val snap = entry.snapshot
         if (snap != null && isRangeSatisfied(snap, safeOffset, safeLimit)) {
-          true
+          snap
         } else {
           entry.waiters.add(
             RangeWaiter(
@@ -221,23 +276,23 @@ class TdlibFileDownloadCoordinator(
               ownerId = ownerId,
               offset = safeOffset,
               limit = safeLimit,
+              bounded = bounded,
               deferred = deferred
             )
           )
           ensureDriverLocked(entry)
           entry.wakeChannel.trySend(Unit)
-          false
+          null
         }
       }
     }
 
-    if (immediateSatisfied) {
-      return Result.success(Unit)
+    if (immediateSnapshot != null) {
+      return Result.success(immediateSnapshot)
     }
 
     return try {
-      deferred.await()
-      Result.success(Unit)
+      Result.success(deferred.await())
     } catch (ce: CancellationException) {
       boundEntry?.let { removeWaiter(it, waiterId) }
       throw ce
@@ -443,22 +498,30 @@ class TdlibFileDownloadCoordinator(
               )
             } else if (snap != null && snap.isDownloadingActive) {
               val targetStart = computeTargetStartOffsetLocked(entry)
-              if (snap.downloadOffset > targetStart) {
+              val primaryWaiter = entry.waiters.minByOrNull { it.offset }
+              val boundedMismatch = entry.activeAttemptLimit > 0L && primaryWaiter != null && (
+                (primaryWaiter.offset + primaryWaiter.limit) > (entry.activeAttemptOffset + entry.activeAttemptLimit) ||
+                  primaryWaiter.offset < entry.activeAttemptOffset
+                )
+              if (snap.downloadOffset > targetStart || boundedMismatch) {
                 needRepositionCancel = true
               } else {
                 waitForActiveProgress = true
               }
             } else if (entry.activeAttemptStartedDownload && entry.sawDownloadingActiveInAttempt) {
-              val targetStart = computeTargetStartOffsetLocked(entry)
+              val nextArgs = computeNextStartArgsLocked(entry)
+              val targetStart = nextArgs.offset
               val reachedTail = snap != null && snap.totalSize > 0L &&
                 (snap.isDownloadingCompleted || (snap.downloadOffset + snap.downloadedPrefixSize) >= snap.totalSize)
-              if (reachedTail && targetStart < snap.downloadOffset) {
+              val previousBoundedEnded = entry.activeAttemptLimit > 0L && snap != null &&
+                (snap.downloadOffset + snap.downloadedPrefixSize) >= (entry.activeAttemptOffset + entry.activeAttemptLimit)
+              val waiterMovedBeyondPrevious = entry.activeAttemptLimit > 0L && (
+                targetStart != entry.activeAttemptOffset || nextArgs.limit != entry.activeAttemptLimit
+                )
+              if ((reachedTail && targetStart < snap.downloadOffset) || (previousBoundedEnded && waiterMovedBeyondPrevious)) {
                 entry.activeAttemptStartedDownload = false
                 entry.sawDownloadingActiveInAttempt = false
-                startDownloadArgs = StartArgs(
-                  priority = computePriorityLocked(entry),
-                  offset = targetStart
-                )
+                startDownloadArgs = nextArgs
               } else {
                 entry.activeAttemptStartedDownload = false
                 entry.sawDownloadingActiveInAttempt = false
@@ -468,10 +531,7 @@ class TdlibFileDownloadCoordinator(
                 )
               }
             } else {
-              startDownloadArgs = StartArgs(
-                priority = computePriorityLocked(entry),
-                offset = computeTargetStartOffsetLocked(entry)
-              )
+              startDownloadArgs = computeNextStartArgsLocked(entry)
             }
           }
         }
@@ -510,6 +570,8 @@ class TdlibFileDownloadCoordinator(
               entry.pendingCancelWhenIdle = false
               entry.activeAttemptStartedDownload = false
               entry.sawDownloadingActiveInAttempt = false
+              entry.activeAttemptOffset = 0L
+              entry.activeAttemptLimit = 0L
               entry.snapshot = null
               entry.probedInitialFileState = false
               completeAllFencesLocked(entry)
@@ -523,6 +585,8 @@ class TdlibFileDownloadCoordinator(
               entry.pendingCancelWhenIdle = false
               entry.activeAttemptStartedDownload = false
               entry.sawDownloadingActiveInAttempt = false
+              entry.activeAttemptOffset = 0L
+              entry.activeAttemptLimit = 0L
               completeAllFencesLocked(entry)
             }
           }
@@ -533,6 +597,8 @@ class TdlibFileDownloadCoordinator(
             entry.stateMutex.withLock {
               entry.activeAttemptStartedDownload = false
               entry.sawDownloadingActiveInAttempt = false
+              entry.activeAttemptOffset = 0L
+              entry.activeAttemptLimit = 0L
             }
           }
 
@@ -556,13 +622,15 @@ class TdlibFileDownloadCoordinator(
             val seqBeforeRpc = entry.stateMutex.withLock {
               entry.activeAttemptStartedDownload = true
               entry.sawDownloadingActiveInAttempt = false
+              entry.activeAttemptOffset = args.offset
+              entry.activeAttemptLimit = args.limit
               entry.updateSeq
             }
             val res = client.downloadFile(
               fileId = entry.fileId,
               priority = args.priority,
               offset = args.offset,
-              limit = 0L,
+              limit = args.limit,
               synchronous = false
             )
             res.fold(
@@ -633,6 +701,8 @@ class TdlibFileDownloadCoordinator(
                 entry.stateMutex.withLock {
                   entry.activeAttemptStartedDownload = false
                   entry.sawDownloadingActiveInAttempt = false
+                  entry.activeAttemptOffset = 0L
+                  entry.activeAttemptLimit = 0L
                   failAllWaitersLocked(entry, err)
                 }
               }
@@ -702,7 +772,7 @@ class TdlibFileDownloadCoordinator(
       val waiter = iter.next()
       if (isRangeSatisfied(snap, waiter.offset, waiter.limit)) {
         iter.remove()
-        waiter.deferred.complete(Unit)
+        waiter.deferred.complete(snap)
       }
     }
   }
@@ -727,12 +797,33 @@ class TdlibFileDownloadCoordinator(
     return if (primeMin != null && primeMin < waiterMin) primeMin else waiterMin
   }
 
+  private fun computeNextStartArgsLocked(entry: FileEntry): StartArgs {
+    val priority = computePriorityLocked(entry)
+    val primary = entry.waiters.minByOrNull { it.offset }
+    if (primary != null && primary.bounded && primary.limit > 0L) {
+      return StartArgs(
+        priority = priority,
+        offset = primary.offset,
+        limit = primary.limit
+      )
+    }
+    return StartArgs(
+      priority = priority,
+      offset = computeTargetStartOffsetLocked(entry),
+      limit = 0L
+    )
+  }
+
   private fun computePriorityLocked(entry: FileEntry): Int =
     entry.leases.values.maxOfOrNull { it.priority }?.coerceIn(1, 32) ?: 16
 
   companion object {
     const val DEFAULT_LEGACY_OWNER = "legacy"
 
+    /**
+     * Checks whether `[offset, offset + limit)` is truly downloaded contiguously.
+     * Distinguishes `downloadOffset + downloadedPrefixSize` from total non-contiguous `downloadedSize`.
+     */
     fun isRangeSatisfied(snapshot: TdFileSnapshot, offset: Long, limit: Long): Boolean {
       val reqStart = offset.coerceAtLeast(0L)
       val total = snapshot.totalSize.coerceAtLeast(0L)

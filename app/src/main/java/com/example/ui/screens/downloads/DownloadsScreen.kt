@@ -136,22 +136,8 @@ fun DownloadsScreen(
   var searchQuery by remember { mutableStateOf("") }
   var showAddDialog by remember { mutableStateOf(false) }
   var pendingDelete by remember { mutableStateOf<DownloadTaskModel?>(null) }
-  var pendingSafExport by remember { mutableStateOf<DownloadTaskModel?>(null) }
   var selectedDetailsTaskId by remember { mutableStateOf<Long?>(null) }
   var pendingDuplicate by remember { mutableStateOf<PendingDuplicateRequest?>(null) }
-
-  val createDocumentLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.CreateDocument("*/*")
-  ) { uri ->
-    val target = pendingSafExport
-    pendingSafExport = null
-    if (uri != null && target != null) {
-      viewModel.copyTaskToUri(context, target, uri) { result ->
-        result.onSuccess { onMessage(it) }
-          .onFailure { onMessage(it.message ?: "Export failed") }
-      }
-    }
-  }
 
   val aggregateSpeed = remember(liveMetrics) {
     liveMetrics.values.sumOf { it.bytesPerSecond }
@@ -214,9 +200,9 @@ fun DownloadsScreen(
     ) {
       item {
         val bannerMessage = when {
-          isQueuePaused -> "Queue is paused. New tasks stay queued until you tap Resume Queue. Global cap: ${settings.globalMaxChunkRequests} chunk req · ${Formatters.formatSpeedKbps(settings.globalSpeedLimitKbps)}."
-          activeCount > 0 -> "$activeCount active transfer${if (activeCount == 1) "" else "s"} at ${Formatters.formatBytesPerSecond(aggregateSpeed)} · Global cap: ${settings.globalMaxChunkRequests} chunk req · ${Formatters.formatSpeedKbps(settings.globalSpeedLimitKbps)}."
-          else -> "Fair age-boosted queue with persistent order, category subfolders, duplicate guard, and live per-task limits."
+          isQueuePaused -> "Queue is paused. New tasks stay queued until you tap Resume Queue. Global cap: ${settings.globalMaxChunkRequests} chunk req."
+          activeCount > 0 -> "$activeCount active transfer${if (activeCount == 1) "" else "s"} at ${Formatters.formatBytesPerSecond(aggregateSpeed)} · Direct single-copy TDLib in Download/ConduitDM/."
+          else -> "Fair age-boosted queue writing directly inside Download/ConduitDM/ via single-copy TDLib chunks."
         }
         PhaseNoticeBanner(
           badge = if (isQueuePaused) "QUEUE PAUSED" else "QUEUE MANAGER",
@@ -392,15 +378,8 @@ fun DownloadsScreen(
             onCancel = { viewModel.setStatus(task, DownloadStatus.CANCELLED) },
             onRetry = { viewModel.retry(task) },
             onExport = {
-              viewModel.exportCompletedTask(context, task) { outcome ->
-                when (outcome) {
-                  is ExportOutcome.Exported -> onMessage("Exported to ${outcome.displayPath}")
-                  ExportOutcome.RequiresDocumentPicker -> {
-                    pendingSafExport = task
-                    createDocumentLauncher.launch(task.fileName)
-                  }
-                  is ExportOutcome.Failed -> onMessage(outcome.reason)
-                }
+              viewModel.openCompletedTask(context, task) { result ->
+                result.onFailure { onMessage(it.message ?: "Unable to open file") }
               }
             },
             onCyclePriority = {
@@ -837,7 +816,7 @@ private fun DownloadTaskCard(
               onClick = onExport,
               modifier = Modifier.testTag("task_export_${task.id}")
             ) {
-              Icon(Icons.Filled.FileUpload, contentDescription = "Export to Downloads")
+              Icon(Icons.Filled.FileUpload, contentDescription = "Open downloaded file")
             }
           }
           else -> Unit

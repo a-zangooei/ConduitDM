@@ -1041,9 +1041,6 @@ class StatsRepository(private val statsDao: StatsDao) : StatsRepositoryContract 
 class SettingsRepository(private val settingsDao: SettingsDao) : SettingsRepositoryContract {
   override val settings: Flow<AppSettings> = settingsDao.observeAll().map { rows ->
     val map = rows.associate { it.key to it.value }
-    val safUris = DownloadCategory.entries.mapNotNull { cat ->
-      map["$KEY_SAF_PREFIX${cat.name}"]?.takeIf { it.isNotBlank() }?.let { cat to it }
-    }.toMap()
     AppSettings(
       themeMode = map[KEY_THEME_MODE]?.let { enumOrDefault(it, ThemeMode.DARK) } ?: ThemeMode.DARK,
       accentPreset = map[KEY_ACCENT_PRESET]?.let { enumOrDefault(it, AccentPreset.CYAN) } ?: AccentPreset.CYAN,
@@ -1090,7 +1087,6 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
       duplicateUseContentHash = map[KEY_DUPLICATE_HASH]?.toBooleanStrictOrNull() ?: true,
       priorityAgingMinutes = map[KEY_PRIORITY_AGING_MIN]?.toIntOrNull()?.coerceIn(0, 180) ?: 15,
       queuePaused = map[KEY_QUEUE_PAUSED]?.toBooleanStrictOrNull() ?: false,
-      categorySafTreeUris = safUris,
       tunnelIpv6Enabled = map[KEY_TUNNEL_IPV6]?.toBooleanStrictOrNull() ?: true,
       tunnelPrimaryDns = map[KEY_TUNNEL_DNS_PRIMARY]?.takeIf { it.isNotBlank() } ?: "1.1.1.1",
       tunnelFallbackDns = map[KEY_TUNNEL_DNS_FALLBACK]?.takeIf { it.isNotBlank() } ?: "8.8.8.8",
@@ -1150,9 +1146,6 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
       AppSettingEntity(KEY_ACTIVE_POLICY_HOLD_REASONS, DownloadHoldReason.encodeSet(settings.activePolicyHoldReasons)),
       AppSettingEntity(KEY_LAST_DAILY_LIMIT_HOLD_DATE_ISO, settings.lastDailyLimitHoldDateIso.orEmpty())
     )
-    DownloadCategory.entries.forEach { cat ->
-      entries.add(AppSettingEntity("$KEY_SAF_PREFIX${cat.name}", settings.categorySafTreeUris[cat].orEmpty()))
-    }
     settingsDao.putAll(entries)
   }
 
@@ -1196,7 +1189,6 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
     private const val KEY_DUPLICATE_HASH = "duplicate_use_hash"
     private const val KEY_PRIORITY_AGING_MIN = "priority_aging_minutes"
     private const val KEY_QUEUE_PAUSED = "queue_paused"
-    private const val KEY_SAF_PREFIX = "saf_tree_"
     private const val KEY_TUNNEL_IPV6 = "tunnel_ipv6_enabled"
     private const val KEY_TUNNEL_DNS_PRIMARY = "tunnel_primary_dns"
     private const val KEY_TUNNEL_DNS_FALLBACK = "tunnel_fallback_dns"

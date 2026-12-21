@@ -386,14 +386,19 @@ fun AddTelegramDownloadDialog(
             )
           }
           OutlinedTextField(
-            value = speedKbps,
-            onValueChange = { speedKbps = it },
-            label = { Text("Cap KB/s") },
+            value = "Off",
+            onValueChange = {},
+            enabled = false,
+            label = { Text("Cap (N/A)") },
             singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.width(104.dp)
           )
         }
+        Text(
+          "Speed caps are disabled in single-copy TDLib mode.",
+          style = MaterialTheme.typography.bodySmall,
+          color = semantic.mutedText
+        )
 
         TextButton(
           onClick = { showManualNote = !showManualNote },
@@ -404,7 +409,7 @@ fun AddTelegramDownloadDialog(
       }
     },
     confirmButton = {
-      val speedLimit = speedKbps.toIntOrNull()?.coerceAtLeast(0) ?: 0
+      val speedLimit = 0
       if (showManualNote) {
         Button(
           onClick = {

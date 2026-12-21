@@ -264,6 +264,29 @@ interface TelegramSessionTransport {
     ownerId: String
   ): Result<Unit> = downloadRange(fileId, priority, offset, limit)
 
+  suspend fun getFileSnapshot(fileId: Int): Result<TdFileSnapshot> =
+    Result.failure(UnsupportedOperationException("File snapshot query not supported by this transport."))
+
+  suspend fun downloadChunk(
+    fileId: Int,
+    priority: Int,
+    offset: Long,
+    limit: Long,
+    ownerId: String
+  ): Result<TdFileSnapshot> =
+    downloadRange(fileId, priority, offset, limit, ownerId).map {
+      getFileSnapshot(fileId).getOrElse {
+        TdFileSnapshot(
+          fileId = fileId,
+          totalSize = 0L,
+          isDownloadingCompleted = true,
+          downloadOffset = offset,
+          downloadedPrefixSize = limit,
+          downloadedSize = limit
+        )
+      }
+    }
+
   suspend fun readRangePart(fileId: Int, offset: Long, count: Int): Result<ByteArray> =
     Result.failure(UnsupportedOperationException("Range read not supported by this transport."))
 

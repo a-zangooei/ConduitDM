@@ -56,6 +56,14 @@ class DownloadForegroundService : Service() {
         return START_NOT_STICKY
       }
       else -> {
+        if (app.container.storageMonitor.checkReadyOrError().isFailure) {
+          app.container.logger.warn(
+            com.example.domain.model.LogTag.STORAGE,
+            "DownloadForegroundService stopped: storage permission required for Download/ConduitDM."
+          )
+          stopServiceGracefully()
+          return START_NOT_STICKY
+        }
         startAsForeground(buildNotification(activeCount = 1, bytesPerSec = 0L, progressPct = 0))
         observeProgress(app)
       }

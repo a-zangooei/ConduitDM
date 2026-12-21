@@ -63,7 +63,8 @@ import java.util.concurrent.atomic.AtomicLong
  */
 private class StrictRuleTdlibFileClient(
   private val stepDelayMs: Long = 8L,
-  private val stepBytes: Int = 131_072 // 128 KiB
+  private val stepBytes: Int = 131_072, // 128 KiB
+  private val tdlibCacheRoot: File? = null
 ) : TdlibFileClient {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -75,6 +76,7 @@ private class StrictRuleTdlibFileClient(
     val fileId: Int,
     val remoteId: String,
     val payload: ByteArray,
+    val cacheFile: File? = null,
     val downloadedMask: BooleanArray = BooleanArray(payload.size),
     var downloadOffset: Long = 0L,
     var downloadedPrefixSize: Long = 0L,
@@ -106,7 +108,11 @@ private class StrictRuleTdlibFileClient(
 
   fun registerFile(remoteId: String, payload: ByteArray): ResolvedTelegramFile {
     val fid = nextFileId.incrementAndGet()
-    filesById[fid] = FileState(fileId = fid, remoteId = remoteId, payload = payload)
+    val cacheFile = tdlibCacheRoot?.let {
+      it.mkdirs()
+      File(it, "$remoteId.bin")
+    }
+    filesById[fid] = FileState(fileId = fid, remoteId = remoteId, payload = payload, cacheFile = cacheFile)
     remoteToFileId[remoteId] = fid
     return ResolvedTelegramFile(
       accountId = 1L,
@@ -120,6 +126,25 @@ private class StrictRuleTdlibFileClient(
       totalBytes = payload.size.toLong(),
       sourceReference = "https://t.me/test/$fid"
     )
+  }
+
+  fun preseedPrefix(fileId: Int, prefixBytes: Long) {
+    val state = filesById[fileId] ?: error("Unknown fileId=$fileId")
+    val safeLen = prefixBytes.coerceIn(0L, state.payload.size.toLong()).toInt()
+    state.cacheFile?.let { file ->
+      file.parentFile?.mkdirs()
+      java.io.RandomAccessFile(file, "rw").use { raf ->
+        raf.seek(0L)
+        raf.write(state.payload, 0, safeLen)
+      }
+    }
+    for (i in 0 until safeLen) {
+      state.downloadedMask[i] = true
+    }
+    state.downloadOffset = 0L
+    state.downloadedPrefixSize = safeLen.toLong()
+    state.downloadedSize = safeLen.toLong()
+    state.isDownloadingCompleted = safeLen.toLong() >= state.payload.size.toLong()
   }
 
   fun resolveRemote(remoteId: String): Result<Int> {
@@ -207,6 +232,13 @@ private class StrictRuleTdlibFileClient(
             val emitSnapshot: TdFileSnapshot
             val hitAbort: Boolean
             mutex.withLock {
+              state.cacheFile?.let { file ->
+                file.parentFile?.mkdirs()
+                java.io.RandomAccessFile(file, "rw").use { raf ->
+                  raf.seek(cursor)
+                  raf.write(state.payload, cursor.toInt(), (nextEnd - cursor).toInt())
+                }
+              }
               for (idx in cursor.toInt() until nextEnd.toInt()) {
                 if (!state.downloadedMask[idx]) {
                   state.downloadedMask[idx] = true
@@ -347,6 +379,7 @@ private class StrictRuleTdlibFileClient(
       state.downloadedPrefixSize = 0L
       state.downloadedSize = 0L
       state.deleted = true
+      state.cacheFile?.delete()
     }
     jobToCancel?.cancel()
     return Result.success(Unit)
@@ -366,7 +399,7 @@ private class StrictRuleTdlibFileClient(
     TdFileSnapshot(
       fileId = state.fileId,
       totalSize = state.payload.size.toLong(),
-      path = if (state.deleted) "" else "/cache/${state.remoteId}.bin",
+      path = if (state.deleted) "" else (state.cacheFile?.takeIf { it.exists() }?.absolutePath ?: ""),
       canBeDownloaded = true,
       canBeDeleted = true,
       isDownloadingActive = state.isDownloadingActive,
@@ -416,6 +449,18 @@ private class CoordinatedFakeTelegramFileGateway(
     initialStreamOffset: Long
   ): Result<Unit> = coordinator.acquireLease(fileId, ownerId, priority, initialStreamOffset)
 
+  override suspend fun getFileSnapshot(accountId: Long, fileId: Int): Result<TdFileSnapshot> =
+    coordinator.getFileSnapshot(fileId)
+
+  override suspend fun downloadChunk(
+    accountId: Long,
+    fileId: Int,
+    priority: Int,
+    offset: Long,
+    limit: Long,
+    ownerId: String
+  ): Result<TdFileSnapshot> = coordinator.downloadChunk(fileId, priority, offset, limit, ownerId)
+
   override suspend fun downloadRange(accountId: Long, fileId: Int, priority: Int, offset: Long, limit: Long): Result<Unit> =
     coordinator.awaitRange(fileId, priority, offset, limit)
 
@@ -429,7 +474,7 @@ private class CoordinatedFakeTelegramFileGateway(
   ): Result<Unit> = coordinator.awaitRange(fileId, priority, offset, limit, ownerId)
 
   override suspend fun readRangePart(accountId: Long, fileId: Int, offset: Long, count: Int): Result<ByteArray> =
-    coordinator.readRangePart(fileId, offset, count)
+    Result.failure(AssertionError("readRangePart must not be called in single-copy engine"))
 
   override suspend fun cancelFileDownload(accountId: Long, fileId: Int): Result<Unit> =
     coordinator.cancelLegacyDownload(fileId)
@@ -475,7 +520,11 @@ class ConduitTdlibConcurrencyTest {
     historyRepo = DownloadHistoryRepository(db.downloadHistoryDao())
     statsRepo = StatsRepository(db.statsDao())
     settingsRepo = SettingsRepository(db.settingsDao())
-    tdClient = StrictRuleTdlibFileClient(stepDelayMs = 6L, stepBytes = 131_072)
+    tdClient = StrictRuleTdlibFileClient(
+      stepDelayMs = 6L,
+      stepBytes = 131_072,
+      tdlibCacheRoot = File(downloadRoot, ".tdlib/test_acct")
+    )
     gateway = CoordinatedFakeTelegramFileGateway(tdClient)
     availableBytes.set(4L * 1024L * 1024L * 1024L)
   }
@@ -598,7 +647,7 @@ class ConduitTdlibConcurrencyTest {
       assertEquals(expectedHash, sha256(File(downloadRoot, done.destinationRelativePath).readBytes()))
       assertEquals(0, tdClient.collisionCount[audioFile.telegramFileId]?.get() ?: 0)
       assertEquals(1, tdClient.maxConcurrentStreamsPerFile[audioFile.telegramFileId]?.get() ?: 0)
-      assertEquals(1, tdClient.downloadFileCalls[audioFile.telegramFileId]?.get() ?: 0)
+      assertEquals(plannedChunks.size, tdClient.downloadFileCalls[audioFile.telegramFileId]?.get() ?: 0)
       assertEquals(0, done.retryCount)
     } finally {
       engine.shutdown()
@@ -666,9 +715,11 @@ class ConduitTdlibConcurrencyTest {
       assertEquals(expectedHash, done2.sha256Checksum)
       assertEquals(0, tdClient.collisionCount[shared.telegramFileId]?.get() ?: 0)
       assertTrue(
-        "Coalesced shared file should require at most 1 DownloadFile call, got ${tdClient.downloadFileCalls[shared.telegramFileId]?.get()}",
-        (tdClient.downloadFileCalls[shared.telegramFileId]?.get() ?: 0) <= 1
+        "Shared file streams must never overlap (maxConcurrent=${tdClient.maxConcurrentStreamsPerFile[shared.telegramFileId]?.get() ?: 0})",
+        (tdClient.maxConcurrentStreamsPerFile[shared.telegramFileId]?.get() ?: 0) <= 1
       )
+      assertEquals(expectedHash, sha256(File(downloadRoot, done1.destinationRelativePath).readBytes()))
+      assertEquals(expectedHash, sha256(File(downloadRoot, done2.destinationRelativePath).readBytes()))
       assertEquals(0, gateway.coordinator.activeLeaseCount(shared.telegramFileId))
     } finally {
       engine.shutdown()
@@ -678,7 +729,11 @@ class ConduitTdlibConcurrencyTest {
   @Test
   fun pauseAndCancelIsolation_cancelingOneTaskDoesNotCancelSiblingAndLastLeaseCancelsTdlib() = runBlocking {
     settingsRepo.update(AppSettings(maxConcurrentDownloads = 2, defaultChunkCeiling = 4))
-    val slowTdClient = StrictRuleTdlibFileClient(stepDelayMs = 25L, stepBytes = 131_072)
+    val slowTdClient = StrictRuleTdlibFileClient(
+      stepDelayMs = 25L,
+      stepBytes = 131_072,
+      tdlibCacheRoot = File(downloadRoot, ".tdlib/slow_acct")
+    )
     val slowGateway = CoordinatedFakeTelegramFileGateway(slowTdClient)
     val engine = ConduitDownloadEngine(
       downloadRootProvider = { downloadRoot },
@@ -786,14 +841,10 @@ class ConduitTdlibConcurrencyTest {
     val expectedHash = sha256(payload)
     val file = gateway.register("interrupted_7_4mb", payload)
     val chunks = ChunkPlanner.planChunks(0L, payload.size.toLong())
-    val partFile = File(downloadRoot, "${file.fileName}.part")
-
-    // Pre-write chunks 0..5 to disk as if completed prior to abrupt process death
+    // Pre-seed chunks 0..5 inside TDLib's hidden cache directory as if completed prior to abrupt process death
     val completedPrefixCount = 6
     val writtenPrior = chunks.take(completedPrefixCount).sumOf { it.length }
-    partFile.outputStream().use { out ->
-      out.write(payload, 0, writtenPrior.toInt())
-    }
+    tdClient.preseedPrefix(file.telegramFileId, writtenPrior)
 
     val taskId = downloadRepo.saveTask(
       DownloadTaskModel(
@@ -810,7 +861,7 @@ class ConduitTdlibConcurrencyTest {
         remoteFileId = file.remoteFileId,
         uniqueFileId = file.uniqueFileId,
         destinationRelativePath = file.fileName,
-        tempRelativePath = partFile.name
+        tempRelativePath = ""
       )
     )
     downloadRepo.replaceChunksForTask(

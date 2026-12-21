@@ -28,6 +28,14 @@ class ScheduledDownloadWorker(
     val app = applicationContext as? ConduitApplication ?: return Result.failure()
     val container = app.container
     return try {
+      if (container.storageMonitor.checkReadyOrError().isFailure) {
+        container.logger.warn(
+          LogTag.STORAGE,
+          "ScheduledDownloadWorker skipped execution: storage permission is required for Download/ConduitDM."
+        )
+        runCatching { container.downloadEngine.onStorageAccessRevoked() }
+        return Result.success()
+      }
       val mode = inputData.getString(KEY_MODE) ?: MODE_EVALUATE
       when (mode) {
         MODE_REBOOT -> container.automationCoordinator.onDeviceReboot()

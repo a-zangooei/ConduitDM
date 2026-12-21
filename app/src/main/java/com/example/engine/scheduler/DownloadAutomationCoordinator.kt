@@ -56,7 +56,8 @@ class DownloadAutomationCoordinator(
   private val clockMillis: () -> Long = { System.currentTimeMillis() },
   private val timezoneProvider: () -> TimeZone = { TimeZone.getDefault() },
   private val onWorkRescheduleRequested: ((nextTriggerAtMillis: Long?) -> Unit)? = null,
-  private val onScheduleStarted: ((scheduleLabel: String, pendingCount: Int) -> Unit)? = null
+  private val onScheduleStarted: ((scheduleLabel: String, pendingCount: Int) -> Unit)? = null,
+  private val storageReadyProvider: () -> Boolean = { true }
 ) {
   companion object {
     const val SCHEDULE_HOLD_PREFIX = "Held by schedule policy: "
@@ -485,7 +486,11 @@ class DownloadAutomationCoordinator(
     }
 
     // 7. Execute active schedule windows once per unique windowKey (duplicate execution prevention)
-    val blockingGlobalHold = batterySaverPausedActive || dailyLimitPausedActive
+    val storageReady = storageReadyProvider()
+    if (!storageReady) {
+      activeHoldReason = activeHoldReason ?: "Paused: Storage permission required for Download/ConduitDM"
+    }
+    val blockingGlobalHold = batterySaverPausedActive || dailyLimitPausedActive || !storageReady
     if (!blockingGlobalHold) {
       for (rule in activeSchedules) {
         val windowKey = ScheduleCalculator.computeWindowKey(rule, now, tz)
@@ -636,6 +641,20 @@ class DownloadAutomationCoordinator(
     val needsEnvironmentConditions = rule.actionType == AutomationActionType.START_QUEUE ||
       rule.actionType == AutomationActionType.RESUME_HELD ||
       rule.actionType == AutomationActionType.RETRY_FAILED
+
+    if (needsEnvironmentConditions && !storageReadyProvider()) {
+      val skipped = SchedulerExecutionEventModel(
+        sourceType = SchedulerEventSource.RULE,
+        sourceId = rule.id,
+        sourceLabel = rule.label,
+        eventType = SchedulerEventType.SKIPPED_CONDITION,
+        outcome = SchedulerEventOutcome.SKIPPED,
+        detail = "Skipped ($triggerLabel): storage permission required for Download/ConduitDM.",
+        executedAtMillis = now
+      )
+      historyRepository.record(skipped)
+      return skipped
+    }
 
     if (needsEnvironmentConditions) {
       val check = ScheduleCalculator.evaluateConditions(

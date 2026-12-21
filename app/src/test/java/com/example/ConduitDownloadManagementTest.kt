@@ -116,16 +116,82 @@ private class Phase4FakeGateway : TelegramFileGateway {
     }
   }
 
-  override suspend fun readRangePart(accountId: Long, fileId: Int, offset: Long, count: Int): Result<ByteArray> {
+  private val tdlibFiles = ConcurrentHashMap<Int, File>()
+  var tdlibCacheRoot: File? = null
+
+  override suspend fun getFileSnapshot(accountId: Long, fileId: Int): Result<com.example.engine.TdFileSnapshot> {
     val remote = fileIdToRemote[fileId] ?: return Result.failure(IllegalStateException("Missing file"))
     val data = payloads[remote] ?: return Result.failure(IllegalStateException("Missing payload"))
-    val start = offset.toInt().coerceIn(0, data.size)
-    val end = (offset + count).toInt().coerceIn(start, data.size)
-    return Result.success(data.copyOfRange(start, end))
+    val cacheFile = tdlibFiles[fileId]
+    val exists = cacheFile != null && cacheFile.exists()
+    return Result.success(
+      com.example.engine.TdFileSnapshot(
+        fileId = fileId,
+        totalSize = data.size.toLong(),
+        path = if (exists) cacheFile.absolutePath else "",
+        isDownloadingCompleted = exists && cacheFile.length() == data.size.toLong(),
+        downloadOffset = 0L,
+        downloadedPrefixSize = if (exists) cacheFile.length() else 0L,
+        downloadedSize = if (exists) cacheFile.length() else 0L
+      )
+    )
   }
 
+  override suspend fun downloadChunk(
+    accountId: Long,
+    fileId: Int,
+    priority: Int,
+    offset: Long,
+    limit: Long,
+    ownerId: String
+  ): Result<com.example.engine.TdFileSnapshot> {
+    val remote = fileIdToRemote[fileId] ?: return Result.failure(IllegalStateException("Missing file"))
+    val data = payloads[remote] ?: return Result.failure(IllegalStateException("Missing payload"))
+    val current = activeRequests.incrementAndGet()
+    peakActiveRequests.updateAndGet { maxOf(it, current) }
+    try {
+      dispatchedFileIds.add(fileId)
+      if (chunkDelayMs.get() > 0L) delay(chunkDelayMs.get())
+      if (remote in failRemoteIds) {
+        return Result.failure(IllegalStateException("Permanent mock failure for $remote"))
+      }
+      val dir = tdlibCacheRoot ?: return Result.failure(IllegalStateException("No tdlibCacheRoot configured"))
+      dir.mkdirs()
+      val cacheFile = tdlibFiles.getOrPut(fileId) { File(dir, "$remote.bin") }
+      val raf = java.io.RandomAccessFile(cacheFile, "rw")
+      try {
+        val start = offset.toInt().coerceIn(0, data.size)
+        val end = (offset + limit).toInt().coerceIn(start, data.size)
+        raf.seek(start.toLong())
+        raf.write(data, start, end - start)
+      } finally {
+        raf.close()
+      }
+      val endOffset = (offset + limit).coerceAtMost(data.size.toLong())
+      return Result.success(
+        com.example.engine.TdFileSnapshot(
+          fileId = fileId,
+          totalSize = data.size.toLong(),
+          path = cacheFile.absolutePath,
+          isDownloadingCompleted = cacheFile.length() >= data.size.toLong(),
+          downloadOffset = 0L,
+          downloadedPrefixSize = endOffset,
+          downloadedSize = cacheFile.length()
+        )
+      )
+    } finally {
+      activeRequests.decrementAndGet()
+    }
+  }
+
+  override suspend fun readRangePart(accountId: Long, fileId: Int, offset: Long, count: Int): Result<ByteArray> =
+    Result.failure(UnsupportedOperationException("readRangePart must not be used in single-copy mode"))
+
   override suspend fun cancelFileDownload(accountId: Long, fileId: Int): Result<Unit> = Result.success(Unit)
-  override suspend fun deleteCachedFile(accountId: Long, fileId: Int): Result<Unit> = Result.success(Unit)
+  override suspend fun deleteCachedFile(accountId: Long, fileId: Int): Result<Unit> {
+    tdlibFiles.remove(fileId)?.delete()
+    return Result.success(Unit)
+  }
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -153,7 +219,9 @@ class ConduitDownloadManagementTest {
     historyRepo = DownloadHistoryRepository(db.downloadHistoryDao())
     statsRepo = StatsRepository(db.statsDao())
     settingsRepo = SettingsRepository(db.settingsDao())
-    gateway = Phase4FakeGateway()
+    gateway = Phase4FakeGateway().apply {
+      tdlibCacheRoot = File(downloadRoot, ".tdlib/test_acct")
+    }
     nowClock.set(1_700_000_000_000L)
   }
 
@@ -164,7 +232,7 @@ class ConduitDownloadManagementTest {
   }
 
   private fun createEngine(
-    onCopy: (suspend (DownloadTaskModel, File, String?) -> String?)? = null
+    onFinalized: ((File, String?) -> Unit)? = null
   ) = ConduitDownloadEngine(
     downloadRootProvider = { downloadRoot },
     availableBytesProvider = { 2L * 1024L * 1024L * 1024L },
@@ -176,7 +244,7 @@ class ConduitDownloadManagementTest {
     ioDispatcher = Dispatchers.IO,
     storageSafetyHeadroomBytes = 1024L,
     nowMillisProvider = { nowClock.get() },
-    onPostFinalizeCategoryCopy = onCopy
+    onFileFinalized = onFinalized
   )
 
   private suspend fun waitForStatus(taskId: Long, expected: Set<DownloadStatus>, timeoutMs: Long = 15_000L) {
@@ -313,12 +381,12 @@ class ConduitDownloadManagementTest {
       ordered = downloadRepo.tasks.first().map { it.id }
       assertEquals(listOf(id3, id1, id2), ordered)
 
-      // Resume queue and verify all finish in category folder Other/
+      // Resume queue and verify all finish in flat public root
       engine.resumeQueue()
       assertFalse(engine.isQueuePaused.value)
       listOf(id1, id2, id3).forEach { waitForStatus(it, setOf(DownloadStatus.COMPLETED)) }
       assertEquals(DownloadCategory.OTHER, downloadRepo.getById(id3)!!.category)
-      assertTrue(downloadRepo.getById(id3)!!.destinationRelativePath.startsWith("Other/"))
+      assertEquals("c.bin", downloadRepo.getById(id3)!!.destinationRelativePath)
     } finally {
       engine.shutdown()
     }
@@ -350,21 +418,16 @@ class ConduitDownloadManagementTest {
   }
 
   @Test
-  fun retryAllFailedAndPostFinalizeSafCopyCallbackWork() = runBlocking {
-    val copiedFlag = AtomicBoolean(false)
-    settingsRepo.update(
-      AppSettings(
-        maxConcurrentDownloads = 1,
-        categorySafTreeUris = mapOf(DownloadCategory.DOCUMENTS to "content://mock/tree/docs")
-      )
-    )
+  fun retryAllFailedAndSingleCopyFlatFinalizationWork() = runBlocking {
+    val scannedFlag = AtomicBoolean(false)
+    settingsRepo.update(AppSettings(maxConcurrentDownloads = 1))
     val engine = createEngine(
-      onCopy = { task, file, treeUri ->
-        assertEquals(DownloadCategory.DOCUMENTS, task.category)
-        assertEquals("content://mock/tree/docs", treeUri)
+      onFinalized = { file, mime ->
         assertTrue(file.exists())
-        copiedFlag.set(true)
-        "content://mock/tree/docs/doc/guide.pdf"
+        assertEquals("guide.pdf", file.name)
+        assertEquals(downloadRoot.canonicalPath, file.parentFile?.canonicalPath)
+        assertEquals("application/pdf", mime)
+        scannedFlag.set(true)
       }
     )
     try {
@@ -379,8 +442,8 @@ class ConduitDownloadManagementTest {
       waitForStatus(id, setOf(DownloadStatus.COMPLETED))
 
       val completed = downloadRepo.getById(id)!!
-      assertTrue(copiedFlag.get())
-      assertEquals("content://mock/tree/docs/doc/guide.pdf", completed.exportedSafUri)
+      assertTrue(scannedFlag.get())
+      assertEquals("guide.pdf", completed.destinationRelativePath)
     } finally {
       engine.shutdown()
     }
@@ -430,42 +493,36 @@ class ConduitDownloadManagementTest {
   }
 
   @Test
-  fun settingsRepository_persistsAllPhase4PreferencesAndSafTreeUris() = runBlocking {
+  fun settingsRepository_persistsDownloadPreferencesWithoutSafKeys() = runBlocking {
     val expected = AppSettings(
       globalMaxChunkRequests = 14,
-      globalSpeedLimitKbps = 4096,
+      globalSpeedLimitKbps = 0,
       duplicatePolicy = DuplicatePolicy.AUTO_SKIP,
       duplicateUseContentHash = false,
       priorityAgingMinutes = 25,
-      queuePaused = true,
-      categorySafTreeUris = mapOf(
-        DownloadCategory.VIDEO to "content://com.android.externalstorage/tree/video",
-        DownloadCategory.ARCHIVES to "content://com.android.externalstorage/tree/archives"
-      )
+      queuePaused = true
     )
     settingsRepo.update(expected)
     val loaded = settingsRepo.settings.first()
     assertEquals(14, loaded.globalMaxChunkRequests)
-    assertEquals(4096, loaded.globalSpeedLimitKbps)
+    assertEquals(0, loaded.globalSpeedLimitKbps)
     assertEquals(DuplicatePolicy.AUTO_SKIP, loaded.duplicatePolicy)
     assertFalse(loaded.duplicateUseContentHash)
     assertEquals(25, loaded.priorityAgingMinutes)
     assertTrue(loaded.queuePaused)
-    assertEquals(expected.categorySafTreeUris, loaded.categorySafTreeUris)
   }
 
   @Test
-  fun manifest_declaresFileProviderAndZeroBroadStoragePermissions() {
+  fun manifest_declaresAllFilesAccessAndFileProvider() {
     val pm = context.packageManager
     val pkgInfo = pm.getPackageInfo(
       context.packageName,
       PackageManager.GET_PERMISSIONS or PackageManager.GET_PROVIDERS
     )
     val permissions = pkgInfo.requestedPermissions?.toSet().orEmpty()
-    assertFalse(permissions.contains("android.permission.READ_EXTERNAL_STORAGE"))
+    assertTrue(permissions.contains("android.permission.MANAGE_EXTERNAL_STORAGE"))
     assertFalse(permissions.contains("android.permission.READ_MEDIA_IMAGES"))
     assertFalse(permissions.contains("android.permission.READ_MEDIA_VIDEO"))
-    assertFalse(permissions.contains("android.permission.MANAGE_EXTERNAL_STORAGE"))
 
     val expectedAuthority = "${context.packageName}.fileprovider"
     val provider = pkgInfo.providers?.firstOrNull { it.authority == expectedAuthority }

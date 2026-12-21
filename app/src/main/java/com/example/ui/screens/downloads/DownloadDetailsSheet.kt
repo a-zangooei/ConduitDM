@@ -144,10 +144,7 @@ fun DownloadDetailsSheet(
           ConduitKeyValueRow("Telegram Ref", "chat ${task.chatId} · msg ${task.messageId}")
         }
         ConduitKeyValueRow("MIME Type", task.mimeType)
-        ConduitKeyValueRow("Destination", task.destinationRelativePath.ifBlank { task.fileName })
-        if (!task.exportedSafUri.isNullOrBlank()) {
-          ConduitKeyValueRow("SAF Copy", "Copied to custom folder", valueColor = semantic.success)
-        }
+        ConduitKeyValueRow("Destination", "Download/ConduitDM/${task.destinationRelativePath.ifBlank { task.fileName }}")
       }
 
       if (!task.sha256Checksum.isNullOrBlank()) {
@@ -174,20 +171,26 @@ fun DownloadDetailsSheet(
           verticalAlignment = Alignment.CenterVertically
         ) {
           OutlinedTextField(
-            value = speedInput,
-            onValueChange = { speedInput = it },
-            label = { Text("Task cap KB/s (blank = unlimited)") },
+            value = "Unlimited",
+            onValueChange = {},
+            enabled = false,
+            label = { Text("Speed cap unavailable") },
             singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f).testTag("detail_speed_limit_input")
           )
           OutlinedButton(
-            onClick = { onApplySpeedLimit(speedInput.toIntOrNull()?.coerceAtLeast(0) ?: 0) },
+            onClick = {},
+            enabled = false,
             modifier = Modifier.testTag("detail_apply_speed_button")
           ) {
-            Text("Apply")
+            Text("Disabled")
           }
         }
+        Text(
+          text = "Speed caps are unavailable in single-copy TDLib mode because TDLib manages transfer streaming natively.",
+          style = MaterialTheme.typography.bodySmall,
+          color = semantic.mutedText
+        )
         val ceiling = maxChunkCeiling.coerceAtLeast(1)
         Text(
           text = "Per-task chunks: ${chunkSlider.toInt()} (max $ceiling)",

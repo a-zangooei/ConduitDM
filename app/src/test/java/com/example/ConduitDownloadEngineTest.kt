@@ -17,6 +17,7 @@ import com.example.domain.model.ResolvedTelegramFile
 import com.example.domain.model.RetryBackoffMode
 import com.example.domain.model.SavedMediaItem
 import com.example.domain.util.ChunkPlanner
+import com.example.engine.TdFileSnapshot
 import com.example.engine.download.ConduitDownloadEngine
 import com.example.engine.download.DynamicConcurrencyController
 import com.example.engine.download.FileFinalizer
@@ -45,10 +46,15 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
-private class FakeTelegramFileGateway : TelegramFileGateway {
+private class FakeTelegramFileGateway(
+  private val tdlibCacheRoot: File
+) : TelegramFileGateway {
   val payloads = ConcurrentHashMap<String, ByteArray>()
   val fileIdToRemote = ConcurrentHashMap<Int, String>()
   val remoteToFileId = ConcurrentHashMap<String, Int>()
+  val cacheFiles = ConcurrentHashMap<String, File>()
+  val downloadedPrefixByRemote = ConcurrentHashMap<String, Long>()
+  val completedByRemote = ConcurrentHashMap<String, Boolean>()
   val downloadOffsets = CopyOnWriteArrayList<Long>()
   val failOffsetOnce = ConcurrentHashMap<Long, AtomicInteger>()
   val failAllWith: AtomicInteger = AtomicInteger(0) // 0 = ok, 1 = network error
@@ -78,11 +84,52 @@ private class FakeTelegramFileGateway : TelegramFileGateway {
     )
   }
 
+  fun preseedCachePrefix(remoteId: String, prefixLength: Long) {
+    val data = payloads[remoteId] ?: error("Missing payload for $remoteId")
+    val safeLen = prefixLength.coerceIn(0L, data.size.toLong()).toInt()
+    tdlibCacheRoot.mkdirs()
+    val file = cacheFiles.getOrPut(remoteId) { File(tdlibCacheRoot, "$remoteId.bin") }
+    java.io.RandomAccessFile(file, "rw").use { raf ->
+      raf.seek(0L)
+      raf.write(data, 0, safeLen)
+    }
+    downloadedPrefixByRemote[remoteId] = safeLen.toLong()
+    completedByRemote[remoteId] = safeLen.toLong() >= data.size.toLong()
+  }
+
   fun rotateEphemeralFileId(remoteId: String): Int {
     val newId = nextFileId.incrementAndGet()
     remoteToFileId[remoteId] = newId
     fileIdToRemote[newId] = remoteId
     return newId
+  }
+
+  private fun writeRangeToCache(remote: String, fileId: Int, offset: Long, limit: Long): TdFileSnapshot {
+    val data = payloads[remote] ?: error("Missing payload for $remote")
+    tdlibCacheRoot.mkdirs()
+    val file = cacheFiles.getOrPut(remote) { File(tdlibCacheRoot, "$remote.bin") }
+    val start = offset.coerceIn(0L, data.size.toLong()).toInt()
+    val end = if (limit <= 0L) data.size else (offset + limit).coerceIn(start.toLong(), data.size.toLong()).toInt()
+    java.io.RandomAccessFile(file, "rw").use { raf ->
+      raf.seek(start.toLong())
+      raf.write(data, start, end - start)
+    }
+    val newPrefix = maxOf(downloadedPrefixByRemote[remote] ?: 0L, end.toLong())
+    downloadedPrefixByRemote[remote] = newPrefix
+    val completed = newPrefix >= data.size.toLong()
+    completedByRemote[remote] = completed
+    return TdFileSnapshot(
+      fileId = fileId,
+      totalSize = data.size.toLong(),
+      path = file.absolutePath,
+      canBeDownloaded = true,
+      canBeDeleted = true,
+      isDownloadingActive = false,
+      isDownloadingCompleted = completed,
+      downloadOffset = 0L,
+      downloadedPrefixSize = newPrefix,
+      downloadedSize = newPrefix
+    )
   }
 
   override suspend fun resolveMessageLink(accountId: Long, link: String): Result<ResolvedTelegramFile> {
@@ -116,13 +163,38 @@ private class FakeTelegramFileGateway : TelegramFileGateway {
     return Result.success(id)
   }
 
-  override suspend fun downloadRange(
+  override suspend fun getFileSnapshot(accountId: Long, fileId: Int): Result<TdFileSnapshot> {
+    val remote = fileIdToRemote[fileId]
+      ?: return Result.failure(IllegalStateException("Unknown fileId=$fileId"))
+    val data = payloads[remote]
+      ?: return Result.failure(IllegalStateException("Missing payload for $remote"))
+    val file = cacheFiles[remote]
+    val dl = downloadedPrefixByRemote[remote] ?: 0L
+    val completed = completedByRemote[remote] ?: false
+    return Result.success(
+      TdFileSnapshot(
+        fileId = fileId,
+        totalSize = data.size.toLong(),
+        path = if (file != null && file.exists()) file.absolutePath else "",
+        canBeDownloaded = true,
+        canBeDeleted = true,
+        isDownloadingActive = false,
+        isDownloadingCompleted = completed,
+        downloadOffset = 0L,
+        downloadedPrefixSize = dl,
+        downloadedSize = dl
+      )
+    )
+  }
+
+  override suspend fun downloadChunk(
     accountId: Long,
     fileId: Int,
     priority: Int,
     offset: Long,
-    limit: Long
-  ): Result<Unit> {
+    limit: Long,
+    ownerId: String
+  ): Result<TdFileSnapshot> {
     onBeforeDownloadRange?.invoke(offset)
     val now = activeDownloadsNow.incrementAndGet()
     peakConcurrentChunks.updateAndGet { maxOf(it, now) }
@@ -137,29 +209,38 @@ private class FakeTelegramFileGateway : TelegramFileGateway {
       if (counter != null && counter.getAndDecrement() > 0) {
         return Result.failure(IllegalStateException("Transient timeout at offset $offset"))
       }
-      return Result.success(Unit)
+      val remote = fileIdToRemote[fileId]
+        ?: return Result.failure(IllegalStateException("Unknown fileId=$fileId"))
+      return Result.success(writeRangeToCache(remote, fileId, offset, limit))
     } finally {
       activeDownloadsNow.decrementAndGet()
     }
   }
+
+  override suspend fun downloadRange(
+    accountId: Long,
+    fileId: Int,
+    priority: Int,
+    offset: Long,
+    limit: Long
+  ): Result<Unit> = downloadChunk(accountId, fileId, priority, offset, limit, "legacy").map { }
 
   override suspend fun readRangePart(
     accountId: Long,
     fileId: Int,
     offset: Long,
     count: Int
-  ): Result<ByteArray> {
-    val remote = fileIdToRemote[fileId]
-      ?: return Result.failure(IllegalStateException("Unknown fileId=$fileId"))
-    val data = payloads[remote]
-      ?: return Result.failure(IllegalStateException("Missing payload for $remote"))
-    val start = offset.toInt().coerceIn(0, data.size)
-    val end = (offset + count).toInt().coerceIn(start, data.size)
-    return Result.success(data.copyOfRange(start, end))
-  }
+  ): Result<ByteArray> = Result.failure(AssertionError("readRangePart must not be called in single-copy engine"))
 
   override suspend fun cancelFileDownload(accountId: Long, fileId: Int): Result<Unit> = Result.success(Unit)
-  override suspend fun deleteCachedFile(accountId: Long, fileId: Int): Result<Unit> = Result.success(Unit)
+  override suspend fun deleteCachedFile(accountId: Long, fileId: Int): Result<Unit> {
+    fileIdToRemote[fileId]?.let { remote ->
+      cacheFiles.remove(remote)?.delete()
+      downloadedPrefixByRemote.remove(remote)
+      completedByRemote.remove(remote)
+    }
+    return Result.success(Unit)
+  }
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -186,7 +267,7 @@ class ConduitDownloadEngineTest {
     historyRepo = DownloadHistoryRepository(db.downloadHistoryDao())
     statsRepo = StatsRepository(db.statsDao())
     settingsRepo = SettingsRepository(db.settingsDao())
-    gateway = FakeTelegramFileGateway()
+    gateway = FakeTelegramFileGateway(File(downloadRoot, ".tdlib/test_acct"))
     availableBytes.set(2L * 1024L * 1024L * 1024L)
   }
 
@@ -411,9 +492,8 @@ class ConduitDownloadEngineTest {
     val payload = deterministicBytes(3 * 256 * 1024, seed = 77)
     val file = gateway.registerFile("restart_file", payload)
     val chunks = ChunkPlanner.planChunks(0L, payload.size.toLong())
-    val partFile = File(downloadRoot, "${file.fileName}.part")
-    // Write chunk 0 to disk as if completed before process death
-    partFile.outputStream().use { it.write(payload, 0, chunks[0].length.toInt()) }
+    // Pre-seed chunk 0 inside TDLib's hidden cache directory as if downloaded before process death
+    gateway.preseedCachePrefix(file.remoteFileId, chunks[0].length)
 
     val taskId = downloadRepo.saveTask(
       com.example.domain.model.DownloadTaskModel(
@@ -430,7 +510,7 @@ class ConduitDownloadEngineTest {
         remoteFileId = file.remoteFileId,
         uniqueFileId = file.uniqueFileId,
         destinationRelativePath = file.fileName,
-        tempRelativePath = partFile.name
+        tempRelativePath = ""
       )
     )
     downloadRepo.replaceChunksForTask(
@@ -644,20 +724,21 @@ class ConduitDownloadEngineTest {
     val peakTotal = AtomicInteger(0)
 
     val slowGateway = object : TelegramFileGateway by gateway {
-      override suspend fun downloadRange(
+      override suspend fun downloadChunk(
         accountId: Long,
         fileId: Int,
         priority: Int,
         offset: Long,
-        limit: Long
-      ): Result<Unit> {
+        limit: Long,
+        ownerId: String
+      ): Result<TdFileSnapshot> {
         val acctNow = concurrentPerAccount.getOrPut(accountId) { AtomicInteger(0) }.incrementAndGet()
         peakPerAccount.getOrPut(accountId) { AtomicInteger(0) }.updateAndGet { maxOf(it, acctNow) }
         val totalNow = activeTotal.incrementAndGet()
         peakTotal.updateAndGet { maxOf(it, totalNow) }
         try {
           delay(45L)
-          return gateway.downloadRange(accountId, fileId, priority, offset, limit)
+          return gateway.downloadChunk(accountId, fileId, priority, offset, limit, ownerId)
         } finally {
           activeTotal.decrementAndGet()
           concurrentPerAccount[accountId]?.decrementAndGet()
@@ -669,9 +750,17 @@ class ConduitDownloadEngineTest {
         fileId: Int,
         priority: Int,
         offset: Long,
+        limit: Long
+      ): Result<Unit> = downloadChunk(accountId, fileId, priority, offset, limit, "legacy").map { }
+
+      override suspend fun downloadRange(
+        accountId: Long,
+        fileId: Int,
+        priority: Int,
+        offset: Long,
         limit: Long,
         ownerId: String
-      ): Result<Unit> = downloadRange(accountId, fileId, priority, offset, limit)
+      ): Result<Unit> = downloadChunk(accountId, fileId, priority, offset, limit, ownerId).map { }
     }
 
     val engine = ConduitDownloadEngine(

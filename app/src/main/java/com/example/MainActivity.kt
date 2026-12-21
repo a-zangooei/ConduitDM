@@ -24,8 +24,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,8 +73,11 @@ import com.example.ui.screens.files.FileManagerScreen
 import com.example.ui.screens.logs.LogsScreen
 import com.example.ui.screens.proxies.ProxiesScreen
 import com.example.ui.screens.scheduler.SchedulerScreen
+import com.example.domain.contracts.StorageAccessState
+import com.example.storage.StorageMonitor
 import com.example.ui.screens.settings.SettingsScreen
 import com.example.ui.screens.statistics.StatisticsScreen
+import com.example.ui.screens.storage.StoragePermissionScreen
 import com.example.ui.theme.ConduitTheme
 import com.example.ui.theme.ConduitThemeExtras
 import com.example.ui.viewmodel.AccountsViewModel
@@ -89,11 +94,13 @@ import com.example.ui.viewmodel.StatisticsViewModel
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+  private lateinit var appContainer: AppContainer
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
-    val container = (application as ConduitApplication).container
-    val factory = ConduitViewModelFactory(container)
+    appContainer = (application as ConduitApplication).container
+    val factory = ConduitViewModelFactory(appContainer)
 
     setContent {
       val mainVm: MainViewModel = viewModel(factory = factory)
@@ -104,19 +111,31 @@ class MainActivity : ComponentActivity() {
         accentPreset = settings.accentPreset,
         dynamicColor = settings.dynamicColor
       ) {
-        ConduitAppShell(factory = factory)
+        ConduitAppShell(factory = factory, storageMonitor = appContainer.storageMonitor)
       }
+    }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    if (::appContainer.isInitialized) {
+      appContainer.storageMonitor.refreshAccessState()
     }
   }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ConduitAppShell(factory: ConduitViewModelFactory) {
+private fun ConduitAppShell(
+  factory: ConduitViewModelFactory,
+  storageMonitor: StorageMonitor
+) {
   val navController = rememberNavController()
   val navBackStackEntry by navController.currentBackStackEntryAsState()
   val currentRoute = navBackStackEntry?.destination?.route ?: ConduitRoutes.ROUTE_DASHBOARD
   val currentDestination = ConduitDestination.fromRoute(currentRoute)
+  val isStoragePermissionScreen = currentRoute == ConduitRoutes.ROUTE_STORAGE_PERMISSION
+  val storageState by storageMonitor.accessState.collectAsStateWithLifecycle()
 
   val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
@@ -140,7 +159,11 @@ private fun ConduitAppShell(factory: ConduitViewModelFactory) {
   }
 
   // Handle back press on secondary screens cleanly
-  if (currentDestination != ConduitDestination.DASHBOARD) {
+  if (isStoragePermissionScreen) {
+    BackHandler {
+      navController.popBackStack()
+    }
+  } else if (currentDestination != ConduitDestination.DASHBOARD) {
     BackHandler {
       navController.popBackStack(ConduitRoutes.ROUTE_DASHBOARD, inclusive = false)
     }
@@ -187,7 +210,7 @@ private fun ConduitAppShell(factory: ConduitViewModelFactory) {
               titleContentColor = MaterialTheme.colorScheme.onBackground
             ),
             navigationIcon = {
-              if (!currentDestination.isPrimaryTab && !isExpanded) {
+              if (isStoragePermissionScreen || (!currentDestination.isPrimaryTab && !isExpanded)) {
                 IconButton(
                   onClick = { navController.popBackStack() },
                   modifier = Modifier.testTag("topbar_back_button")
@@ -202,13 +225,21 @@ private fun ConduitAppShell(factory: ConduitViewModelFactory) {
             title = {
               Column {
                 Text(
-                  text = if (currentDestination == ConduitDestination.DASHBOARD) "Conduit DM" else currentDestination.label,
+                  text = when {
+                    isStoragePermissionScreen -> "Storage Access"
+                    currentDestination == ConduitDestination.DASHBOARD -> "Conduit DM"
+                    else -> currentDestination.label
+                  },
                   style = MaterialTheme.typography.headlineSmall,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                  text = currentDestination.subtitle,
+                  text = if (isStoragePermissionScreen) {
+                    "Direct Download/ConduitDM permission"
+                  } else {
+                    currentDestination.subtitle
+                  },
                   style = MaterialTheme.typography.bodySmall,
                   color = ConduitThemeExtras.colors.mutedText,
                   maxLines = 1,
@@ -272,6 +303,56 @@ private fun ConduitAppShell(factory: ConduitViewModelFactory) {
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally
           ) {
+            if (!isStoragePermissionScreen && storageState !is StorageAccessState.Ready) {
+              Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .widthIn(max = 880.dp)
+                  .padding(horizontal = 16.dp, vertical = 8.dp)
+                  .testTag("storage_permission_banner")
+              ) {
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.FolderOpen,
+                    contentDescription = "Storage permission required",
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(20.dp)
+                  )
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = "All Files Access required",
+                      style = MaterialTheme.typography.labelLarge,
+                      color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Text(
+                      text = "Downloads are paused until Download/ConduitDM is writable.",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onErrorContainer,
+                      maxLines = 2,
+                      overflow = TextOverflow.Ellipsis
+                    )
+                  }
+                  Button(
+                    onClick = {
+                      navController.navigate(ConduitRoutes.ROUTE_STORAGE_PERMISSION) {
+                        launchSingleTop = true
+                      }
+                    },
+                    modifier = Modifier.testTag("storage_banner_grant_button")
+                  ) {
+                    Text("Grant")
+                  }
+                }
+              }
+            }
             NavHost(
               navController = navController,
               startDestination = ConduitRoutes.ROUTE_DASHBOARD,
@@ -314,6 +395,24 @@ private fun ConduitAppShell(factory: ConduitViewModelFactory) {
               composable(ConduitRoutes.ROUTE_SETTINGS) {
                 val vm: SettingsViewModel = viewModel(factory = factory)
                 SettingsScreen(viewModel = vm, onMessage = showMessage)
+              }
+              composable(ConduitRoutes.ROUTE_STORAGE_PERMISSION) {
+                StoragePermissionScreen(
+                  accessState = storageState,
+                  onRefresh = {
+                    val refreshed = storageMonitor.refreshAccessState()
+                    if (refreshed is StorageAccessState.Ready) {
+                      showMessage("Storage access ready for Download/ConduitDM.")
+                      navController.popBackStack()
+                    }
+                  },
+                  onOpenSettings = {
+                    navController.navigate(ConduitRoutes.ROUTE_SETTINGS) {
+                      launchSingleTop = true
+                    }
+                  },
+                  onMessage = showMessage
+                )
               }
             }
           }

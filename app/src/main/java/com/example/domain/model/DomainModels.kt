@@ -79,7 +79,8 @@ enum class DownloadHoldReason(val storageKey: String, val label: String) {
   DAILY_LIMIT("DAILY_LIMIT", "Daily transfer limit"),
   SCHEDULE_WINDOW("SCHEDULE_WINDOW", "Outside schedule window"),
   CONDITION("CONDITION", "Connectivity / condition unmet"),
-  PROXY_FAILOVER("PROXY_FAILOVER", "Proxy failover");
+  PROXY_FAILOVER("PROXY_FAILOVER", "Proxy failover"),
+  STORAGE_PERMISSION("STORAGE_PERMISSION", "Storage permission required");
 
   companion object {
     fun encodeSet(reasons: Set<DownloadHoldReason>): String =
@@ -294,7 +295,6 @@ data class AppSettings(
   val duplicateUseContentHash: Boolean = true,
   val priorityAgingMinutes: Int = 15,
   val queuePaused: Boolean = false,
-  val categorySafTreeUris: Map<DownloadCategory, String> = emptyMap(),
   val tunnelIpv6Enabled: Boolean = true,
   val tunnelPrimaryDns: String = "1.1.1.1",
   val tunnelFallbackDns: String = "8.8.8.8",

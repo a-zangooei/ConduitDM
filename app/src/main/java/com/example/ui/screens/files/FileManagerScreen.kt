@@ -100,22 +100,8 @@ fun FileManagerScreen(
   var filterMode by remember { mutableStateOf(FileFilterMode.ALL) }
   var selectedCategory by remember { mutableStateOf<DownloadCategory?>(null) }
   var pendingDelete by remember { mutableStateOf<ManagedFileInfo?>(null) }
-  var pendingSafExport by remember { mutableStateOf<ManagedFileInfo?>(null) }
   var showCleanConfirm by remember { mutableStateOf(false) }
   var detailFile by remember { mutableStateOf<ManagedFileInfo?>(null) }
-
-  val createDocumentLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.CreateDocument("*/*")
-  ) { uri ->
-    val target = pendingSafExport
-    pendingSafExport = null
-    if (uri != null && target != null) {
-      viewModel.copyFileToUri(context, target, uri) { result ->
-        result.onSuccess { onMessage(it) }
-          .onFailure { onMessage(it.message ?: "Export failed") }
-      }
-    }
-  }
 
   val partialCount = remember(files) { files.count { it.isPartial || it.extension == "part" } }
 
@@ -304,7 +290,7 @@ fun FileManagerScreen(
           icon = Icons.Filled.Folder,
           title = if (files.isEmpty()) "Directory is empty" else "No matching files",
           description = if (files.isEmpty()) {
-            "Files downloaded into Conduit DM's category folders will appear here with Open, Share, Export, and Delete controls."
+            "Files downloaded directly into Download/ConduitDM/ (plus any legacy saved downloads) appear here with Open, Share, and Delete controls."
           } else {
             "Try adjusting your search query or category filter."
           },
@@ -387,23 +373,6 @@ fun FileManagerScreen(
                 modifier = Modifier.testTag("file_share_${file.name}")
               ) {
                 Icon(Icons.Filled.Share, contentDescription = "Share file")
-              }
-              IconButton(
-                onClick = {
-                  viewModel.exportFile(context, file) { outcome ->
-                    when (outcome) {
-                      is ExportOutcome.Exported -> onMessage("Exported to ${outcome.displayPath}")
-                      ExportOutcome.RequiresDocumentPicker -> {
-                        pendingSafExport = file
-                        createDocumentLauncher.launch(file.name)
-                      }
-                      is ExportOutcome.Failed -> onMessage(outcome.reason)
-                    }
-                  }
-                },
-                modifier = Modifier.testTag("file_export_${file.name}")
-              ) {
-                Icon(Icons.Filled.FileUpload, contentDescription = "Export file to Downloads")
               }
             }
             IconButton(
@@ -492,8 +461,8 @@ fun FileManagerScreen(
 
   if (showCleanConfirm) {
     ConfirmActionDialog(
-      title = "Clean orphaned .part files?",
-      message = "Removes incomplete temporary files that are NOT linked to any queued, active, or paused download task. Resumable tasks are protected.",
+      title = "Clean orphaned legacy .part files?",
+      message = "Removes unused legacy .part files that are NOT linked to any queued, active, or paused task. TDLib's hidden .tdlib/ cache is never touched.",
       confirmLabel = "Clean Up",
       onConfirm = {
         showCleanConfirm = false

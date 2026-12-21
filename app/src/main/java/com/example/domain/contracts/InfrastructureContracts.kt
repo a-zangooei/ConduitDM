@@ -4,7 +4,32 @@ import com.example.domain.model.ManagedFileInfo
 import com.example.domain.model.StorageSnapshot
 
 /**
- * Abstraction over app-scoped filesystem operations and StatFs capacity queries.
+ * Real-time readiness state for Conduit DM's direct public Download/ConduitDM storage root.
+ * No silent fallback to app-private filesDir/getExternalFilesDir is permitted.
+ */
+sealed interface StorageAccessState {
+  data class Ready(
+    val rootPath: String,
+    val totalBytes: Long = 0L,
+    val availableBytes: Long = 0L,
+    val isLegacyApi29Path: Boolean = false
+  ) : StorageAccessState
+
+  data class PermissionRequired(
+    val apiLevel: Int,
+    val reason: String,
+    val requiresAllFilesSettings: Boolean,
+    val requiresRuntimeLegacyWrite: Boolean
+  ) : StorageAccessState
+
+  data class Error(
+    val message: String,
+    val rootPath: String = ""
+  ) : StorageAccessState
+}
+
+/**
+ * Abstraction over public Download/ConduitDM filesystem operations and StatFs capacity queries.
  */
 interface StorageProvider {
   suspend fun readSnapshot(): StorageSnapshot

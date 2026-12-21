@@ -134,11 +134,14 @@ private class SimulatedProxyEnvironment : ProxyEngine, ProxyRouteActivator {
 }
 
 private class FakeFailoverDownloadGateway(
-  private val simEnv: SimulatedProxyEnvironment
+  private val simEnv: SimulatedProxyEnvironment,
+  private val tdlibCacheRoot: File
 ) : TelegramFileGateway {
   val payloads = ConcurrentHashMap<String, ByteArray>()
   val fileIdToRemote = ConcurrentHashMap<Int, String>()
   val remoteToFileId = ConcurrentHashMap<String, Int>()
+  val cacheFiles = ConcurrentHashMap<Int, File>()
+  val downloadedPrefix = ConcurrentHashMap<Int, Long>()
   val downloadOffsets = CopyOnWriteArrayList<Long>()
   val offsetProxyRouteLog = CopyOnWriteArrayList<Pair<Long, Long?>>()
   val failOffsetWhileOnProxyId = ConcurrentHashMap<Pair<Long, Long>, String>()
@@ -176,13 +179,35 @@ private class FakeFailoverDownloadGateway(
     remoteToFileId[remoteFileId]?.let { Result.success(it) }
       ?: Result.failure(IllegalStateException("Missing remote file"))
 
-  override suspend fun downloadRange(
+  override suspend fun getFileSnapshot(accountId: Long, fileId: Int): Result<com.example.engine.TdFileSnapshot> {
+    val remote = fileIdToRemote[fileId] ?: return Result.failure(IllegalStateException("Unknown fileId"))
+    val data = payloads[remote] ?: return Result.failure(IllegalStateException("Missing payload"))
+    val file = cacheFiles[fileId]
+    val dl = downloadedPrefix[fileId] ?: 0L
+    return Result.success(
+      com.example.engine.TdFileSnapshot(
+        fileId = fileId,
+        totalSize = data.size.toLong(),
+        path = if (file != null && file.exists()) file.absolutePath else "",
+        canBeDownloaded = true,
+        canBeDeleted = true,
+        isDownloadingActive = false,
+        isDownloadingCompleted = dl >= data.size.toLong(),
+        downloadOffset = 0L,
+        downloadedPrefixSize = dl,
+        downloadedSize = dl
+      )
+    )
+  }
+
+  override suspend fun downloadChunk(
     accountId: Long,
     fileId: Int,
     priority: Int,
     offset: Long,
-    limit: Long
-  ): Result<Unit> {
+    limit: Long,
+    ownerId: String
+  ): Result<com.example.engine.TdFileSnapshot> {
     if (offset == waitChunk0BeforeOffset.get()) {
       var waited = 0
       while (!chunk0CompletedOnDisk.get() && waited < 100) {
@@ -208,22 +233,56 @@ private class FakeFailoverDownloadGateway(
     }
     downloadOffsets.add(offset)
     offsetProxyRouteLog.add(offset to routeId)
-    return Result.success(Unit)
-  }
-
-  override suspend fun readRangePart(accountId: Long, fileId: Int, offset: Long, count: Int): Result<ByteArray> {
     val remote = fileIdToRemote[fileId] ?: return Result.failure(IllegalStateException("Unknown fileId"))
     val data = payloads[remote] ?: return Result.failure(IllegalStateException("Missing payload"))
-    val start = offset.toInt().coerceIn(0, data.size)
-    val end = (offset + count).toInt().coerceIn(start, data.size)
+    val file = cacheFiles.getOrPut(fileId) {
+      tdlibCacheRoot.mkdirs()
+      File(tdlibCacheRoot, "$remote.bin")
+    }
+    val start = offset.coerceIn(0L, data.size.toLong()).toInt()
+    val end = if (limit <= 0L) data.size else (offset + limit).coerceIn(start.toLong(), data.size.toLong()).toInt()
+    java.io.RandomAccessFile(file, "rw").use { raf ->
+      raf.seek(start.toLong())
+      raf.write(data, start, end - start)
+    }
+    val newPrefix = maxOf(downloadedPrefix[fileId] ?: 0L, end.toLong())
+    downloadedPrefix[fileId] = newPrefix
     if (end >= 262144 && start < 262144) {
       chunk0CompletedOnDisk.set(true)
     }
-    return Result.success(data.copyOfRange(start, end))
+    return Result.success(
+      com.example.engine.TdFileSnapshot(
+        fileId = fileId,
+        totalSize = data.size.toLong(),
+        path = file.absolutePath,
+        canBeDownloaded = true,
+        canBeDeleted = true,
+        isDownloadingActive = false,
+        isDownloadingCompleted = newPrefix >= data.size.toLong(),
+        downloadOffset = 0L,
+        downloadedPrefixSize = newPrefix,
+        downloadedSize = newPrefix
+      )
+    )
   }
 
+  override suspend fun downloadRange(
+    accountId: Long,
+    fileId: Int,
+    priority: Int,
+    offset: Long,
+    limit: Long
+  ): Result<Unit> = downloadChunk(accountId, fileId, priority, offset, limit, "legacy").map { }
+
+  override suspend fun readRangePart(accountId: Long, fileId: Int, offset: Long, count: Int): Result<ByteArray> =
+    Result.failure(AssertionError("readRangePart must not be called in single-copy engine"))
+
   override suspend fun cancelFileDownload(accountId: Long, fileId: Int): Result<Unit> = Result.success(Unit)
-  override suspend fun deleteCachedFile(accountId: Long, fileId: Int): Result<Unit> = Result.success(Unit)
+  override suspend fun deleteCachedFile(accountId: Long, fileId: Int): Result<Unit> {
+    cacheFiles.remove(fileId)?.delete()
+    downloadedPrefix.remove(fileId)
+    return Result.success(Unit)
+  }
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -754,7 +813,7 @@ class ConduitProxyFailoverTest {
 
     val payload = deterministicBytes(512 * 1024, seed = 42) // 2 x 256 KiB aligned chunks (0L & 262144L)
     val expectedSha = sha256(payload)
-    val gateway = FakeFailoverDownloadGateway(simEnv)
+    val gateway = FakeFailoverDownloadGateway(simEnv, File(downloadRoot, ".tdlib/failover_test"))
     val file = gateway.registerFile("failover_bundle", payload)
 
     // Fail chunk 1 (offset 262144L) while routed over Proxy Alpha after Chunk 0 writes cleanly
