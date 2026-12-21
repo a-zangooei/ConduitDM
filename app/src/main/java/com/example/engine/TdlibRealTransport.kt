@@ -161,10 +161,30 @@ class TdlibRealTransport(
         )
       }
       is TdApi.AuthorizationStateWaitEmailAddress -> {
-        onEvent(TelegramSessionEvent.WaitEmail("Telegram requested email verification for this account."))
+        onEvent(
+          TelegramSessionEvent.WaitEmailAddress(
+            allowAppleId = state.allowAppleId,
+            allowGoogleId = state.allowGoogleId
+          )
+        )
       }
       is TdApi.AuthorizationStateWaitEmailCode -> {
-        onEvent(TelegramSessionEvent.WaitEmail("Telegram sent a verification code to your email address."))
+        val codeInfo = state.codeInfo
+        val (canReset, resetInSec) = when (val reset = state.emailAddressResetState) {
+          is TdApi.EmailAddressResetStateAvailable -> true to reset.waitPeriod.coerceAtLeast(0)
+          is TdApi.EmailAddressResetStatePending -> false to reset.resetIn.coerceAtLeast(0)
+          else -> false to 0
+        }
+        onEvent(
+          TelegramSessionEvent.WaitEmailCode(
+            emailPattern = codeInfo?.emailAddressPattern.orEmpty(),
+            codeLength = (codeInfo?.length ?: 6).coerceIn(4, 12),
+            resetAvailableInSeconds = resetInSec,
+            canResetEmail = canReset,
+            allowAppleId = state.allowAppleId,
+            allowGoogleId = state.allowGoogleId
+          )
+        )
       }
       is TdApi.AuthorizationStateReady -> {
         // Profile fetch is triggered by TdlibEngineManager on IO after Ready.
@@ -251,6 +271,22 @@ class TdlibRealTransport(
 
   override suspend fun checkPassword(password: String): Result<Unit> =
     sendUnit(TdApi.CheckAuthenticationPassword(password))
+
+  override suspend fun setAuthenticationEmailAddress(email: String): Result<Unit> =
+    sendUnit(TdApi.SetAuthenticationEmailAddress(email.trim()))
+
+  override suspend fun checkEmailCode(code: String): Result<Unit> =
+    sendUnit(
+      TdApi.CheckAuthenticationEmailCode(
+        TdApi.EmailAddressAuthenticationCode(code.trim())
+      )
+    )
+
+  override suspend fun resendEmailCode(): Result<Unit> =
+    sendUnit(TdApi.ResendAuthenticationCode(null))
+
+  override suspend fun resetEmailAddress(): Result<Unit> =
+    sendUnit(TdApi.ResetAuthenticationEmailAddress())
 
   override suspend fun requestQrCode(): Result<Unit> =
     sendUnit(TdApi.RequestQrCodeAuthentication(LongArray(0)))
@@ -450,6 +486,13 @@ class TdlibRealTransport(
 
   override suspend fun removeProxy(proxyId: Int): Result<Unit> =
     sendUnit(TdApi.RemoveProxy(proxyId))
+
+  override suspend fun testNetwork(): Result<Long> {
+    val startNanos = System.nanoTime()
+    return sendUnit(TdApi.TestNetwork()).map {
+      ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(1L)
+    }
+  }
 
   private fun buildTdProxy(
     protocol: com.example.domain.model.ProxyProtocol,

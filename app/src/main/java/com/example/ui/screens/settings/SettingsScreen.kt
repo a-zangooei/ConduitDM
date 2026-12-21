@@ -283,6 +283,28 @@ fun SettingsScreen(
         )
 
         Spacer(modifier = Modifier.height(6.dp))
+        val perAcctLabel = if (settings.maxConcurrentDownloadsPerAccount <= 0) {
+          "Unlimited"
+        } else {
+          "${settings.maxConcurrentDownloadsPerAccount}"
+        }
+        Text("Max concurrent downloads per account: $perAcctLabel", style = MaterialTheme.typography.titleSmall)
+        Text(
+          "Caps active downloads per Telegram account so other accounts can continue without head-of-line blocking.",
+          style = MaterialTheme.typography.bodySmall,
+          color = semantic.mutedText
+        )
+        Slider(
+          value = settings.maxConcurrentDownloadsPerAccount.coerceIn(0, 6).toFloat(),
+          onValueChange = { value ->
+            viewModel.updateSettings { it.copy(maxConcurrentDownloadsPerAccount = value.toInt()) }
+          },
+          valueRange = 0f..6f,
+          steps = 5,
+          modifier = Modifier.testTag("settings_max_per_account_slider")
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
         Text("Global concurrent chunk requests: ${settings.globalMaxChunkRequests}", style = MaterialTheme.typography.titleSmall)
         Text(
           "Caps total in-flight TDLib chunk reads across all active files.",
@@ -819,7 +841,7 @@ fun SettingsScreen(
           ConduitKeyValueRow("Version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
           ConduitKeyValueRow(
             "Room Database",
-            if (dbReady) "OPEN (v9)" else "CHECK",
+            if (dbReady) "OPEN (v10)" else "CHECK",
             valueColor = if (dbReady) semantic.success else semantic.danger
           )
           ConduitKeyValueRow(

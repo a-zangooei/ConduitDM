@@ -62,6 +62,9 @@ enum class AuthFailureKind(val label: String) {
   INVALID_PASSWORD("Wrong 2FA Password"),
   RATE_LIMITED("Rate Limited"),
   INVALID_PHONE("Invalid Phone Number"),
+  INVALID_EMAIL("Invalid Email Address"),
+  EMAIL_NOT_ALLOWED("Email Not Allowed"),
+  EMAIL_UNCONFIRMED("Email Unconfirmed"),
   INVALID_API_CREDENTIALS("Invalid API Credentials"),
   NETWORK("Network Error"),
   OTHER("Authentication Error")
@@ -103,7 +106,18 @@ sealed interface TelegramAuthStep {
     val hasRecoveryEmail: Boolean = false,
     val recoveryEmailPattern: String = ""
   ) : TelegramAuthStep
-  data class WaitEmail(val reason: String) : TelegramAuthStep
+  data class WaitEmailAddress(
+    val allowAppleId: Boolean = false,
+    val allowGoogleId: Boolean = false
+  ) : TelegramAuthStep
+  data class WaitEmailCode(
+    val emailPattern: String,
+    val codeLength: Int = 6,
+    val resetAvailableInSeconds: Int = 0,
+    val canResetEmail: Boolean = false,
+    val allowAppleId: Boolean = false,
+    val allowGoogleId: Boolean = false
+  ) : TelegramAuthStep
   data class Authorized(val profile: TelegramUserProfile) : TelegramAuthStep
   data object LoggingOut : TelegramAuthStep
   data object Closed : TelegramAuthStep

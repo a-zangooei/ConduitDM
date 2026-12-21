@@ -250,6 +250,54 @@ class TdlibEngineManager(
     }
   }
 
+  override suspend fun submitEmailAddress(accountId: Long, email: String): Result<Unit> {
+    val cleanEmail = email.trim()
+    if (!EMAIL_ADDRESS_REGEX.matches(cleanEmail)) {
+      val info = AuthErrorInfo(AuthFailureKind.INVALID_EMAIL, "Enter a valid email address.")
+      updateSession(accountId) { TelegramSessionReducer.reduce(it, TelegramSessionEvent.Error(info)) }
+      return Result.failure(IllegalArgumentException(info.message))
+    }
+    val transport = transports[accountId]
+      ?: return Result.failure(IllegalStateException("Start connection before submitting an email address."))
+    updateSession(accountId) { it.copy(isBusy = true, activeError = null) }
+    return transport.setAuthenticationEmailAddress(cleanEmail).onFailure { err ->
+      reportTransportFailure(accountId, err)
+    }
+  }
+
+  override suspend fun submitEmailCode(accountId: Long, code: String): Result<Unit> {
+    val cleanCode = code.trim()
+    if (cleanCode.length < 4) {
+      val info = AuthErrorInfo(AuthFailureKind.INVALID_CODE, "Enter the verification code sent to your email.")
+      updateSession(accountId) { TelegramSessionReducer.reduce(it, TelegramSessionEvent.Error(info)) }
+      return Result.failure(IllegalArgumentException(info.message))
+    }
+    val transport = transports[accountId]
+      ?: return Result.failure(IllegalStateException("Start connection before verifying the email code."))
+    updateSession(accountId) { it.copy(isBusy = true, activeError = null) }
+    return transport.checkEmailCode(cleanCode).onFailure { err ->
+      reportTransportFailure(accountId, err)
+    }
+  }
+
+  override suspend fun resendEmailCode(accountId: Long): Result<Unit> {
+    val transport = transports[accountId]
+      ?: return Result.failure(IllegalStateException("Session is not active."))
+    updateSession(accountId) { it.copy(isBusy = true, activeError = null) }
+    return transport.resendEmailCode().onFailure { err ->
+      reportTransportFailure(accountId, err)
+    }
+  }
+
+  override suspend fun resetEmailAddress(accountId: Long): Result<Unit> {
+    val transport = transports[accountId]
+      ?: return Result.failure(IllegalStateException("Session is not active."))
+    updateSession(accountId) { it.copy(isBusy = true, activeError = null) }
+    return transport.resetEmailAddress().onFailure { err ->
+      reportTransportFailure(accountId, err)
+    }
+  }
+
   override suspend fun requestQrAuthentication(accountId: Long): Result<Unit> {
     val transport = transports[accountId]
       ?: return Result.failure(IllegalStateException("Start connection before requesting QR login."))
@@ -438,6 +486,37 @@ class TdlibEngineManager(
 
   fun hasAnyTransport(): Boolean = transports.isNotEmpty()
 
+  fun hasActiveNetworkCapableTransport(): Boolean {
+    if (transports.isEmpty()) return false
+    val snapshots = _sessions.value
+    return transports.keys.any { accountId ->
+      val snap = snapshots[accountId]
+      snap != null &&
+        snap.connectionState != TelegramConnectionState.INITIALIZING &&
+        snap.connectionState != TelegramConnectionState.DISCONNECTED &&
+        snap.connectionState != TelegramConnectionState.FAILED
+    }
+  }
+
+  /**
+   * Executes a real TDLib `TestNetwork` round-trip over the active network route (which goes
+   * through ConduitVpnService TUN when TDLib proxies are disabled). Never trusts transport existence alone.
+   */
+  suspend fun verifyActiveTelegramConnectivity(timeoutMs: Int = 4500): Result<Long> {
+    val snapshots = _sessions.value
+    val preferredEntry = transports.entries.firstOrNull { (id, _) ->
+      snapshots[id]?.connectionState == TelegramConnectionState.CONNECTED
+    } ?: transports.entries.firstOrNull { (id, _) ->
+      val state = snapshots[id]?.connectionState
+      state != null && state != TelegramConnectionState.INITIALIZING && state != TelegramConnectionState.DISCONNECTED
+    } ?: return Result.failure(IllegalStateException("No initialized TDLib transport available."))
+
+    val res = kotlinx.coroutines.withTimeoutOrNull(timeoutMs.toLong().coerceAtLeast(500L)) {
+      preferredEntry.value.testNetwork()
+    }
+    return res ?: Result.failure(java.net.SocketTimeoutException("TDLib TestNetwork timed out after ${timeoutMs} ms"))
+  }
+
   suspend fun testTelegramProxy(
     protocol: com.example.domain.model.ProxyProtocol,
     host: String,
@@ -514,4 +593,8 @@ class TdlibEngineManager(
 
   private fun sanitizeDirName(raw: String): String =
     raw.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "session_default" }
+
+  companion object {
+    private val EMAIL_ADDRESS_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
+  }
 }

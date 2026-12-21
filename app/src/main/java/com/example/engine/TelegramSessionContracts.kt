@@ -33,7 +33,18 @@ sealed interface TelegramSessionEvent {
     val hasRecoveryEmail: Boolean,
     val recoveryEmailPattern: String
   ) : TelegramSessionEvent
-  data class WaitEmail(val reason: String) : TelegramSessionEvent
+  data class WaitEmailAddress(
+    val allowAppleId: Boolean = false,
+    val allowGoogleId: Boolean = false
+  ) : TelegramSessionEvent
+  data class WaitEmailCode(
+    val emailPattern: String,
+    val codeLength: Int = 6,
+    val resetAvailableInSeconds: Int = 0,
+    val canResetEmail: Boolean = false,
+    val allowAppleId: Boolean = false,
+    val allowGoogleId: Boolean = false
+  ) : TelegramSessionEvent
   data class Authorized(val profile: TelegramUserProfile) : TelegramSessionEvent
   data object LoggingOut : TelegramSessionEvent
   data object Closed : TelegramSessionEvent
@@ -101,9 +112,27 @@ object TelegramSessionReducer {
         isBusy = false,
         lastUpdatedMillis = nowMillis
       )
-      is TelegramSessionEvent.WaitEmail -> current.copy(
+      is TelegramSessionEvent.WaitEmailAddress -> current.copy(
         connectionState = TelegramConnectionState.WAITING_FOR_AUTH,
-        authStep = TelegramAuthStep.WaitEmail(event.reason),
+        authStep = TelegramAuthStep.WaitEmailAddress(
+          allowAppleId = event.allowAppleId,
+          allowGoogleId = event.allowGoogleId
+        ),
+        activeError = null,
+        isBusy = false,
+        lastUpdatedMillis = nowMillis
+      )
+      is TelegramSessionEvent.WaitEmailCode -> current.copy(
+        connectionState = TelegramConnectionState.WAITING_FOR_AUTH,
+        authStep = TelegramAuthStep.WaitEmailCode(
+          emailPattern = event.emailPattern,
+          codeLength = event.codeLength,
+          resetAvailableInSeconds = event.resetAvailableInSeconds,
+          canResetEmail = event.canResetEmail,
+          allowAppleId = event.allowAppleId,
+          allowGoogleId = event.allowGoogleId
+        ),
+        activeError = null,
         isBusy = false,
         lastUpdatedMillis = nowMillis
       )
@@ -164,7 +193,8 @@ object TelegramSessionReducer {
     is TelegramAuthStep.WaitCode -> AccountAuthState.CODE_REQUIRED
     is TelegramAuthStep.WaitQrCode -> AccountAuthState.QR_WAITING
     is TelegramAuthStep.WaitPassword -> AccountAuthState.PASSWORD_REQUIRED
-    is TelegramAuthStep.WaitEmail -> AccountAuthState.CODE_REQUIRED
+    is TelegramAuthStep.WaitEmailAddress,
+    is TelegramAuthStep.WaitEmailCode -> AccountAuthState.CODE_REQUIRED
     is TelegramAuthStep.Authorized -> AccountAuthState.AUTHORIZED
     TelegramAuthStep.LoggingOut, TelegramAuthStep.Closed -> AccountAuthState.LOGGED_OUT
     is TelegramAuthStep.Failed -> AccountAuthState.ERROR
@@ -189,6 +219,13 @@ interface TelegramSessionTransport {
   suspend fun checkCode(code: String): Result<Unit>
   suspend fun resendCode(): Result<Unit>
   suspend fun checkPassword(password: String): Result<Unit>
+  suspend fun setAuthenticationEmailAddress(email: String): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Email address authentication is not supported by this transport."))
+  suspend fun checkEmailCode(code: String): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Email code verification is not supported by this transport."))
+  suspend fun resendEmailCode(): Result<Unit> = resendCode()
+  suspend fun resetEmailAddress(): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Resetting authentication email is not supported by this transport."))
   suspend fun requestQrCode(): Result<Unit>
   suspend fun fetchCurrentUser(): Result<TelegramUserProfile>
   suspend fun reconnectNetwork(): Result<Unit>
@@ -268,6 +305,9 @@ interface TelegramSessionTransport {
   suspend fun disableProxy(): Result<Unit> = Result.success(Unit)
 
   suspend fun removeProxy(proxyId: Int): Result<Unit> = Result.success(Unit)
+
+  suspend fun testNetwork(): Result<Long> =
+    Result.failure(UnsupportedOperationException("TDLib TestNetwork not supported by this transport."))
 }
 
 internal fun parseTdlibError(code: Int, message: String?): AuthErrorInfo =

@@ -67,6 +67,7 @@ data class DownloadTaskEntity(
   val destinationRelativePath: String,
   val sha256Checksum: String?,
   val failureReason: String?,
+  val policyHoldReasons: String = "",
   val chatId: Long? = null,
   val messageId: Long? = null,
   val telegramFileId: Int? = null,

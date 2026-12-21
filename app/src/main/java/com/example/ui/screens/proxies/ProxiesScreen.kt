@@ -78,6 +78,7 @@ import com.example.domain.model.ProxyProfileModel
 import com.example.domain.model.ProxySelectionStrategy
 import com.example.domain.model.ProxySourceType
 import com.example.domain.model.TunnelState
+import com.example.domain.model.TunnelVerificationStatus
 import com.example.domain.util.Formatters
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EmptyStatePanel
@@ -272,6 +273,11 @@ fun ProxiesScreen(
           item {
             TunnelLiveBanner(
               tunnelState = tunnelState,
+              verificationStatus = if (failoverState.activeCategory == ProxyCategory.TUNNEL) {
+                failoverState.verificationStatus
+              } else {
+                TunnelVerificationStatus.UNVERIFIED
+              },
               readinessPhase = tunnelReadiness.phaseLabel,
               ipv6Enabled = settings.tunnelIpv6Enabled,
               dnsSummary = listOf(settings.tunnelPrimaryDns, settings.tunnelFallbackDns)
@@ -382,6 +388,7 @@ fun ProxiesScreen(
               isActiveRoute = failoverState.activeProxyId == proxy.id,
               isTunnelConnected = isConnectedHere,
               isTunnelStarting = isStartingHere,
+              verificationStatus = if (failoverState.activeProxyId == proxy.id) failoverState.verificationStatus else null,
               onTest = { viewModel.testProxy(proxy) },
               onToggle = { enabled -> viewModel.toggleEnabled(proxy, enabled, onMessage) },
               onStartTunnel = { requestTunnelStart(proxy) },
@@ -564,9 +571,23 @@ private fun IntelligentFailoverBanner(
       ) {
         StatusPill(text = failoverState.phase.label.uppercase(), tone = tone, showDot = true)
         if (failoverState.activeProxyId != null) {
+          val verifyTone = when {
+            failoverState.telegramVerified -> PillTone.SUCCESS
+            failoverState.verificationStatus == TunnelVerificationStatus.TELEGRAM_UNREACHABLE ||
+              failoverState.verificationStatus == TunnelVerificationStatus.TIMED_OUT ||
+              failoverState.verificationStatus == TunnelVerificationStatus.FAILED -> PillTone.DANGER
+            else -> PillTone.WARNING
+          }
+          val verifyText = when {
+            failoverState.activeCategory == ProxyCategory.TUNNEL ->
+              failoverState.verificationStatus.label.uppercase()
+            failoverState.telegramVerified -> "TG OK"
+            failoverState.reachabilityOk -> "PROXY ONLY"
+            else -> "UNVERIFIED"
+          }
           StatusPill(
-            text = if (failoverState.telegramVerified) "TG OK" else if (failoverState.reachabilityOk) "PROXY ONLY" else "UNVERIFIED",
-            tone = if (failoverState.telegramVerified) PillTone.SUCCESS else PillTone.WARNING
+            text = verifyText,
+            tone = verifyTone
           )
         }
       }
@@ -627,6 +648,7 @@ private fun IntelligentFailoverBanner(
 @Composable
 private fun TunnelLiveBanner(
   tunnelState: TunnelState,
+  verificationStatus: TunnelVerificationStatus,
   readinessPhase: String,
   ipv6Enabled: Boolean,
   dnsSummary: String,
@@ -641,12 +663,24 @@ private fun TunnelLiveBanner(
       verticalAlignment = Alignment.CenterVertically
     ) {
       val (badge, tone) = when (tunnelState) {
-        is TunnelState.Connected -> "TUNNEL CONNECTED" to PillTone.SUCCESS
-        is TunnelState.Starting -> "CONNECTING…" to PillTone.PRIMARY
+        is TunnelState.Connected -> when (verificationStatus) {
+          TunnelVerificationStatus.VERIFIED -> "TUNNEL · TG VERIFIED" to PillTone.SUCCESS
+          TunnelVerificationStatus.TUNNEL_CONNECTED_VERIFYING -> "TUNNEL · VERIFYING TG…" to PillTone.WARNING
+          TunnelVerificationStatus.TELEGRAM_UNREACHABLE -> "TUNNEL · TG UNREACHABLE" to PillTone.DANGER
+          TunnelVerificationStatus.TIMED_OUT -> "TUNNEL · TG TIMED OUT" to PillTone.DANGER
+          TunnelVerificationStatus.FAILED -> "TUNNEL · VERIFY FAILED" to PillTone.DANGER
+          else -> "TUNNEL CONNECTED" to PillTone.WARNING
+        }
+        is TunnelState.Starting -> "STARTING TUNNEL…" to PillTone.PRIMARY
         is TunnelState.Stopping -> "STOPPING…" to PillTone.WARNING
         is TunnelState.PreparingPermission -> "VPN CONSENT" to PillTone.WARNING
         is TunnelState.Error -> "TUNNEL ERROR" to PillTone.DANGER
-        TunnelState.Stopped -> "TUNNEL STOPPED" to PillTone.NEUTRAL
+        TunnelState.Stopped -> when (verificationStatus) {
+          TunnelVerificationStatus.TELEGRAM_UNREACHABLE -> "TG UNREACHABLE" to PillTone.DANGER
+          TunnelVerificationStatus.TIMED_OUT -> "VERIFY TIMED OUT" to PillTone.DANGER
+          TunnelVerificationStatus.FAILED -> "VERIFY FAILED" to PillTone.DANGER
+          else -> "TUNNEL STOPPED" to PillTone.NEUTRAL
+        }
       }
       StatusPill(text = badge, tone = tone, showDot = true)
       Text(
@@ -690,6 +724,7 @@ private fun ProxyProfileCard(
   isActiveRoute: Boolean,
   isTunnelConnected: Boolean,
   isTunnelStarting: Boolean,
+  verificationStatus: TunnelVerificationStatus? = null,
   onTest: () -> Unit,
   onToggle: (Boolean) -> Unit,
   onStartTunnel: () -> Unit,
@@ -704,7 +739,12 @@ private fun ProxyProfileCard(
 ) {
   val semantic = ConduitThemeExtras.colors
   val tone = when {
-    isTunnelConnected || isActiveRoute -> PillTone.SUCCESS
+    isTunnelConnected && verificationStatus == TunnelVerificationStatus.VERIFIED -> PillTone.SUCCESS
+    isTunnelConnected && (verificationStatus == TunnelVerificationStatus.TELEGRAM_UNREACHABLE ||
+      verificationStatus == TunnelVerificationStatus.TIMED_OUT ||
+      verificationStatus == TunnelVerificationStatus.FAILED) -> PillTone.DANGER
+    isTunnelConnected -> PillTone.WARNING
+    isActiveRoute && proxy.healthStatus == ProxyHealthStatus.TELEGRAM_VERIFIED -> PillTone.SUCCESS
     proxy.healthStatus == ProxyHealthStatus.TELEGRAM_VERIFIED -> PillTone.SUCCESS
     proxy.healthStatus == ProxyHealthStatus.REACHABLE -> PillTone.WARNING
     proxy.healthStatus == ProxyHealthStatus.CONFIG_VALID -> PillTone.PRIMARY
@@ -764,8 +804,15 @@ private fun ProxyProfileCard(
     ) {
       val displayLatency = proxy.averageLatencyMs ?: proxy.lastLatencyMs
       val statusLabel = when {
-        isTunnelConnected -> "CONNECTED"
-        isTunnelStarting -> "CONNECTING…"
+        isTunnelConnected -> when (verificationStatus) {
+          TunnelVerificationStatus.VERIFIED -> "TUN · TG VERIFIED"
+          TunnelVerificationStatus.TUNNEL_CONNECTED_VERIFYING -> "TUN · VERIFYING TG…"
+          TunnelVerificationStatus.TELEGRAM_UNREACHABLE -> "TUN · TG UNREACHABLE"
+          TunnelVerificationStatus.TIMED_OUT -> "TUN · TIMED OUT"
+          TunnelVerificationStatus.FAILED -> "TUN · VERIFY FAILED"
+          else -> "TUNNEL CONNECTED"
+        }
+        isTunnelStarting -> "STARTING TUNNEL…"
         proxy.healthStatus == ProxyHealthStatus.TELEGRAM_VERIFIED && displayLatency != null ->
           "TG VERIFIED · ${displayLatency} ms"
         proxy.healthStatus == ProxyHealthStatus.REACHABLE && displayLatency != null ->

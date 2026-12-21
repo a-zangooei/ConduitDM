@@ -143,6 +143,7 @@ interface DownloadDao {
         sha256Checksum = :sha256,
         integrityNote = :integrityNote,
         failureReason = NULL,
+        policyHoldReasons = '',
         updatedAtMillis = :updatedAt
     WHERE id = :id
     """
@@ -158,6 +159,15 @@ interface DownloadDao {
 
   @Query("UPDATE downloads SET status = :status, bytesPerSecond = 0, updatedAtMillis = :updatedAt, failureReason = :reason WHERE id = :id")
   suspend fun updateStatus(id: Long, status: String, updatedAt: Long, reason: String? = null)
+
+  @Query("UPDATE downloads SET status = :status, bytesPerSecond = 0, updatedAtMillis = :updatedAt, failureReason = :reason, policyHoldReasons = :policyHoldReasons WHERE id = :id")
+  suspend fun updateStatusAndHolds(
+    id: Long,
+    status: String,
+    updatedAt: Long,
+    reason: String? = null,
+    policyHoldReasons: String = ""
+  )
 
   @Query("UPDATE downloads SET priority = :priority, updatedAtMillis = :updatedAt WHERE id = :id")
   suspend fun updatePriority(id: Long, priority: String, updatedAt: Long)
@@ -180,7 +190,7 @@ interface DownloadDao {
   @Query("UPDATE downloads SET exportedSafUri = :safUri, updatedAtMillis = :updatedAt WHERE id = :id")
   suspend fun updateExportedSafUri(id: Long, safUri: String?, updatedAt: Long)
 
-  @Query("UPDATE downloads SET retryCount = retryCount + 1, status = :status, bytesPerSecond = 0, updatedAtMillis = :updatedAt, failureReason = NULL WHERE id = :id")
+  @Query("UPDATE downloads SET retryCount = retryCount + 1, status = :status, bytesPerSecond = 0, updatedAtMillis = :updatedAt, failureReason = NULL, policyHoldReasons = '' WHERE id = :id")
   suspend fun incrementRetry(id: Long, status: String, updatedAt: Long)
 
   @Query("DELETE FROM downloads WHERE id = :id")

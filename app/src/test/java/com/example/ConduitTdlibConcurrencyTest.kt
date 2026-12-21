@@ -829,9 +829,11 @@ class ConduitTdlibConcurrencyTest {
     try {
       engine.reconcileAfterRestart()
       val reconciled = downloadRepo.getById(taskId)!!
-      assertEquals(DownloadStatus.PAUSED, reconciled.status)
+      assertTrue(
+        "Expected interrupted ACTIVE task to be re-queued/resumed automatically after restart, was ${reconciled.status}",
+        reconciled.status != DownloadStatus.PAUSED
+      )
 
-      engine.resumeTask(taskId)
       waitForStatus(taskId, setOf(DownloadStatus.COMPLETED, DownloadStatus.FAILED), timeoutMs = 25_000L)
 
       val done = downloadRepo.getById(taskId)!!

@@ -52,12 +52,16 @@ import com.example.storage.StorageMonitor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 class AppContainer(application: Application) {
   private val appContext = application.applicationContext
   val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val startupReconcileMutex = Mutex()
   val config: AppConfig = AppConfig()
   val database: ConduitDatabase = ConduitDatabase.getInstance(application)
 
@@ -232,6 +236,36 @@ class AppContainer(application: Application) {
     }
   }
 
+  fun reconcileStartupAsync() {
+    appScope.launch {
+      reconcileStartupSequential(trigger = "app_start", enqueueRecoveryWorker = true)
+    }
+  }
+
+  suspend fun reconcileStartupSequential(
+    trigger: String = "app_start",
+    enqueueRecoveryWorker: Boolean = false
+  ) {
+    startupReconcileMutex.withLock {
+      runCatching { tunnelEngine.reconcileAfterRestart() }
+        .onFailure { logger.warn(LogTag.PROXY, "Tunnel reconcile skipped: ${it.javaClass.simpleName}") }
+      runCatching { telegramEngine.restoreAuthorizedSessions() }
+        .onFailure { logger.warn(LogTag.ENGINE, "Session restore skipped: ${it.javaClass.simpleName}") }
+      runCatching { downloadEngine.reconcileAfterRestart() }
+        .onFailure { logger.warn(LogTag.DOWNLOAD, "Download reconcile skipped: ${it.javaClass.simpleName}") }
+      runCatching { automationCoordinator.evaluateNow(trigger) }
+        .onFailure { logger.warn(LogTag.SCHEDULER, "Scheduler reconcile skipped: ${it.javaClass.simpleName}") }
+      if (enqueueRecoveryWorker) {
+        val currentSettings = runCatching { settingsRepository.settings.first() }.getOrNull()
+        DownloadRecoveryWorker.enqueue(
+          appContext,
+          requireUnmetered = currentSettings?.requireWifiDefault ?: false
+        )
+        ScheduledDownloadWorker.ensurePeriodic(appContext)
+      }
+    }
+  }
+
   fun restoreSessionsAsync() {
     appScope.launch {
       runCatching { telegramEngine.restoreAuthorizedSessions() }
@@ -287,13 +321,10 @@ class ConduitApplication : Application() {
       category = com.example.domain.model.LogCategory.APPLICATION,
       component = "ConduitApplication",
       event = "app_initialized",
-      message = "Conduit DM initialized (version=${BuildConfig.VERSION_NAME}, versionCode=${BuildConfig.VERSION_CODE}, TDLib 1.8.72, libbox 2.1.6, DB v9).",
-      diagnosticContext = "version=${BuildConfig.VERSION_NAME}, versionCode=${BuildConfig.VERSION_CODE}, dbVersion=9"
+      message = "Conduit DM initialized (version=${BuildConfig.VERSION_NAME}, versionCode=${BuildConfig.VERSION_CODE}, TDLib 1.8.72, libbox 2.1.6, DB v10).",
+      diagnosticContext = "version=${BuildConfig.VERSION_NAME}, versionCode=${BuildConfig.VERSION_CODE}, dbVersion=10"
     )
-    container.restoreSessionsAsync()
-    container.reconcileDownloadsAsync()
-    container.reconcileTunnelAsync()
-    container.reconcileSchedulerAsync()
+    container.reconcileStartupAsync()
   }
 
   override fun onTerminate() {

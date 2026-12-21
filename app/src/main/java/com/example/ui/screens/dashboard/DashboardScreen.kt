@@ -52,6 +52,7 @@ import com.example.domain.model.ProxyFailoverPhase
 import com.example.domain.model.ProxyHealthStatus
 import com.example.domain.model.TelegramConnectionState
 import com.example.domain.model.TunnelState
+import com.example.domain.model.TunnelVerificationStatus
 import com.example.domain.util.Formatters
 import com.example.domain.util.ScheduleEvaluator
 import com.example.domain.util.StatisticsAggregator
@@ -184,7 +185,7 @@ fun DashboardScreen(
           )
           Spacer(modifier = Modifier.height(4.dp))
           Text(
-            text = "Live state from TDLib 1.8.72, libbox 2.1.6, scheduler automation, structured Room DB v9 logging, and event notifications.",
+            text = "Live state from TDLib 1.8.72, libbox 2.1.6, scheduler automation, structured Room DB v10 logging, and event notifications.",
             style = MaterialTheme.typography.bodyMedium,
             color = semantic.mutedText
           )
@@ -262,7 +263,14 @@ fun DashboardScreen(
               proxyFailoverState.phase == ProxyFailoverPhase.SWITCHING ||
               proxyFailoverState.phase == ProxyFailoverPhase.VERIFYING_TELEGRAM -> "SWITCH"
             proxyFailoverState.phase == ProxyFailoverPhase.EXHAUSTED -> "ALERT"
-            tunnelState is TunnelState.Connected -> "TUN"
+            tunnelState is TunnelState.Connected -> when (proxyFailoverState.verificationStatus) {
+              TunnelVerificationStatus.VERIFIED -> "TUN OK"
+              TunnelVerificationStatus.TUNNEL_CONNECTED_VERIFYING -> "TUN CHK"
+              TunnelVerificationStatus.TELEGRAM_UNREACHABLE,
+              TunnelVerificationStatus.TIMED_OUT,
+              TunnelVerificationStatus.FAILED -> "TUN ERR"
+              else -> "TUN"
+            }
             proxyFailoverState.telegramVerified -> "TG OK"
             else -> "$reachableProxies/$tgProxies"
           }
@@ -274,7 +282,7 @@ fun DashboardScreen(
               proxyFailoverState.phase == ProxyFailoverPhase.VERIFYING_TELEGRAM ->
               proxyFailoverState.phase.label
             tunnelState is TunnelState.Connected ->
-              "${(tunnelState as TunnelState.Connected).protocol.label} · ${proxyFailoverState.rotationCount} rot"
+              "${(tunnelState as TunnelState.Connected).protocol.label} · ${proxyFailoverState.verificationStatus.label}"
             !proxyFailoverState.activeProxyLabel.isNullOrBlank() ->
               buildString {
                 append(proxyFailoverState.activeProxyLabel)
@@ -285,10 +293,17 @@ fun DashboardScreen(
           }
           val proxyTileAccent = when {
             proxyFailoverState.phase == ProxyFailoverPhase.EXHAUSTED -> semantic.danger
+            tunnelState is TunnelState.Connected -> when (proxyFailoverState.verificationStatus) {
+              TunnelVerificationStatus.VERIFIED -> semantic.success
+              TunnelVerificationStatus.TELEGRAM_UNREACHABLE,
+              TunnelVerificationStatus.TIMED_OUT,
+              TunnelVerificationStatus.FAILED -> semantic.danger
+              else -> semantic.warning
+            }
             proxyFailoverState.isHoldingDownloads ||
               proxyFailoverState.phase == ProxyFailoverPhase.SWITCHING ||
               proxyFailoverState.phase == ProxyFailoverPhase.VERIFYING_TELEGRAM -> semantic.warning
-            tunnelState is TunnelState.Connected || proxyFailoverState.telegramVerified || reachableProxies > 0 -> semantic.success
+            proxyFailoverState.telegramVerified || reachableProxies > 0 -> semantic.success
             else -> MaterialTheme.colorScheme.primary
           }
           MetricTile(

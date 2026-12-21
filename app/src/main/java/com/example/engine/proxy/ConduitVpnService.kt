@@ -31,30 +31,56 @@ import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
 
 /**
  * Shared in-process state bus updated by ConduitVpnService so UI and ViewModels
- * reflect actual service lifecycle transitions immediately.
+ * reflect actual service lifecycle transitions immediately and reject stale callbacks.
  */
 object TunnelRuntimeBus {
+  private val tokenGenerator = AtomicLong(0L)
   private val _state = MutableStateFlow<TunnelState>(TunnelState.Stopped)
   val state: StateFlow<TunnelState> = _state.asStateFlow()
 
+  fun allocateSessionToken(): Long = tokenGenerator.incrementAndGet()
+
+  fun currentSessionToken(): Long? = when (val cur = _state.value) {
+    is TunnelState.Starting -> cur.sessionToken
+    is TunnelState.Connected -> cur.sessionToken
+    is TunnelState.Error -> cur.sessionToken
+    else -> null
+  }
+
+  @Synchronized
   fun update(next: TunnelState) {
     _state.value = next
   }
 
+  @Synchronized
+  fun updateIfCurrentToken(expectedToken: Long, next: TunnelState): Boolean {
+    val active = currentSessionToken()
+    if (active != null && active != 0L && expectedToken != 0L && active != expectedToken) {
+      return false
+    }
+    _state.value = next
+    return true
+  }
+
   fun isActive(): Boolean = when (_state.value) {
-    is TunnelState.Starting, is TunnelState.Connected, is TunnelState.Stopping -> true
+    is TunnelState.Starting, is TunnelState.Connected, TunnelState.Stopping -> true
     else -> false
   }
 }
@@ -69,8 +95,10 @@ object TunnelRuntimeBus {
 class ConduitVpnService : VpnService(), CommandServerHandler, PlatformInterface {
 
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-  private var commandServer: CommandServer? = null
-  private var tunFd: ParcelFileDescriptor? = null
+  @Volatile private var commandServer: CommandServer? = null
+  @Volatile private var tunFd: ParcelFileDescriptor? = null
+  @Volatile private var activeSessionToken: Long = 0L
+  private var activeStartJob: Job? = null
   private var activeNetworkConfig: TunnelNetworkConfig = TunnelNetworkConfig()
   private var activeLabel: String = "Conduit DM Tunnel"
 
@@ -83,7 +111,8 @@ class ConduitVpnService : VpnService(), CommandServerHandler, PlatformInterface 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     when (intent?.action) {
       ACTION_STOP -> {
-        stopTunnelAndSelf()
+        val targetToken = intent.getLongExtra(EXTRA_SESSION_TOKEN, 0L)
+        stopTunnelAndSelf(if (targetToken > 0L) targetToken else null)
         return START_NOT_STICKY
       }
       ACTION_START -> {
@@ -97,9 +126,17 @@ class ConduitVpnService : VpnService(), CommandServerHandler, PlatformInterface 
         val primaryDns = intent.getStringExtra(EXTRA_PRIMARY_DNS).orEmpty().ifBlank { "1.1.1.1" }
         val fallbackDns = intent.getStringExtra(EXTRA_FALLBACK_DNS).orEmpty().ifBlank { "8.8.8.8" }
         val mtu = intent.getIntExtra(EXTRA_MTU, 1420).coerceIn(1280, 1500)
+        val incomingToken = intent.getLongExtra(EXTRA_SESSION_TOKEN, 0L)
+        val sessionToken = if (incomingToken > 0L) incomingToken else TunnelRuntimeBus.allocateSessionToken()
+
+        activeStartJob?.cancel()
+        activeSessionToken = sessionToken
 
         if (configJson.isBlank()) {
-          TunnelRuntimeBus.update(TunnelState.Error("Tunnel configuration payload is missing.", profileId))
+          TunnelRuntimeBus.updateIfCurrentToken(
+            sessionToken,
+            TunnelState.Error("Tunnel configuration payload is missing.", profileId, sessionToken)
+          )
           stopSelf()
           return START_NOT_STICKY
         }
@@ -114,15 +151,15 @@ class ConduitVpnService : VpnService(), CommandServerHandler, PlatformInterface 
         )
 
         startForeground(NOTIFICATION_ID, buildNotification("Starting $label…", activeNetworkConfig))
-        TunnelRuntimeBus.update(TunnelState.Starting(profileId, label))
+        TunnelRuntimeBus.update(TunnelState.Starting(profileId, label, sessionToken))
 
-        serviceScope.launch {
-          startBoxService(profileId, label, server, protocol, configJson)
+        activeStartJob = serviceScope.launch {
+          startBoxService(profileId, label, server, protocol, configJson, sessionToken)
         }
       }
       else -> {
         // Reconcile unexpected restart without active config.
-        stopTunnelAndSelf()
+        stopTunnelAndSelf(null)
       }
     }
     return START_NOT_STICKY
@@ -152,15 +189,17 @@ class ConduitVpnService : VpnService(), CommandServerHandler, PlatformInterface 
     }
   }
 
-  private fun startBoxService(
+  private suspend fun startBoxService(
     profileId: Long,
     label: String,
     server: String,
     protocol: ProxyProtocol,
-    configJson: String
+    configJson: String,
+    sessionToken: Long
   ) {
     try {
       stopBoxResources()
+      if (activeSessionToken != sessionToken || !coroutineContext.isActive) return
       initLibboxOnce()
       if (!libboxInitialized) {
         throw IllegalStateException("Native libbox engine could not be initialized on this device.")
@@ -174,6 +213,11 @@ class ConduitVpnService : VpnService(), CommandServerHandler, PlatformInterface 
       serverHandle.startOrReloadService(configJson, overrideOptions)
       commandServer = serverHandle
 
+      if (activeSessionToken != sessionToken || !coroutineContext.isActive || tunFd == null) {
+        stopBoxResources()
+        return
+      }
+
       val connectedState = TunnelState.Connected(
         profileId = profileId,
         label = label,
@@ -181,25 +225,51 @@ class ConduitVpnService : VpnService(), CommandServerHandler, PlatformInterface 
         protocol = protocol,
         dualStack = activeNetworkConfig.ipv6Enabled,
         dnsSummary = activeNetworkConfig.dnsSummary(),
-        connectedSinceMillis = System.currentTimeMillis()
+        connectedSinceMillis = System.currentTimeMillis(),
+        sessionToken = sessionToken
       )
-      TunnelRuntimeBus.update(connectedState)
-      val nm = getSystemService(NotificationManager::class.java)
-      nm?.notify(NOTIFICATION_ID, buildNotification("Connected: $label", activeNetworkConfig))
-    } catch (e: Throwable) {
-      val rawMsg = e.message?.ifBlank { e.javaClass.simpleName } ?: e.javaClass.simpleName
-      val safeMsg = LogRedactor.redact(rawMsg).take(160)
-      TunnelRuntimeBus.update(TunnelState.Error("Tunnel failed: $safeMsg", profileId))
+      if (TunnelRuntimeBus.updateIfCurrentToken(sessionToken, connectedState)) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm?.notify(NOTIFICATION_ID, buildNotification("Connected: $label", activeNetworkConfig))
+      } else {
+        stopBoxResources()
+      }
+    } catch (e: CancellationException) {
       stopBoxResources()
-      stopForegroundCompat()
-      stopSelf()
+      throw e
+    } catch (e: Throwable) {
+      stopBoxResources()
+      if (activeSessionToken == sessionToken) {
+        val rawMsg = e.message?.ifBlank { e.javaClass.simpleName } ?: e.javaClass.simpleName
+        val safeMsg = LogRedactor.redact(rawMsg).take(160)
+        TunnelRuntimeBus.updateIfCurrentToken(
+          sessionToken,
+          TunnelState.Error("Tunnel failed: $safeMsg", profileId, sessionToken)
+        )
+        stopForegroundCompat()
+        stopSelf()
+      }
     }
   }
 
-  private fun stopTunnelAndSelf() {
-    TunnelRuntimeBus.update(TunnelState.Stopping)
-    stopBoxResources()
-    TunnelRuntimeBus.update(TunnelState.Stopped)
+  private fun stopTunnelAndSelf(expectedToken: Long?) {
+    val current = activeSessionToken
+    if (expectedToken != null && expectedToken > 0L && current > 0L && expectedToken != current) {
+      return
+    }
+    activeStartJob?.cancel()
+    activeStartJob = null
+    activeSessionToken = 0L
+    if (current > 0L) {
+      TunnelRuntimeBus.updateIfCurrentToken(current, TunnelState.Stopping)
+      stopBoxResources()
+      TunnelRuntimeBus.updateIfCurrentToken(current, TunnelState.Stopped)
+    } else {
+      stopBoxResources()
+      if (TunnelRuntimeBus.isActive()) {
+        TunnelRuntimeBus.update(TunnelState.Stopped)
+      }
+    }
     stopForegroundCompat()
     stopSelf()
   }
@@ -213,13 +283,19 @@ class ConduitVpnService : VpnService(), CommandServerHandler, PlatformInterface 
   }
 
   override fun onRevoke() {
-    stopTunnelAndSelf()
+    stopTunnelAndSelf(activeSessionToken.takeIf { it > 0L })
     super.onRevoke()
   }
 
   override fun onDestroy() {
+    val tokenAtDestroy = activeSessionToken
+    activeStartJob?.cancel()
+    activeStartJob = null
+    activeSessionToken = 0L
     stopBoxResources()
-    if (TunnelRuntimeBus.isActive()) {
+    if (tokenAtDestroy > 0L && TunnelRuntimeBus.isActive()) {
+      TunnelRuntimeBus.updateIfCurrentToken(tokenAtDestroy, TunnelState.Stopped)
+    } else if (TunnelRuntimeBus.isActive() && TunnelRuntimeBus.currentSessionToken() == null) {
       TunnelRuntimeBus.update(TunnelState.Stopped)
     }
     serviceScope.cancel()
@@ -286,7 +362,7 @@ class ConduitVpnService : VpnService(), CommandServerHandler, PlatformInterface 
   override fun serviceReload() = Unit
 
   override fun serviceStop() {
-    stopTunnelAndSelf()
+    stopTunnelAndSelf(activeSessionToken.takeIf { it > 0L })
   }
 
   override fun setSystemProxyEnabled(isEnabled: Boolean) = Unit
@@ -346,6 +422,7 @@ class ConduitVpnService : VpnService(), CommandServerHandler, PlatformInterface 
     const val EXTRA_PRIMARY_DNS = "primary_dns"
     const val EXTRA_FALLBACK_DNS = "fallback_dns"
     const val EXTRA_MTU = "mtu"
+    const val EXTRA_SESSION_TOKEN = "session_token"
 
     private val libboxLock = Any()
     @Volatile

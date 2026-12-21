@@ -25,8 +25,7 @@ class DownloadRecoveryWorker(
     val app = applicationContext as? ConduitApplication ?: return Result.failure()
     val container = app.container
     return try {
-      container.downloadEngine.reconcileAfterRestart()
-      container.automationCoordinator.evaluateNow("recovery_worker")
+      container.reconcileStartupSequential(trigger = "recovery_worker", enqueueRecoveryWorker = false)
       val settings = runCatching { container.settingsRepository.settings.first() }.getOrNull()
       val hasPending = container.downloadRepository.getPendingOrActiveTasks().any { it.hasTelegramSource }
       if (hasPending) {

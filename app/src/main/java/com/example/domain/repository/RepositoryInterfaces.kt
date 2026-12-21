@@ -4,6 +4,7 @@ import com.example.domain.model.ApiCredentialProfile
 import com.example.domain.model.AppSettings
 import com.example.domain.model.DailyStatModel
 import com.example.domain.model.DownloadHistoryModel
+import com.example.domain.model.DownloadHoldReason
 import com.example.domain.model.DownloadPriority
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.DownloadTaskModel
@@ -69,6 +70,12 @@ interface DownloadRepositoryContract {
     integrityNote: String
   )
   suspend fun updateStatus(id: Long, status: DownloadStatus, reason: String? = null)
+  suspend fun updateStatusAndHolds(
+    id: Long,
+    status: DownloadStatus,
+    reason: String? = null,
+    policyHoldReasons: Set<DownloadHoldReason> = emptySet()
+  ) = updateStatus(id, status, reason)
   suspend fun updatePriority(id: Long, priority: DownloadPriority)
   suspend fun updateQueueOrder(id: Long, queueOrder: Int)
   suspend fun swapQueueOrder(idA: Long, orderA: Int, idB: Long, orderB: Int)

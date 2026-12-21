@@ -18,14 +18,20 @@ import com.example.domain.model.TunnelNetworkConfig
 import com.example.domain.model.TunnelState
 import com.example.domain.util.ProxyConfigCodec
 import com.example.domain.util.SingBoxConfigBuilder
+import android.content.Intent
+import com.example.engine.proxy.ConduitVpnService
 import com.example.engine.proxy.QrCodeDecoder
 import com.example.engine.proxy.SingBoxTunnelEngine
 import com.example.engine.proxy.SubscriptionFetcher
 import com.example.engine.proxy.TunnelRuntimeBus
+import com.example.engine.proxy.TunnelServiceLauncher
 import com.example.engine.proxy.VpnBuilderConfigurator
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.After
@@ -533,5 +539,137 @@ class ConduitProxyTunnelTest {
     assertNotNull("ConduitVpnService must be registered in AndroidManifest.xml", vpnService)
     assertFalse("ConduitVpnService must be non-exported", vpnService!!.exported)
     assertEquals("android.permission.BIND_VPN_SERVICE", vpnService.permission)
+  }
+
+  @Test
+  fun startTunnel_synchronizesWithServiceConnectedTokenAndFailsOnTimeoutOrError() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = Room.inMemoryDatabaseBuilder(context, ConduitDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+    try {
+      val proxyRepo = ProxyRepository(db.proxyDao())
+      val settingsRepo = SettingsRepository(db.settingsDao())
+      val passthroughCipher = object : SecretCipher {
+        override fun encrypt(plaintext: String): Result<String> = Result.success("enc:$plaintext")
+        override fun decrypt(encoded: String): Result<String> = Result.success(encoded.removePrefix("enc:"))
+        override fun checkHealth(): SecretCipher.VaultHealth = SecretCipher.VaultHealth(true, "Test cipher")
+      }
+      val encryptedCfg = passthroughCipher.encrypt(
+        ProxyConfigCodec.toEncryptedJson(
+          com.example.domain.model.ParsedProxyConfig(
+            label = "Sync VLESS",
+            protocol = ProxyProtocol.VLESS,
+            host = "eu.example.com",
+            port = 443,
+            uuid = sampleUuid,
+            tlsEnabled = true
+          )
+        )
+      ).getOrThrow()
+      val tunnelId = proxyRepo.saveProxy(
+        com.example.domain.model.ProxyProfileModel(
+          label = "Sync VLESS",
+          category = ProxyCategory.TUNNEL,
+          protocol = ProxyProtocol.VLESS,
+          host = "eu.example.com",
+          port = 443,
+          configEncrypted = encryptedCfg,
+          isEnabled = true
+        )
+      )
+      val profile = proxyRepo.getById(tunnelId)!!
+
+      var mode = "connect_async"
+      val stopActions = mutableListOf<Intent>()
+      val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+      val launcher = object : TunnelServiceLauncher {
+        override fun prepareVpnIntent(context: Context): Intent? = null
+        override fun startVpnService(context: Context, intent: Intent) {
+          val token = intent.getLongExtra(ConduitVpnService.EXTRA_SESSION_TOKEN, 0L)
+          when (mode) {
+            "connect_async" -> scope.launch {
+              delay(45L)
+              TunnelRuntimeBus.updateIfCurrentToken(
+                token,
+                TunnelState.Connected(
+                  profileId = profile.id,
+                  label = profile.label,
+                  server = "${profile.host}:${profile.port}",
+                  protocol = profile.protocol,
+                  dualStack = true,
+                  dnsSummary = "1.1.1.1",
+                  sessionToken = token
+                )
+              )
+            }
+            "stale_token_timeout" -> scope.launch {
+              delay(25L)
+              // Wrong/stale session token must NEVER satisfy the new start request
+              TunnelRuntimeBus.update(
+                TunnelState.Connected(
+                  profileId = profile.id,
+                  label = profile.label,
+                  server = "${profile.host}:${profile.port}",
+                  protocol = profile.protocol,
+                  dualStack = true,
+                  dnsSummary = "1.1.1.1",
+                  sessionToken = token - 1L
+                )
+              )
+            }
+            "service_error" -> scope.launch {
+              delay(30L)
+              TunnelRuntimeBus.updateIfCurrentToken(
+                token,
+                TunnelState.Error("TUN establish returned null", profile.id, token)
+              )
+            }
+          }
+        }
+
+        override fun stopVpnService(context: Context, intent: Intent) {
+          stopActions += intent
+        }
+      }
+
+      val engine = SingBoxTunnelEngine(
+        context = context,
+        proxyRepository = proxyRepo,
+        settingsRepository = settingsRepo,
+        secretCipher = passthroughCipher,
+        serviceLauncher = launcher,
+        startTimeoutMs = 180L
+      )
+
+      // 1) Delayed Connected matching sessionToken succeeds only once Connected arrives
+      mode = "connect_async"
+      val ok = engine.startTunnel(profile)
+      assertTrue(ok.isSuccess)
+      assertTrue(engine.tunnelState.value is TunnelState.Connected)
+      assertTrue(proxyRepo.getById(tunnelId)!!.isActiveTunnel)
+      assertEquals(tunnelId, settingsRepo.settings.first().lastActiveTunnelId)
+
+      engine.stopTunnel()
+      assertFalse(proxyRepo.getById(tunnelId)!!.isActiveTunnel)
+
+      // 2) Stale token Connected causes timeout -> fails, sends ACTION_STOP, clears active flags
+      mode = "stale_token_timeout"
+      val stopBefore = stopActions.size
+      val timedOut = engine.startTunnel(profile)
+      assertTrue(timedOut.isFailure)
+      assertTrue(stopActions.size > stopBefore)
+      assertFalse(proxyRepo.getById(tunnelId)!!.isActiveTunnel)
+      assertNull(settingsRepo.settings.first().lastActiveTunnelId)
+
+      // 3) Matching service Error returns failure immediately
+      mode = "service_error"
+      val errRes = engine.startTunnel(profile)
+      assertTrue(errRes.isFailure)
+      assertTrue(errRes.exceptionOrNull()?.message?.contains("TUN establish") == true)
+      assertFalse(proxyRepo.getById(tunnelId)!!.isActiveTunnel)
+    } finally {
+      db.close()
+    }
   }
 }

@@ -635,6 +635,30 @@ class AccountsViewModel(private val container: AppContainer) : ViewModel() {
     }
   }
 
+  fun submitEmailAddress(accountId: Long, email: String, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      onResult(container.telegramEngine.submitEmailAddress(accountId, email))
+    }
+  }
+
+  fun submitEmailCode(accountId: Long, code: String, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      onResult(container.telegramEngine.submitEmailCode(accountId, code))
+    }
+  }
+
+  fun resendEmailCode(accountId: Long, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      onResult(container.telegramEngine.resendEmailCode(accountId))
+    }
+  }
+
+  fun resetEmailAddress(accountId: Long, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      onResult(container.telegramEngine.resetEmailAddress(accountId))
+    }
+  }
+
   fun requestQr(accountId: Long, onResult: (Result<Unit>) -> Unit) {
     viewModelScope.launch {
       onResult(container.telegramEngine.requestQrAuthentication(accountId))
@@ -1440,7 +1464,8 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
   fun updateSettings(transform: (AppSettings) -> AppSettings) {
     viewModelScope.launch {
-      val updated = transform(settings.value)
+      val latest = container.settingsRepository.settings.first()
+      val updated = transform(latest)
       container.settingsRepository.update(updated)
       container.cachedLogRetention = updated.logRetentionLimit
       container.downloadEngine.applySettingsNow()

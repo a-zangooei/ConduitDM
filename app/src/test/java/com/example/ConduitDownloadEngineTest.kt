@@ -453,10 +453,17 @@ class ConduitDownloadEngineTest {
     try {
       engine.reconcileAfterRestart()
       val reconciled = downloadRepo.getById(taskId)!!
-      assertEquals(DownloadStatus.PAUSED, reconciled.status)
-      assertTrue(reconciled.failureReason?.contains("restart", ignoreCase = true) == true)
+      assertTrue(
+        "Interrupted ACTIVE task should be re-queued/resumed automatically after restart, was ${reconciled.status}",
+        reconciled.status in setOf(
+          DownloadStatus.QUEUED,
+          DownloadStatus.PREPARING,
+          DownloadStatus.ACTIVE,
+          DownloadStatus.VERIFYING,
+          DownloadStatus.COMPLETED
+        )
+      )
 
-      engine.resumeTask(taskId)
       waitForStatus(taskId, setOf(DownloadStatus.COMPLETED, DownloadStatus.FAILED))
 
       val done = downloadRepo.getById(taskId)!!
@@ -532,6 +539,165 @@ class ConduitDownloadEngineTest {
       val done = downloadRepo.getById(taskId)!!
       assertEquals(DownloadStatus.COMPLETED, done.status)
       assertEquals(expectedHash, done.sha256Checksum)
+    } finally {
+      engine.shutdown()
+    }
+  }
+
+  @Test
+  fun restartRecovery_preservesUserPausedTasksAndAutoResumesPreparingAndVerifyingTasks() = runBlocking {
+    val payload1 = deterministicBytes(300_000, seed = 21)
+    val payload2 = deterministicBytes(300_000, seed = 22)
+    val payload3 = deterministicBytes(300_000, seed = 23)
+    val file1 = gateway.registerFile("prep_task", payload1)
+    val file2 = gateway.registerFile("verify_task", payload2)
+    val file3 = gateway.registerFile("user_paused_task", payload3)
+
+    val prepId = downloadRepo.saveTask(
+      com.example.domain.model.DownloadTaskModel(
+        accountId = 1L,
+        fileName = file1.fileName,
+        totalBytes = payload1.size.toLong(),
+        status = DownloadStatus.PREPARING,
+        priority = DownloadPriority.NORMAL,
+        chunkLimit = 2,
+        chatId = file1.chatId,
+        messageId = file1.messageId,
+        telegramFileId = file1.telegramFileId,
+        remoteFileId = file1.remoteFileId,
+        uniqueFileId = file1.uniqueFileId,
+        destinationRelativePath = file1.fileName
+      )
+    )
+    val verifyId = downloadRepo.saveTask(
+      com.example.domain.model.DownloadTaskModel(
+        accountId = 1L,
+        fileName = file2.fileName,
+        totalBytes = payload2.size.toLong(),
+        status = DownloadStatus.VERIFYING,
+        priority = DownloadPriority.NORMAL,
+        chunkLimit = 2,
+        chatId = file2.chatId,
+        messageId = file2.messageId,
+        telegramFileId = file2.telegramFileId,
+        remoteFileId = file2.remoteFileId,
+        uniqueFileId = file2.uniqueFileId,
+        destinationRelativePath = file2.fileName
+      )
+    )
+    val userPausedId = downloadRepo.saveTask(
+      com.example.domain.model.DownloadTaskModel(
+        accountId = 1L,
+        fileName = file3.fileName,
+        totalBytes = payload3.size.toLong(),
+        status = DownloadStatus.PAUSED,
+        failureReason = "Paused by user",
+        policyHoldReasons = emptySet(),
+        priority = DownloadPriority.HIGH,
+        chunkLimit = 2,
+        chatId = file3.chatId,
+        messageId = file3.messageId,
+        telegramFileId = file3.telegramFileId,
+        remoteFileId = file3.remoteFileId,
+        uniqueFileId = file3.uniqueFileId,
+        destinationRelativePath = file3.fileName
+      )
+    )
+
+    val engine = createEngine()
+    try {
+      engine.reconcileAfterRestart()
+      // Idempotent second call must not corrupt state
+      engine.reconcileAfterRestart()
+
+      waitForStatus(prepId, setOf(DownloadStatus.COMPLETED, DownloadStatus.FAILED))
+      waitForStatus(verifyId, setOf(DownloadStatus.COMPLETED, DownloadStatus.FAILED))
+
+      assertEquals(DownloadStatus.COMPLETED, downloadRepo.getById(prepId)!!.status)
+      assertEquals(DownloadStatus.COMPLETED, downloadRepo.getById(verifyId)!!.status)
+      val pausedAfter = downloadRepo.getById(userPausedId)!!
+      assertEquals(DownloadStatus.PAUSED, pausedAfter.status)
+      assertEquals("Paused by user", pausedAfter.failureReason)
+      assertTrue(pausedAfter.policyHoldReasons.isEmpty())
+    } finally {
+      engine.shutdown()
+    }
+  }
+
+  @Test
+  fun perAccountConcurrencyLimit_preventsHeadOfLineBlockingAcrossAccounts() = runBlocking {
+    settingsRepo.update(
+      AppSettings(
+        maxConcurrentDownloads = 2,
+        maxConcurrentDownloadsPerAccount = 1,
+        defaultChunkCeiling = 1
+      )
+    )
+
+    val acct1File1 = gateway.registerFile("acct1_a", deterministicBytes(600_000, seed = 61)).copy(accountId = 1L)
+    val acct1File2 = gateway.registerFile("acct1_b", deterministicBytes(600_000, seed = 62)).copy(accountId = 1L)
+    val acct2File1 = gateway.registerFile("acct2_a", deterministicBytes(600_000, seed = 63)).copy(accountId = 2L)
+
+    val concurrentPerAccount = ConcurrentHashMap<Long, AtomicInteger>()
+    val peakPerAccount = ConcurrentHashMap<Long, AtomicInteger>()
+    val activeTotal = AtomicInteger(0)
+    val peakTotal = AtomicInteger(0)
+
+    val slowGateway = object : TelegramFileGateway by gateway {
+      override suspend fun downloadRange(
+        accountId: Long,
+        fileId: Int,
+        priority: Int,
+        offset: Long,
+        limit: Long
+      ): Result<Unit> {
+        val acctNow = concurrentPerAccount.getOrPut(accountId) { AtomicInteger(0) }.incrementAndGet()
+        peakPerAccount.getOrPut(accountId) { AtomicInteger(0) }.updateAndGet { maxOf(it, acctNow) }
+        val totalNow = activeTotal.incrementAndGet()
+        peakTotal.updateAndGet { maxOf(it, totalNow) }
+        try {
+          delay(45L)
+          return gateway.downloadRange(accountId, fileId, priority, offset, limit)
+        } finally {
+          activeTotal.decrementAndGet()
+          concurrentPerAccount[accountId]?.decrementAndGet()
+        }
+      }
+
+      override suspend fun downloadRange(
+        accountId: Long,
+        fileId: Int,
+        priority: Int,
+        offset: Long,
+        limit: Long,
+        ownerId: String
+      ): Result<Unit> = downloadRange(accountId, fileId, priority, offset, limit)
+    }
+
+    val engine = ConduitDownloadEngine(
+      downloadRootProvider = { downloadRoot },
+      availableBytesProvider = { availableBytes.get() },
+      gateway = slowGateway,
+      downloadRepository = downloadRepo,
+      historyRepository = historyRepo,
+      statsRepository = statsRepo,
+      settingsRepository = settingsRepo,
+      ioDispatcher = Dispatchers.IO,
+      storageSafetyHeadroomBytes = 1024L
+    )
+    try {
+      val id1a = engine.enqueueResolvedFile(acct1File1, DownloadPriority.HIGH, chunkLimit = 1, speedLimitKbps = 0).getOrThrow()
+      val id1b = engine.enqueueResolvedFile(acct1File2, DownloadPriority.HIGH, chunkLimit = 1, speedLimitKbps = 0).getOrThrow()
+      val id2a = engine.enqueueResolvedFile(acct2File1, DownloadPriority.NORMAL, chunkLimit = 1, speedLimitKbps = 0).getOrThrow()
+
+      listOf(id1a, id1b, id2a).forEach {
+        waitForStatus(it, setOf(DownloadStatus.COMPLETED, DownloadStatus.FAILED), timeoutMs = 15_000L)
+        assertEquals(DownloadStatus.COMPLETED, downloadRepo.getById(it)!!.status)
+      }
+
+      assertEquals(1, peakPerAccount[1L]?.get() ?: 0)
+      assertEquals(1, peakPerAccount[2L]?.get() ?: 0)
+      assertEquals(2, peakTotal.get())
     } finally {
       engine.shutdown()
     }

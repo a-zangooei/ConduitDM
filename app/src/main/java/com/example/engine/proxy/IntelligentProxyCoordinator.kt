@@ -14,6 +14,8 @@ import com.example.domain.model.ProxyHealthEventType
 import com.example.domain.model.ProxyHealthStatus
 import com.example.domain.model.ProxyProfileModel
 import com.example.domain.model.ProxyProtocol
+import com.example.domain.model.TunnelState
+import com.example.domain.model.TunnelVerificationStatus
 import com.example.domain.model.TwoStageProbeResult
 import com.example.domain.repository.ProxyRepositoryContract
 import com.example.domain.repository.SettingsRepositoryContract
@@ -38,8 +40,58 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.net.InetSocketAddress
+import java.net.SocketTimeoutException
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+
+/**
+ * Fallback probe checking whether official Telegram DC TLS endpoints are reachable over the
+ * currently active app network route (used when an active VPN tunnel runs before any TDLib session
+ * has been initialized).
+ */
+interface TelegramEndpointProbe {
+  suspend fun probeTelegramThroughActiveRoute(timeoutMs: Int): Result<Long>
+}
+
+class DirectTelegramDcTlsProbe : TelegramEndpointProbe {
+  private val dcEndpoints = listOf(
+    "149.154.175.53" to 443, // DC1
+    "149.154.167.51" to 443, // DC2
+    "149.154.175.100" to 443, // DC3
+    "149.154.167.91" to 443 // DC4
+  )
+
+  override suspend fun probeTelegramThroughActiveRoute(timeoutMs: Int): Result<Long> =
+    withContext(Dispatchers.IO) {
+      val clampedTimeout = timeoutMs.toLong().coerceAtLeast(500L)
+      withTimeoutOrNull(clampedTimeout) {
+        val perHostTimeout = (timeoutMs / 2).coerceIn(800, 3_500)
+        var lastError: Throwable? = null
+        for ((host, port) in dcEndpoints) {
+          val startNanos = System.nanoTime()
+          val attempt = runCatching {
+            val socket = SSLSocketFactory.getDefault().createSocket() as SSLSocket
+            socket.use { ssl ->
+              ssl.soTimeout = perHostTimeout
+              ssl.connect(InetSocketAddress(host, port), perHostTimeout)
+              ssl.startHandshake()
+            }
+            ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(1L)
+          }
+          if (attempt.isSuccess) return@withTimeoutOrNull attempt
+          lastError = attempt.exceptionOrNull()
+        }
+        Result.failure(
+          lastError ?: IllegalStateException("Telegram DC TLS handshake failed over active route.")
+        )
+      } ?: Result.failure(SocketTimeoutException("Telegram DC verification timed out after ${timeoutMs} ms."))
+    }
+}
 
 /**
  * Abstraction for applying and verifying a chosen proxy or embedded VPN tunnel route.
@@ -52,6 +104,7 @@ interface ProxyRouteActivator {
   suspend fun stopTunnel(): Result<Unit>
   fun isVpnConsentGranted(): Boolean
   fun isTunnelActive(): Boolean
+  fun currentTunnelSessionToken(): Long? = null
   suspend fun verifyTelegramConnectivity(proxy: ProxyProfileModel, timeoutMs: Int = 4500): TwoStageProbeResult
 }
 
@@ -59,7 +112,9 @@ class RealProxyRouteActivator(
   private val tdlibManager: TdlibEngineManager,
   private val tunnelEngine: SingBoxTunnelEngine,
   private val secretCipher: SecretCipher,
-  private val proxyEngine: ProxyEngine
+  private val proxyEngine: ProxyEngine,
+  private val telegramEndpointProbe: TelegramEndpointProbe = DirectTelegramDcTlsProbe(),
+  private val tunnelStateProvider: () -> TunnelState = { TunnelRuntimeBus.state.value }
 ) : ProxyRouteActivator {
 
   override suspend fun activateTelegramProxy(proxy: ProxyProfileModel): Result<Int?> {
@@ -95,18 +150,97 @@ class RealProxyRouteActivator(
     tunnelEngine.prepareVpnIntent() == null
 
   override fun isTunnelActive(): Boolean =
-    TunnelRuntimeBus.isActive()
+    when (tunnelStateProvider()) {
+      is TunnelState.Starting, is TunnelState.Connected, TunnelState.Stopping -> true
+      else -> false
+    }
+
+  override fun currentTunnelSessionToken(): Long? =
+    (tunnelStateProvider() as? TunnelState.Connected)?.sessionToken
 
   override suspend fun verifyTelegramConnectivity(
     proxy: ProxyProfileModel,
     timeoutMs: Int
   ): TwoStageProbeResult {
-    val probe = proxyEngine.probeDetailed(proxy, timeoutMs)
-    if (proxy.category == ProxyCategory.TUNNEL && probe.reachabilityOk) {
-      // For an active embedded VPN tunnel, verify reachability; if TDLib session exists we treat tunnel start + reachability as route readiness.
-      return probe.copy(telegramOk = tdlibManager.hasAnyTransport() || probe.reachabilityOk)
+    // Logically separate Telegram proxies and VPN tunnels: never reuse tunnel checks for MTProto/SOCKS/HTTP
+    // and never trust tunnel config/endpoint reachability alone as proof of Telegram connectivity.
+    if (proxy.category == ProxyCategory.TELEGRAM_PROXY) {
+      return proxyEngine.probeDetailed(proxy, timeoutMs)
     }
-    return probe
+
+    val stateBefore = tunnelStateProvider()
+    if (stateBefore !is TunnelState.Connected || stateBefore.profileId != proxy.id) {
+      return TwoStageProbeResult(
+        reachabilityOk = false,
+        dnsResolvedOk = false,
+        telegramOk = false,
+        failureKind = ProxyFailureKind.TUNNEL_ERROR,
+        reason = "Tunnel is not in Connected state for '${proxy.label}'.",
+        verificationStatus = TunnelVerificationStatus.FAILED
+      )
+    }
+    val expectedToken = stateBefore.sessionToken
+
+    // Ensure no direct TDLib proxy overrides traffic away from the active VPN TUN.
+    if (tdlibManager.hasAnyTransport()) {
+      runCatching { tdlibManager.disableTelegramProxyManually() }
+    }
+
+    val probeResult = if (tdlibManager.hasActiveNetworkCapableTransport()) {
+      tdlibManager.verifyActiveTelegramConnectivity(timeoutMs)
+    } else {
+      telegramEndpointProbe.probeTelegramThroughActiveRoute(timeoutMs)
+    }
+
+    // Re-check that the exact same tunnel session is STILL connected after the probe finished,
+    // preventing stale results from a previous/torn-down tunnel connection.
+    val stateAfter = tunnelStateProvider()
+    if (stateAfter !is TunnelState.Connected ||
+      stateAfter.profileId != proxy.id ||
+      stateAfter.sessionToken != expectedToken
+    ) {
+      return TwoStageProbeResult(
+        reachabilityOk = false,
+        dnsResolvedOk = true,
+        telegramOk = false,
+        failureKind = ProxyFailureKind.TUNNEL_ERROR,
+        reason = "Tunnel session disconnected or changed before Telegram verification completed.",
+        verificationStatus = TunnelVerificationStatus.FAILED
+      )
+    }
+
+    return probeResult.fold(
+      onSuccess = { rttMs ->
+        TwoStageProbeResult(
+          reachabilityOk = true,
+          dnsResolvedOk = true,
+          telegramOk = true,
+          latencyMs = rttMs,
+          failureKind = ProxyFailureKind.NONE,
+          note = "Telegram verified over active tunnel (${rttMs} ms)",
+          verificationStatus = TunnelVerificationStatus.VERIFIED,
+          verifiedSessionToken = expectedToken
+        )
+      },
+      onFailure = { err ->
+        val raw = err.message?.take(120) ?: err.javaClass.simpleName
+        val isTimeout = err is SocketTimeoutException ||
+          raw.contains("timeout", ignoreCase = true) ||
+          raw.contains("timed out", ignoreCase = true)
+        val kind = if (isTimeout) ProxyFailureKind.TIMEOUT else ProxyFailureKind.TELEGRAM_UNREACHABLE
+        val status = if (isTimeout) TunnelVerificationStatus.TIMED_OUT else TunnelVerificationStatus.TELEGRAM_UNREACHABLE
+        TwoStageProbeResult(
+          reachabilityOk = true,
+          dnsResolvedOk = true,
+          telegramOk = false,
+          failureKind = kind,
+          reason = "Tunnel connected, Telegram unreachable: $raw",
+          note = status.label,
+          verificationStatus = status,
+          verifiedSessionToken = null
+        )
+      }
+    )
   }
 }
 
@@ -300,16 +434,28 @@ class IntelligentProxyCoordinator(
         reason = "Proxy #$proxyId not found"
       )
 
-    val result = proxyEngine.probeDetailed(proxy, timeoutMs)
+    val isCurrentlyActiveTunnel =
+      proxy.category == ProxyCategory.TUNNEL &&
+        _state.value.activeProxyId == proxyId &&
+        routeActivator.isTunnelActive()
+
+    val result = if (isCurrentlyActiveTunnel) {
+      routeActivator.verifyTelegramConnectivity(proxy, timeoutMs)
+    } else {
+      proxyEngine.probeDetailed(proxy, timeoutMs)
+    }
     val mappedStatus = when {
       result.telegramOk -> ProxyHealthStatus.TELEGRAM_VERIFIED
-      result.reachabilityOk && proxy.category == ProxyCategory.TUNNEL -> ProxyHealthStatus.CONFIG_VALID
-      result.reachabilityOk && result.failureKind == ProxyFailureKind.TELEGRAM_UNREACHABLE -> ProxyHealthStatus.REACHABLE
+      result.reachabilityOk && proxy.category == ProxyCategory.TUNNEL && !isCurrentlyActiveTunnel -> ProxyHealthStatus.CONFIG_VALID
       result.reachabilityOk -> ProxyHealthStatus.REACHABLE
       else -> ProxyHealthStatus.UNREACHABLE
     }
 
-    val isSuccess = result.telegramOk || (proxy.category == ProxyCategory.TUNNEL && result.reachabilityOk && result.failureKind == ProxyFailureKind.NONE)
+    val isSuccess = if (isCurrentlyActiveTunnel || proxy.category == ProxyCategory.TELEGRAM_PROXY) {
+      result.telegramOk
+    } else {
+      result.reachabilityOk && result.failureKind == ProxyFailureKind.NONE
+    }
     val isTimeout = result.failureKind == ProxyFailureKind.TIMEOUT
     val errorSummary = when {
       isSuccess -> result.note?.takeIf { !it.startsWith("Telegram verified", ignoreCase = true) }
@@ -347,6 +493,8 @@ class IntelligentProxyCoordinator(
         it.copy(
           reachabilityOk = result.reachabilityOk,
           telegramVerified = result.telegramOk,
+          verificationStatus = result.verificationStatus,
+          activeTunnelSessionToken = if (result.telegramOk) result.verifiedSessionToken ?: it.activeTunnelSessionToken else it.activeTunnelSessionToken,
           smoothedLatencyMs = refreshed?.averageLatencyMs ?: result.latencyMs ?: it.smoothedLatencyMs,
           phase = when {
             result.telegramOk -> ProxyFailoverPhase.ACTIVE_VERIFIED
@@ -373,7 +521,8 @@ class IntelligentProxyCoordinator(
 
       flushActiveSessionTelemetryLocked()
       val res = establishAndVerifyProfileLocked(profile, verifyTelegram)
-      res.onSuccess { (verifiedProfile, probe) ->
+      if (res.isSuccess) {
+        val (verifiedProfile, probe) = res.getOrThrow()
         val now = nowMillisProvider()
         pendingBytesBuffer.set(0L)
         lastUptimeFlushedAtMillis = now
@@ -385,6 +534,8 @@ class IntelligentProxyCoordinator(
             activeCategory = verifiedProfile.category,
             reachabilityOk = probe.reachabilityOk,
             telegramVerified = probe.telegramOk,
+            verificationStatus = probe.verificationStatus,
+            activeTunnelSessionToken = probe.verifiedSessionToken ?: routeActivator.currentTunnelSessionToken(),
             smoothedLatencyMs = verifiedProfile.averageLatencyMs ?: probe.latencyMs,
             activeSessionStartedMillis = now,
             bytesSinceLastRotation = 0L,
@@ -405,8 +556,36 @@ class IntelligentProxyCoordinator(
           )
         )
         logger?.info(LogTag.PROXY, "Active route set to '${verifiedProfile.label}' (${verifiedProfile.protocol.label}).")
+        return@withLock Result.success(verifiedProfile)
       }
-      res.map { it.first }
+
+      val err = res.exceptionOrNull() ?: IllegalStateException("Route verification failed")
+      if (profile.category == ProxyCategory.TUNNEL) {
+        // Never leave stale active route pointing at a tunnel whose startup/verification failed.
+        _state.update { current ->
+          val clearActive = current.activeProxyId == null || current.activeCategory == ProxyCategory.TUNNEL
+          current.copy(
+            phase = if (clearActive) ProxyFailoverPhase.IDLE else current.phase,
+            activeProxyId = if (clearActive) null else current.activeProxyId,
+            activeProxyLabel = if (clearActive) null else current.activeProxyLabel,
+            activeCategory = if (clearActive) null else current.activeCategory,
+            reachabilityOk = if (clearActive) false else current.reachabilityOk,
+            telegramVerified = if (clearActive) false else current.telegramVerified,
+            verificationStatus = probeStatusFromError(err),
+            activeTunnelSessionToken = if (clearActive) null else current.activeTunnelSessionToken,
+            lastError = err.message ?: "Tunnel verification failed"
+          )
+        }
+        val settings = currentSettings()
+        if (verifyTelegram && settings.autoFailoverProxy) {
+          return@withLock rotateLocked(
+            reason = err.message ?: "Tunnel Telegram verification failed",
+            ignoreCooldown = true,
+            explicitExclusions = setOf(profileId)
+          )
+        }
+      }
+      Result.failure(err)
     }
 
   suspend fun deactivateActiveRoute(reason: String = "Direct connection restored") {
@@ -425,6 +604,8 @@ class IntelligentProxyCoordinator(
           activeCategory = null,
           reachabilityOk = false,
           telegramVerified = false,
+          verificationStatus = TunnelVerificationStatus.UNVERIFIED,
+          activeTunnelSessionToken = null,
           smoothedLatencyMs = null,
           activeSessionStartedMillis = null,
           bytesSinceLastRotation = 0L,
@@ -451,13 +632,23 @@ class IntelligentProxyCoordinator(
     ignoreCooldown: Boolean = true,
     excludeCurrent: Boolean = true
   ): Result<ProxyProfileModel> = switchMutex.withLock {
+    val failedProxyId = _state.value.activeProxyId
+    val exclusions = if (excludeCurrent && failedProxyId != null) setOf(failedProxyId) else emptySet()
+    rotateLocked(reason = reason, ignoreCooldown = ignoreCooldown, explicitExclusions = exclusions)
+  }
+
+  private suspend fun rotateLocked(
+    reason: String,
+    ignoreCooldown: Boolean,
+    explicitExclusions: Set<Long>
+  ): Result<ProxyProfileModel> {
     val settings = currentSettings()
     val now = nowMillisProvider()
 
     if (!ignoreCooldown) {
       val remain = RotationPolicyEvaluator.remainingCooldownMillis(settings, _state.value.lastRotationAtMillis, now)
       if (remain > 0L) {
-        return@withLock Result.failure(IllegalStateException("Anti-flap cooldown active (${remain / 1000L}s remaining)."))
+        return Result.failure(IllegalStateException("Anti-flap cooldown active (${remain / 1000L}s remaining)."))
       }
     }
 
@@ -478,7 +669,7 @@ class IntelligentProxyCoordinator(
 
     // Step 3: Select available alternative(s) using multi-sample scoring + routing scope.
     val allProxies = proxyRepository.proxies.first()
-    val exclusions = if (excludeCurrent && failedProxyId != null) setOf(failedProxyId) else emptySet()
+    val exclusions = explicitExclusions + setOfNotNull(failedProxyId)
     val ranked = ProxySelectorEngine.selectCandidates(
       proxies = allProxies,
       settings = settings,
@@ -487,10 +678,18 @@ class IntelligentProxyCoordinator(
     )
 
     if (ranked.isEmpty()) {
+      runCatching { routeActivator.stopTunnel() }
       _isHolding.value = false
       _state.update {
         it.copy(
           phase = ProxyFailoverPhase.EXHAUSTED,
+          activeProxyId = null,
+          activeProxyLabel = null,
+          activeCategory = null,
+          reachabilityOk = false,
+          telegramVerified = false,
+          verificationStatus = TunnelVerificationStatus.UNVERIFIED,
+          activeTunnelSessionToken = null,
           isHoldingDownloads = false,
           lastError = "No eligible proxy candidates available ($reason)"
         )
@@ -505,7 +704,7 @@ class IntelligentProxyCoordinator(
         errorCode = "PROXY_EXHAUSTED",
         diagnosticContext = "failedProxy=${failedLabel ?: "none"}"
       )
-      return@withLock Result.failure(IllegalStateException("No eligible proxy candidates available."))
+      return Result.failure(IllegalStateException("No eligible proxy candidates available."))
     }
 
     var lastFailure: Throwable? = null
@@ -514,6 +713,11 @@ class IntelligentProxyCoordinator(
       _state.update {
         it.copy(
           phase = ProxyFailoverPhase.SWITCHING,
+          verificationStatus = if (candidate.category == ProxyCategory.TUNNEL) {
+            TunnelVerificationStatus.STARTING_TUNNEL
+          } else {
+            TunnelVerificationStatus.UNVERIFIED
+          },
           lastError = null
         )
       }
@@ -534,6 +738,8 @@ class IntelligentProxyCoordinator(
             activeCategory = verifiedProfile.category,
             reachabilityOk = probe.reachabilityOk,
             telegramVerified = probe.telegramOk,
+            verificationStatus = probe.verificationStatus,
+            activeTunnelSessionToken = probe.verifiedSessionToken ?: routeActivator.currentTunnelSessionToken(),
             smoothedLatencyMs = verifiedProfile.averageLatencyMs ?: probe.latencyMs,
             activeSessionStartedMillis = switchTime,
             bytesSinceLastRotation = 0L,
@@ -580,43 +786,82 @@ class IntelligentProxyCoordinator(
         // Step 6 & Step 7: Release gate, notify download engine, and auto-resume eligible incomplete transfers.
         _isHolding.value = false
         runCatching { onResumeDownloads?.invoke("Switched to ${verifiedProfile.label}") }
-        return@withLock Result.success(verifiedProfile)
+        return Result.success(verifiedProfile)
       } else {
         lastFailure = established.exceptionOrNull()
       }
     }
 
-    // All alternatives failed Telegram connectivity verification.
+    // All alternatives failed Telegram connectivity verification. Stop any residual tunnel and never resume downloads.
+    runCatching { routeActivator.stopTunnel() }
     _isHolding.value = false
     val exhaustedReason = lastFailure?.message ?: "All ${ranked.size} candidate(s) failed Telegram verification"
     _state.update {
       it.copy(
         phase = ProxyFailoverPhase.EXHAUSTED,
+        activeProxyId = null,
+        activeProxyLabel = null,
+        activeCategory = null,
+        reachabilityOk = false,
+        telegramVerified = false,
+        verificationStatus = probeStatusFromError(lastFailure),
+        activeTunnelSessionToken = null,
         isHoldingDownloads = false,
         lastError = exhaustedReason
       )
     }
     runCatching { onExhaustedDownloads?.invoke(exhaustedReason) }
     logger?.error(LogTag.PROXY, "Failover exhausted after trying ${ranked.size} candidate(s): $exhaustedReason")
-    Result.failure(lastFailure ?: IllegalStateException(exhaustedReason))
+    return Result.failure(lastFailure ?: IllegalStateException(exhaustedReason))
   }
 
   /**
    * Periodic health check & policy evaluation tick. Can also be invoked explicitly in tests.
    */
   suspend fun runHealthAndPolicyTick() {
-    val activeId = _state.value.activeProxyId
-    val settings = currentSettings()
-    val now = nowMillisProvider()
-
-    if (activeId == null) {
-      // Optionally probe enabled untested proxies lightly so best score has multi-sample baseline
+    val snapshot = _state.value
+    if (snapshot.phase == ProxyFailoverPhase.EXHAUSTED ||
+      snapshot.phase == ProxyFailoverPhase.SWITCHING ||
+      snapshot.phase == ProxyFailoverPhase.VERIFYING_TELEGRAM ||
+      snapshot.phase == ProxyFailoverPhase.HOLDING_TRANSFERS
+    ) {
+      // Do not spin an infinite reconnect/failover loop once exhausted or mid-switch.
       return
     }
 
+    val activeId = snapshot.activeProxyId ?: return
+    val settings = currentSettings()
+    val now = nowMillisProvider()
     val active = proxyRepository.getById(activeId) ?: return
+
+    // If an active tunnel stopped outside the coordinator (e.g., revoked or crashed), stop trusting it immediately.
+    if (active.category == ProxyCategory.TUNNEL && !routeActivator.isTunnelActive()) {
+      recordAttemptFailure(active, ProxyFailureKind.TUNNEL_ERROR, "Tunnel disconnected unexpectedly", reachabilityOk = false)
+      _state.update {
+        it.copy(
+          reachabilityOk = false,
+          telegramVerified = false,
+          verificationStatus = TunnelVerificationStatus.FAILED,
+          lastError = "Tunnel disconnected unexpectedly"
+        )
+      }
+      if (settings.autoFailoverProxy && settings.proxyRotationOnFailure) {
+        val decision = RotationPolicyEvaluator.evaluateFailureTrigger(
+          settings = settings,
+          failureKind = ProxyFailureKind.TUNNEL_ERROR,
+          consecutiveTimeouts = active.consecutiveTimeouts,
+          lastRotationAtMillis = _state.value.lastRotationAtMillis,
+          nowMillis = now
+        )
+        if (decision is RotationDecision.Rotate) {
+          rotateNow(reason = decision.reason, ignoreCooldown = false)
+        }
+      }
+      return
+    }
+
     val probe = probeAndRecord(activeId, timeoutMs = 4500, countAsConnectionAttempt = true)
-    val okForRoute = probe.telegramOk || (active.category == ProxyCategory.TUNNEL && probe.reachabilityOk && probe.failureKind == ProxyFailureKind.NONE)
+    val okForRoute = probe.telegramOk
 
     if (!okForRoute) {
       val updated = proxyRepository.getById(activeId) ?: active
@@ -666,7 +911,7 @@ class IntelligentProxyCoordinator(
     candidate: ProxyProfileModel,
     verifyTelegram: Boolean
   ): Result<Pair<ProxyProfileModel, TwoStageProbeResult>> {
-    // 1. Pre-check or apply transport according to category
+    // 1. Pre-check or apply transport according to category (strictly separated)
     if (candidate.category == ProxyCategory.TELEGRAM_PROXY) {
       if (routeActivator.isTunnelActive()) {
         runCatching { routeActivator.stopTunnel() }
@@ -685,6 +930,7 @@ class IntelligentProxyCoordinator(
       }
     } else {
       // Embedded Tunnel: disable direct TDLib proxy so traffic enters VpnService cleanly
+      _state.update { it.copy(verificationStatus = TunnelVerificationStatus.STARTING_TUNNEL) }
       runCatching { routeActivator.disableTelegramProxies() }
       val startRes = routeActivator.startTunnel(candidate)
       if (startRes.isFailure) {
@@ -692,32 +938,46 @@ class IntelligentProxyCoordinator(
         recordAttemptFailure(candidate, ProxyFailureKind.TUNNEL_ERROR, msg, reachabilityOk = false)
         return Result.failure(startRes.exceptionOrNull() ?: IllegalStateException(msg))
       }
+      _state.update {
+        it.copy(
+          verificationStatus = if (verifyTelegram) TunnelVerificationStatus.TUNNEL_CONNECTED_VERIFYING else TunnelVerificationStatus.UNVERIFIED
+        )
+      }
     }
 
     // 2. Verify actual Telegram connectivity over the established route
     val probe = if (verifyTelegram) {
       routeActivator.verifyTelegramConnectivity(candidate, timeoutMs = 4500)
     } else {
-      TwoStageProbeResult(reachabilityOk = true, dnsResolvedOk = true, telegramOk = true)
+      TwoStageProbeResult(
+        reachabilityOk = true,
+        dnsResolvedOk = true,
+        telegramOk = true,
+        verificationStatus = TunnelVerificationStatus.VERIFIED,
+        verifiedSessionToken = routeActivator.currentTunnelSessionToken()
+      )
     }
 
-    val verifiedOk = if (candidate.category == ProxyCategory.TELEGRAM_PROXY) {
-      probe.telegramOk
-    } else {
-      probe.reachabilityOk && probe.failureKind == ProxyFailureKind.NONE && (!verifyTelegram || probe.telegramOk)
-    }
+    // Genuine end-to-end Telegram connectivity is required whenever verifyTelegram = true, for BOTH
+    // Telegram proxies and VPN tunnels — never treat tunnel startup or endpoint reachability alone as verified.
+    val verifiedOk = probe.failureKind == ProxyFailureKind.NONE &&
+      probe.reachabilityOk &&
+      (!verifyTelegram || probe.telegramOk)
 
     if (!verifiedOk) {
       val failKind = if (probe.failureKind != ProxyFailureKind.NONE) {
         probe.failureKind
       } else if (probe.reachabilityOk) {
         ProxyFailureKind.TELEGRAM_UNREACHABLE
+      } else if (candidate.category == ProxyCategory.TUNNEL) {
+        ProxyFailureKind.TUNNEL_ERROR
       } else {
         ProxyFailureKind.PROXY_UNREACHABLE
       }
       val reason = probe.reason ?: "${candidate.label}: ${failKind.label}"
       recordAttemptFailure(candidate, failKind, reason, reachabilityOk = probe.reachabilityOk)
       if (candidate.category == ProxyCategory.TUNNEL) {
+        // Unverified tunnels MUST be stopped cleanly before reporting failure or trying another candidate.
         runCatching { routeActivator.stopTunnel() }
       }
       return Result.failure(IllegalStateException(reason))
@@ -738,6 +998,17 @@ class IntelligentProxyCoordinator(
     )
     val refreshed = proxyRepository.getById(candidate.id) ?: candidate
     return Result.success(refreshed to probe)
+  }
+
+  private fun probeStatusFromError(error: Throwable?): TunnelVerificationStatus {
+    val msg = error?.message.orEmpty()
+    return when {
+      msg.contains("timed out", ignoreCase = true) || msg.contains("timeout", ignoreCase = true) ->
+        TunnelVerificationStatus.TIMED_OUT
+      msg.contains("telegram", ignoreCase = true) || msg.contains("unreachable", ignoreCase = true) ->
+        TunnelVerificationStatus.TELEGRAM_UNREACHABLE
+      else -> TunnelVerificationStatus.FAILED
+    }
   }
 
   private suspend fun recordAttemptFailure(

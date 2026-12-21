@@ -24,7 +24,16 @@ import com.example.engine.TdlibEngineManager
 import com.example.engine.TelegramSessionEvent
 import com.example.engine.TelegramSessionReducer
 import com.example.engine.TelegramSessionTransport
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import com.example.security.LogRedactor
+import com.example.ui.screens.accounts.TelegramAuthDialog
+import com.example.ui.theme.ConduitTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -46,6 +55,9 @@ import java.nio.file.Files
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ConduitTelegramAuthTest {
+
+  @get:org.junit.Rule
+  val composeRule = createComposeRule()
 
   private lateinit var db: ConduitDatabase
   private lateinit var accountRepo: AccountRepository
@@ -343,6 +355,162 @@ class ConduitTelegramAuthTest {
     assertTrue(CountryCodeCatalog.normalizePhone("+44", "12").isFailure)
   }
 
+  @Test
+  fun emailAuthFlow_handlesAddressCodeResendResetAndErrors() = runTest {
+    // 1) Email-specific TDLib error parsing
+    assertEquals(AuthFailureKind.INVALID_EMAIL, TelegramErrorParser.parse(400, "EMAIL_INVALID").kind)
+    assertEquals(AuthFailureKind.EMAIL_NOT_ALLOWED, TelegramErrorParser.parse(400, "EMAIL_NOT_ALLOWED").kind)
+    assertEquals(AuthFailureKind.EMAIL_UNCONFIRMED, TelegramErrorParser.parse(400, "EMAIL_UNCONFIRMED").kind)
+    assertEquals(AuthFailureKind.INVALID_CODE, TelegramErrorParser.parse(400, "EMAIL_CODE_INVALID").kind)
+    assertEquals(AuthFailureKind.EXPIRED_CODE, TelegramErrorParser.parse(400, "EMAIL_HASH_EXPIRED").kind)
+    assertEquals(AuthFailureKind.RATE_LIMITED, TelegramErrorParser.parse(400, "RESET_REQUEST_LIMIT").kind)
+
+    val transports = mutableListOf<FakeSessionTransport>()
+    val manager = TdlibEngineManager(
+      sessionRootDir = sessionRoot,
+      accountRepository = accountRepo,
+      secretCipher = fakeCipher,
+      transportFactory = { onEvent -> FakeSessionTransport(onEvent).also { transports += it } }
+    )
+    val accountId = accountRepo.saveAccount(
+      TelegramAccountModel(
+        label = "Email Acct",
+        maskedPhone = "+15••••99",
+        credentialProfileId = null,
+        sessionDirName = "acct_email"
+      )
+    )
+    manager.startSession(accountId, 99999, "0123456789abcdef0123456789abcdef", "acct_email", false)
+    val transport = transports.single()
+    transport.emit(TelegramSessionEvent.WaitTdlibParameters)
+    awaitUntil { transport.receivedDbDir != null }
+
+    // 2) WaitEmailAddress -> local invalid email rejected without invoking transport
+    transport.emit(TelegramSessionEvent.WaitEmailAddress(allowAppleId = false, allowGoogleId = true))
+    assertTrue(manager.sessions.value[accountId]?.authStep is TelegramAuthStep.WaitEmailAddress)
+
+    val invalidRes = manager.submitEmailAddress(accountId, "not-an-email")
+    assertTrue(invalidRes.isFailure)
+    assertNull(transport.submittedEmail)
+    assertEquals(AuthFailureKind.INVALID_EMAIL, manager.sessions.value[accountId]?.activeError?.kind)
+
+    // 3) Valid email -> transport receives email -> WaitEmailCode -> resend -> reset -> new email -> Verify -> Authorized
+    assertTrue(manager.submitEmailAddress(accountId, "user@example.com").isSuccess)
+    assertEquals("user@example.com", transport.submittedEmail)
+
+    transport.emit(
+      TelegramSessionEvent.WaitEmailCode(
+        emailPattern = "u***@example.com",
+        codeLength = 6,
+        resetAvailableInSeconds = 120,
+        canResetEmail = true,
+        allowAppleId = false,
+        allowGoogleId = false
+      )
+    )
+    val codeStep = manager.sessions.value[accountId]?.authStep as TelegramAuthStep.WaitEmailCode
+    assertEquals("u***@example.com", codeStep.emailPattern)
+    assertEquals(6, codeStep.codeLength)
+    assertTrue(codeStep.canResetEmail)
+
+    assertTrue(manager.resendEmailCode(accountId).isSuccess)
+    assertEquals(1, transport.resendEmailCount)
+
+    assertTrue(manager.resetEmailAddress(accountId).isSuccess)
+    assertEquals(1, transport.resetEmailCount)
+    transport.emit(TelegramSessionEvent.WaitEmailAddress())
+    assertTrue(manager.submitEmailAddress(accountId, "backup@example.com").isSuccess)
+    assertEquals("backup@example.com", transport.submittedEmail)
+
+    transport.emit(
+      TelegramSessionEvent.WaitEmailCode(
+        emailPattern = "b***@example.com",
+        codeLength = 6,
+        resetAvailableInSeconds = 0,
+        canResetEmail = true
+      )
+    )
+    assertTrue(manager.submitEmailCode(accountId, "482910").isSuccess)
+    assertEquals("482910", transport.submittedEmailCode)
+
+    transport.profileToReturn = TelegramUserProfile(userId = 555666L, displayName = "Email Verified", maskedPhone = "+15••••99")
+    transport.emit(TelegramSessionEvent.Authorized(TelegramUserProfile(0L, "Telegram Account")))
+    awaitUntil { accountRepo.getAccountById(accountId)?.authState == AccountAuthState.AUTHORIZED }
+    assertEquals(TelegramConnectionState.CONNECTED, manager.sessions.value[accountId]?.connectionState)
+    manager.shutdown()
+  }
+
+  @Test
+  fun telegramAuthDialog_emailAddressAndCodeSteps_renderAndInvokeCallbacks() {
+    val account = TelegramAccountModel(
+      id = 9L,
+      label = "UI Email Test",
+      maskedPhone = "+15••••88",
+      credentialProfileId = 1L,
+      sessionDirName = "ui_email"
+    )
+    var currentSnapshot = androidx.compose.runtime.mutableStateOf(
+      TelegramAccountSessionSnapshot(
+        accountId = 9L,
+        connectionState = TelegramConnectionState.WAITING_FOR_AUTH,
+        authStep = TelegramAuthStep.WaitEmailAddress(allowGoogleId = true)
+      )
+    )
+    var sentEmail: String? = null
+    var sentEmailCode: String? = null
+    var resendClicked = false
+    var resetClicked = false
+
+    composeRule.setContent {
+      ConduitTheme {
+        TelegramAuthDialog(
+          account = account,
+          session = currentSnapshot.value,
+          onSubmitPhone = {},
+          onSubmitCode = {},
+          onResendCode = {},
+          onSubmitPassword = {},
+          onSubmitEmailAddress = { sentEmail = it },
+          onSubmitEmailCode = { sentEmailCode = it },
+          onResendEmailCode = { resendClicked = true },
+          onResetEmailAddress = { resetClicked = true },
+          onRequestQr = {},
+          onCancelQr = {},
+          onReconnect = {},
+          onMessage = {},
+          onDismiss = {}
+        )
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("auth_email_input").assertIsDisplayed().performTextInput("alice@example.com")
+    composeRule.onNodeWithTag("auth_submit_email_button").assertIsEnabled().performClick()
+    composeRule.waitForIdle()
+    assertEquals("alice@example.com", sentEmail)
+
+    currentSnapshot.value = TelegramAccountSessionSnapshot(
+      accountId = 9L,
+      connectionState = TelegramConnectionState.WAITING_FOR_AUTH,
+      authStep = TelegramAuthStep.WaitEmailCode(
+        emailPattern = "a***@example.com",
+        codeLength = 6,
+        resetAvailableInSeconds = 0,
+        canResetEmail = true
+      )
+    )
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("auth_email_code_input").performScrollTo().assertIsDisplayed().performTextInput("654321")
+    composeRule.onNodeWithTag("auth_verify_email_code_button").performScrollTo().assertIsEnabled().performClick()
+    composeRule.onNodeWithTag("auth_resend_email_code_button").performScrollTo().assertIsEnabled().performClick()
+    composeRule.onNodeWithTag("auth_reset_email_button").performScrollTo().assertIsEnabled().performClick()
+    composeRule.waitForIdle()
+
+    assertEquals("654321", sentEmailCode)
+    assertTrue(resendClicked)
+    assertTrue(resetClicked)
+  }
+
   private suspend fun awaitUntil(timeoutMs: Long = 2000L, predicate: suspend () -> Boolean) {
     val deadline = System.currentTimeMillis() + timeoutMs
     while (System.currentTimeMillis() < deadline) {
@@ -356,8 +524,8 @@ class ConduitTelegramAuthTest {
     override fun encrypt(plaintext: String): Result<String> =
       Result.success("fake:" + Base64.encodeToString(plaintext.toByteArray(), Base64.NO_WRAP))
 
-    override fun decrypt(payload: String): Result<String> {
-      val b64 = payload.removePrefix("fake:")
+    override fun decrypt(encoded: String): Result<String> {
+      val b64 = encoded.removePrefix("fake:")
       return Result.success(String(Base64.decode(b64, Base64.NO_WRAP)))
     }
 
@@ -371,6 +539,10 @@ class ConduitTelegramAuthTest {
     var receivedDbKey: ByteArray? = null
     var receivedUseTestDc: Boolean = false
     var resendCount: Int = 0
+    var submittedEmail: String? = null
+    var submittedEmailCode: String? = null
+    var resendEmailCount: Int = 0
+    var resetEmailCount: Int = 0
     var profileToReturn: TelegramUserProfile = TelegramUserProfile(1L, "Test User")
 
     fun emit(event: TelegramSessionEvent) = onEvent(event)
@@ -400,6 +572,22 @@ class ConduitTelegramAuthTest {
       return Result.success(Unit)
     }
     override suspend fun checkPassword(password: String): Result<Unit> = Result.success(Unit)
+    override suspend fun setAuthenticationEmailAddress(email: String): Result<Unit> {
+      submittedEmail = email
+      return Result.success(Unit)
+    }
+    override suspend fun checkEmailCode(code: String): Result<Unit> {
+      submittedEmailCode = code
+      return Result.success(Unit)
+    }
+    override suspend fun resendEmailCode(): Result<Unit> {
+      resendEmailCount++
+      return Result.success(Unit)
+    }
+    override suspend fun resetEmailAddress(): Result<Unit> {
+      resetEmailCount++
+      return Result.success(Unit)
+    }
     override suspend fun requestQrCode(): Result<Unit> = Result.success(Unit)
     override suspend fun fetchCurrentUser(): Result<TelegramUserProfile> = Result.success(profileToReturn)
     override suspend fun reconnectNetwork(): Result<Unit> {

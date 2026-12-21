@@ -31,8 +31,18 @@ import com.example.domain.util.RotationDecision
 import com.example.domain.util.RotationPolicyEvaluator
 import com.example.engine.download.ConduitDownloadEngine
 import com.example.engine.download.TelegramFileGateway
+import com.example.data.repository.AccountRepository
+import com.example.domain.contracts.SecretCipher
+import com.example.domain.model.TunnelState
+import com.example.domain.model.TunnelVerificationStatus
+import com.example.engine.TdlibEngineManager
+import com.example.engine.proxy.ConduitVpnService
 import com.example.engine.proxy.IntelligentProxyCoordinator
 import com.example.engine.proxy.ProxyRouteActivator
+import com.example.engine.proxy.RealProxyRouteActivator
+import com.example.engine.proxy.SingBoxTunnelEngine
+import com.example.engine.proxy.TelegramEndpointProbe
+import com.example.engine.proxy.TunnelServiceLauncher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -809,6 +819,192 @@ class ConduitProxyFailoverTest {
     assertTrue("Expected transferred bytes recorded on Proxy B", statsB.totalTransferredBytes > 0L)
 
     engine.shutdown()
+    coordinator.shutdown()
+  }
+
+  @Test
+  fun realRouteActivator_rejectsUnconnectedAndUnverifiedTunnels_andPreventsStaleTokenReuse() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val tunnelProfile = ProxyProfileModel(
+      id = 77L,
+      label = "VLESS Real Check",
+      category = ProxyCategory.TUNNEL,
+      protocol = ProxyProtocol.VLESS,
+      host = "tunnel.example.com",
+      port = 443,
+      isEnabled = true
+    )
+    val cipher = object : SecretCipher {
+      override fun encrypt(plaintext: String): Result<String> = Result.success(plaintext)
+      override fun decrypt(encoded: String): Result<String> = Result.success(encoded)
+      override fun checkHealth(): SecretCipher.VaultHealth = SecretCipher.VaultHealth(true, "test")
+    }
+    val accountRepo = AccountRepository(db.apiProfileDao(), db.accountDao())
+    val tdlibManager = TdlibEngineManager(Files.createTempDirectory("td_probe_test").toFile(), accountRepo, cipher)
+    val singBoxEngine = SingBoxTunnelEngine(
+      context = context,
+      proxyRepository = proxyRepo,
+      settingsRepository = settingsRepo,
+      secretCipher = cipher,
+      serviceLauncher = object : TunnelServiceLauncher {
+        override fun prepareVpnIntent(context: Context) = null
+        override fun startVpnService(context: Context, intent: android.content.Intent) = Unit
+        override fun stopVpnService(context: Context, intent: android.content.Intent) = Unit
+      }
+    )
+
+    val currentState = java.util.concurrent.atomic.AtomicReference<TunnelState>(TunnelState.Stopped)
+    val probeBehavior = java.util.concurrent.atomic.AtomicReference<suspend () -> Result<Long>>({ Result.success(25L) })
+    val activator = RealProxyRouteActivator(
+      tdlibManager = tdlibManager,
+      tunnelEngine = singBoxEngine,
+      secretCipher = cipher,
+      proxyEngine = simEnv,
+      telegramEndpointProbe = object : TelegramEndpointProbe {
+        override suspend fun probeTelegramThroughActiveRoute(timeoutMs: Int): Result<Long> =
+          probeBehavior.get().invoke()
+      },
+      tunnelStateProvider = { currentState.get() }
+    )
+
+    // 1) Stopped / Starting state must fail verification
+    currentState.set(TunnelState.Starting(tunnelProfile.id, tunnelProfile.label, sessionToken = 10L))
+    val startingRes = activator.verifyTelegramConnectivity(tunnelProfile, timeoutMs = 1000)
+    assertFalse(startingRes.telegramOk)
+    assertEquals(TunnelVerificationStatus.FAILED, startingRes.verificationStatus)
+
+    // 2) Connected tunnel with unreachable Telegram DC endpoint must report TELEGRAM_UNREACHABLE (never ok!)
+    currentState.set(
+      TunnelState.Connected(
+        profileId = tunnelProfile.id,
+        label = tunnelProfile.label,
+        server = "tunnel.example.com:443",
+        protocol = ProxyProtocol.VLESS,
+        dualStack = true,
+        dnsSummary = "1.1.1.1",
+        sessionToken = 11L
+      )
+    )
+    probeBehavior.set { Result.failure(java.io.IOException("Connection reset by tunnel exit")) }
+    val blockedRes = activator.verifyTelegramConnectivity(tunnelProfile, timeoutMs = 1000)
+    assertTrue(blockedRes.reachabilityOk)
+    assertFalse(blockedRes.telegramOk)
+    assertEquals(ProxyFailureKind.TELEGRAM_UNREACHABLE, blockedRes.failureKind)
+    assertEquals(TunnelVerificationStatus.TELEGRAM_UNREACHABLE, blockedRes.verificationStatus)
+
+    // 3) Mid-probe disconnect / token rotation invalidates result
+    probeBehavior.set {
+      currentState.set(TunnelState.Stopped)
+      Result.success(19L)
+    }
+    val staleRes = activator.verifyTelegramConnectivity(tunnelProfile, timeoutMs = 1000)
+    assertFalse(staleRes.telegramOk)
+    assertEquals(TunnelVerificationStatus.FAILED, staleRes.verificationStatus)
+
+    // 4) Matching connected session + passing Telegram DC TLS probe -> VERIFIED with session token
+    currentState.set(
+      TunnelState.Connected(
+        profileId = tunnelProfile.id,
+        label = tunnelProfile.label,
+        server = "tunnel.example.com:443",
+        protocol = ProxyProtocol.VLESS,
+        dualStack = true,
+        dnsSummary = "1.1.1.1",
+        sessionToken = 12L
+      )
+    )
+    probeBehavior.set { Result.success(31L) }
+    val verifiedRes = activator.verifyTelegramConnectivity(tunnelProfile, timeoutMs = 1000)
+    assertTrue(verifiedRes.telegramOk)
+    assertEquals(31L, verifiedRes.latencyMs)
+    assertEquals(TunnelVerificationStatus.VERIFIED, verifiedRes.verificationStatus)
+    assertEquals(12L, verifiedRes.verifiedSessionToken)
+
+    tdlibManager.shutdown()
+  }
+
+  @Test
+  fun tunnelConnectsButTelegramVerificationFails_stopsUnverifiedTunnelAndFallsBackWithoutInfiniteLoop() = runBlocking {
+    settingsRepo.update(
+      AppSettings(
+        autoFailoverProxy = true,
+        proxyRotationOnFailure = true,
+        proxyCooldownSeconds = 0,
+        proxyFailoverScope = ProxyFailoverScope.UNIFIED_POOL
+      )
+    )
+    val tunnelA = proxyRepo.saveProxy(
+      ProxyProfileModel(
+        label = "Tunnel A Unverified",
+        category = ProxyCategory.TUNNEL,
+        protocol = ProxyProtocol.VLESS,
+        host = "198.51.100.81",
+        port = 443,
+        isEnabled = true,
+        failoverPriority = 10
+      )
+    )
+    val tunnelB = proxyRepo.saveProxy(
+      ProxyProfileModel(
+        label = "Tunnel B Verified",
+        category = ProxyCategory.TUNNEL,
+        protocol = ProxyProtocol.TROJAN,
+        host = "198.51.100.82",
+        port = 443,
+        isEnabled = true,
+        failoverPriority = 20
+      )
+    )
+
+    // Tunnel A connects (reachabilityOk=true), but Telegram verification fails!
+    simEnv.probeBehaviors[tunnelA] = TwoStageProbeResult(
+      reachabilityOk = true,
+      dnsResolvedOk = true,
+      telegramOk = false,
+      failureKind = ProxyFailureKind.TELEGRAM_UNREACHABLE,
+      reason = "Tunnel connected, Telegram DC blocked",
+      verificationStatus = TunnelVerificationStatus.TELEGRAM_UNREACHABLE
+    )
+    simEnv.probeBehaviors[tunnelB] = TwoStageProbeResult(
+      reachabilityOk = true,
+      dnsResolvedOk = true,
+      telegramOk = true,
+      latencyMs = 44L,
+      failureKind = ProxyFailureKind.NONE,
+      verificationStatus = TunnelVerificationStatus.VERIFIED,
+      verifiedSessionToken = 99L
+    )
+
+    val coordinator = createCoordinator()
+    val exhaustedCount = AtomicInteger(0)
+    coordinator.attachDownloadCallbacks(
+      onHold = {},
+      onResume = {},
+      onExhausted = { exhaustedCount.incrementAndGet() }
+    )
+
+    // Activate Tunnel A with verifyTelegram = true: A connects -> verification fails -> stops unverified A -> auto-switches to B!
+    val firstRes = coordinator.activateProfile(tunnelA, verifyTelegram = true)
+    assertTrue(firstRes.isSuccess)
+    assertEquals(tunnelB, firstRes.getOrThrow().id)
+    assertTrue("Unverified tunnel A must be stopped", simEnv.stoppedTunnelCount.get() >= 1)
+    assertEquals(TunnelVerificationStatus.VERIFIED, coordinator.state.value.verificationStatus)
+    assertEquals(ProxyFailoverPhase.ACTIVE_VERIFIED, coordinator.state.value.phase)
+
+    // Now make Tunnel B also fail Telegram verification and rotate -> terminates cleanly in EXHAUSTED without looping back to A
+    simEnv.probeBehaviors[tunnelB] = TwoStageProbeResult(
+      reachabilityOk = true,
+      dnsResolvedOk = true,
+      telegramOk = false,
+      failureKind = ProxyFailureKind.TIMEOUT,
+      reason = "Tunnel connected, Telegram timed out",
+      verificationStatus = TunnelVerificationStatus.TIMED_OUT
+    )
+    val secondRes = coordinator.rotateNow(reason = "All tunnels block Telegram", ignoreCooldown = true)
+    assertTrue(secondRes.isFailure)
+    assertFalse("No unverified tunnel may remain active", simEnv.isTunnelActive())
+    assertEquals(ProxyFailoverPhase.EXHAUSTED, coordinator.state.value.phase)
+    assertTrue(exhaustedCount.get() >= 1)
     coordinator.shutdown()
   }
 }

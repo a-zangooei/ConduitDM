@@ -7,6 +7,7 @@ import com.example.domain.model.ChunkState
 import com.example.domain.model.DailyStatModel
 import com.example.domain.model.DownloadChunkModel
 import com.example.domain.model.DownloadHistoryModel
+import com.example.domain.model.DownloadHoldReason
 import com.example.domain.model.DownloadPriority
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.DownloadTaskModel
@@ -95,13 +96,15 @@ class ConduitDownloadEngine(
 
   private val engineScope = CoroutineScope(SupervisorJob() + ioDispatcher)
   private val schedulerMutex = Mutex()
+  private val policyHoldMutex = Mutex()
+  private val reconcileMutex = Mutex()
   private val globalRequestMutex = Mutex()
   private val globalActiveRequests = AtomicInteger(0)
   private val globalMaxRequests = AtomicInteger(8)
   private val activeJobs = ConcurrentHashMap<Long, Job>()
   private val taskRateLimiters = ConcurrentHashMap<Long, TokenBucketRateLimiter>()
   private val taskConcurrencyControllers = ConcurrentHashMap<Long, DynamicConcurrencyController>()
-  private val activePolicyHolds = ConcurrentHashMap.newKeySet<String>()
+  private val activePolicyHolds = ConcurrentHashMap.newKeySet<DownloadHoldReason>()
   private val globalRateLimiter = TokenBucketRateLimiter(0L)
   private val maxChunkRetries = 3
   private val completedThisSession = AtomicInteger(0)
@@ -145,6 +148,10 @@ class ConduitDownloadEngine(
       val tempRelativePath = "$finalRelativePath.part"
       val now = nowMillisProvider()
 
+      val blockingHolds = (settings.activePolicyHoldReasons + activePolicyHolds) - DownloadHoldReason.PROXY_FAILOVER
+      val initialStatus = if (blockingHolds.isNotEmpty()) DownloadStatus.PAUSED else DownloadStatus.QUEUED
+      val initialReason = if (blockingHolds.isNotEmpty()) formatHoldSummary(blockingHolds) else null
+
       val taskId = downloadRepository.saveTask(
         DownloadTaskModel(
           accountId = file.accountId,
@@ -153,12 +160,14 @@ class ConduitDownloadEngine(
           sourceReference = file.sourceReference,
           totalBytes = file.totalBytes,
           downloadedBytes = 0L,
-          status = DownloadStatus.QUEUED,
+          status = initialStatus,
           priority = priority,
           chunkLimit = chunkLimit.coerceIn(1, settings.defaultChunkCeiling.coerceAtLeast(1)),
           speedLimitKbps = speedLimitKbps.coerceAtLeast(0),
           maxRetries = settings.retryMaxAttempts,
           destinationRelativePath = finalRelativePath,
+          failureReason = initialReason,
+          policyHoldReasons = blockingHolds,
           chatId = file.chatId,
           messageId = file.messageId,
           telegramFileId = file.telegramFileId,
@@ -193,8 +202,8 @@ class ConduitDownloadEngine(
       // Queue-only manual metadata tasks stay persisted cleanly without fabricating transfers.
       return@withContext Result.success(Unit)
     }
-    if (task.status != DownloadStatus.QUEUED) {
-      downloadRepository.updateStatus(taskId, DownloadStatus.QUEUED, null)
+    if (task.status != DownloadStatus.QUEUED || task.policyHoldReasons.isNotEmpty() || task.failureReason != null) {
+      downloadRepository.updateStatusAndHolds(taskId, DownloadStatus.QUEUED, null, emptySet())
     }
     dispatchPendingTasks()
     Result.success(Unit)
@@ -202,10 +211,12 @@ class ConduitDownloadEngine(
 
   override suspend fun pauseTask(taskId: Long): Result<Unit> = withContext(ioDispatcher) {
     val job = activeJobs.remove(taskId)
-    downloadRepository.updateStatus(taskId, DownloadStatus.PAUSED, null)
     job?.cancel()
     withTimeoutOrNull(2_000L) { job?.join() }
     val task = downloadRepository.getById(taskId)
+    if (task != null && task.status != DownloadStatus.COMPLETED && task.status != DownloadStatus.FAILED && task.status != DownloadStatus.CANCELLED) {
+      downloadRepository.updateStatusAndHolds(taskId, DownloadStatus.PAUSED, null, emptySet())
+    }
     if (task?.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
       runCatching {
         gateway.releaseFileDownloadLease(
@@ -227,19 +238,19 @@ class ConduitDownloadEngine(
     val task = downloadRepository.getById(taskId)
       ?: return@withContext Result.failure(IllegalArgumentException("Task #$taskId not found."))
     if (!task.hasTelegramSource) {
-      downloadRepository.updateStatus(taskId, DownloadStatus.QUEUED, null)
+      downloadRepository.updateStatusAndHolds(taskId, DownloadStatus.QUEUED, null, emptySet())
       return@withContext Result.success(Unit)
     }
-    downloadRepository.updateStatus(taskId, DownloadStatus.QUEUED, null)
+    downloadRepository.updateStatusAndHolds(taskId, DownloadStatus.QUEUED, null, emptySet())
     dispatchPendingTasks()
     Result.success(Unit)
   }
 
   override suspend fun cancelTask(taskId: Long): Result<Unit> = withContext(ioDispatcher) {
     val job = activeJobs.remove(taskId)
-    downloadRepository.updateStatus(taskId, DownloadStatus.CANCELLED, null)
     job?.cancel()
     withTimeoutOrNull(2_000L) { job?.join() }
+    downloadRepository.updateStatusAndHolds(taskId, DownloadStatus.CANCELLED, null, emptySet())
     val task = downloadRepository.getById(taskId)
     if (task != null) {
       if (task.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
@@ -293,14 +304,29 @@ class ConduitDownloadEngine(
     }
   }
 
+  override suspend fun resumeScheduledQueue() {
+    withContext(ioDispatcher) {
+      _isQueuePaused.value = false
+      val settings = currentSettings()
+      if (settings.queuePaused) {
+        settingsRepository.update(settings.copy(queuePaused = false))
+      }
+      dispatchPendingTasks()
+      logger?.info(LogTag.DOWNLOAD, "Scheduled queue dispatch triggered (manual user pauses preserved).")
+    }
+  }
+
   override suspend fun pauseAll() = withContext(ioDispatcher) {
     val pending = downloadRepository.getPendingOrActiveTasks()
     pending.forEach { task ->
       if (task.hasTelegramSource) {
         val job = activeJobs.remove(task.id)
-        downloadRepository.updateStatus(task.id, DownloadStatus.PAUSED, "Paused by user")
         job?.cancel()
         withTimeoutOrNull(2_000L) { job?.join() }
+        val latest = downloadRepository.getById(task.id)
+        if (latest != null && latest.status != DownloadStatus.COMPLETED && latest.status != DownloadStatus.FAILED && latest.status != DownloadStatus.CANCELLED) {
+          downloadRepository.updateStatusAndHolds(task.id, DownloadStatus.PAUSED, "Paused by user", emptySet())
+        }
         if (task.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
           runCatching {
             gateway.releaseFileDownloadLease(
@@ -321,7 +347,7 @@ class ConduitDownloadEngine(
     val tasks = downloadRepository.tasks.first()
     tasks
       .filter { it.hasTelegramSource && it.status == DownloadStatus.PAUSED }
-      .forEach { downloadRepository.updateStatus(it.id, DownloadStatus.QUEUED, null) }
+      .forEach { downloadRepository.updateStatusAndHolds(it.id, DownloadStatus.QUEUED, null, emptySet()) }
     dispatchPendingTasks()
   }
 
@@ -391,26 +417,74 @@ class ConduitDownloadEngine(
   }
 
   override suspend fun reconcileAfterRestart() = withContext(ioDispatcher) {
-    val settings = currentSettings()
-    _isQueuePaused.value = settings.queuePaused
-    globalRateLimiter.updateLimitBytesPerSecond(settings.globalSpeedLimitKbps * 1024L)
-    globalMaxRequests.set(settings.globalMaxChunkRequests.coerceIn(2, 32))
-    val orphaned = downloadRepository.getPendingOrActiveTasks()
-    var count = 0
-    for (task in orphaned) {
-      if (task.hasTelegramSource && task.status != DownloadStatus.QUEUED && !activeJobs.containsKey(task.id)) {
-        downloadRepository.updateStatus(
-          task.id,
-          DownloadStatus.PAUSED,
-          "Interrupted by restart — tap Resume to continue from saved chunks"
-        )
-        count++
+    var shouldDispatch = false
+    reconcileMutex.withLock {
+      val settings = currentSettings()
+      _isQueuePaused.value = settings.queuePaused
+      globalRateLimiter.updateLimitBytesPerSecond(settings.globalSpeedLimitKbps * 1024L)
+      globalMaxRequests.set(settings.globalMaxChunkRequests.coerceIn(2, 32))
+
+      val persistedGlobalHolds = settings.activePolicyHoldReasons - DownloadHoldReason.PROXY_FAILOVER
+      activePolicyHolds.clear()
+      activePolicyHolds.addAll(persistedGlobalHolds)
+
+      val allTasks = downloadRepository.tasks.first()
+      var requeuedCount = 0
+      var heldCount = 0
+
+      for (task in allTasks) {
+        if (!task.hasTelegramSource) continue
+        when {
+          task.status in listOf(DownloadStatus.PREPARING, DownloadStatus.ACTIVE, DownloadStatus.VERIFYING) &&
+            !activeJobs.containsKey(task.id) -> {
+            val activeHolds = persistedGlobalHolds + (task.effectiveHoldReasons - DownloadHoldReason.PROXY_FAILOVER)
+            if (activeHolds.isNotEmpty()) {
+              downloadRepository.updateStatusAndHolds(
+                id = task.id,
+                status = DownloadStatus.PAUSED,
+                reason = formatHoldSummary(activeHolds),
+                policyHoldReasons = activeHolds
+              )
+              heldCount++
+            } else {
+              downloadRepository.updateStatusAndHolds(
+                id = task.id,
+                status = DownloadStatus.QUEUED,
+                reason = null,
+                policyHoldReasons = emptySet()
+              )
+              requeuedCount++
+            }
+          }
+          // Backfill legacy failureReason-only hold metadata if present without breaking user pauses
+          task.status == DownloadStatus.PAUSED &&
+            task.policyHoldReasons.isEmpty() &&
+            task.effectiveHoldReasons.isNotEmpty() -> {
+            val backfilled = task.effectiveHoldReasons
+            downloadRepository.updateStatusAndHolds(
+              id = task.id,
+              status = DownloadStatus.PAUSED,
+              reason = task.failureReason ?: formatHoldSummary(backfilled),
+              policyHoldReasons = backfilled
+            )
+          }
+        }
       }
+
+      if (requeuedCount > 0 || heldCount > 0) {
+        logger?.info(
+          LogTag.DOWNLOAD,
+          "Restart recovery reconciled $requeuedCount interrupted task(s) to queue and retained $heldCount under active policy holds."
+        )
+      }
+      refreshActiveFlag()
+      shouldDispatch = !settings.queuePaused &&
+        failoverGate?.isHolding?.value != true &&
+        persistedGlobalHolds.isEmpty()
     }
-    if (count > 0) {
-      logger?.warn(LogTag.DOWNLOAD, "Reconciled $count interrupted download(s) safely after restart.")
+    if (shouldDispatch) {
+      dispatchPendingTasks()
     }
-    refreshActiveFlag()
   }
 
   override suspend fun holdForProxyFailover(reason: String) = withContext(ioDispatcher) {
@@ -422,20 +496,24 @@ class ConduitDownloadEngine(
         return@forEach
       }
       if (current.status == DownloadStatus.VERIFYING) {
-        // Let atomic rename + markCompleted settle rather than tearing a finalized file back to PAUSED.
         withTimeoutOrNull(2_000L) { activeJobs[taskId]?.join() }
         return@forEach
       }
       val job = activeJobs.remove(taskId)
-      downloadRepository.updateStatus(
-        taskId,
-        DownloadStatus.PAUSED,
-        "${FAILOVER_HOLD_PREFIX}$reason".take(240)
-      )
       job?.cancel()
       withTimeoutOrNull(2_000L) { job?.join() }
       val task = downloadRepository.getById(taskId)
-      if (task?.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
+      if (task == null || task.status == DownloadStatus.COMPLETED || task.status == DownloadStatus.CANCELLED || task.status == DownloadStatus.FAILED) {
+        return@forEach
+      }
+      val updatedHolds = task.effectiveHoldReasons + DownloadHoldReason.PROXY_FAILOVER
+      downloadRepository.updateStatusAndHolds(
+        id = taskId,
+        status = DownloadStatus.PAUSED,
+        reason = formatHoldFailureReason(FAILOVER_HOLD_PREFIX, reason, updatedHolds),
+        policyHoldReasons = updatedHolds
+      )
+      if (task.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
         runCatching {
           gateway.releaseFileDownloadLease(
             accountId = task.accountId,
@@ -458,19 +536,33 @@ class ConduitDownloadEngine(
   }
 
   override suspend fun resumeAfterProxyFailover(reason: String) = withContext(ioDispatcher) {
-    val allTasks = downloadRepository.tasks.first()
-    val heldTasks = allTasks.filter { task ->
-      task.hasTelegramSource &&
-        task.status == DownloadStatus.PAUSED &&
-        task.failureReason?.startsWith(FAILOVER_HOLD_PREFIX) == true
+    var resumedCount = 0
+    policyHoldMutex.withLock {
+      val settings = currentSettings()
+      val activeGlobal = (settings.activePolicyHoldReasons + activePolicyHolds) - DownloadHoldReason.PROXY_FAILOVER
+      val allTasks = downloadRepository.tasks.first()
+      for (task in allTasks) {
+        if (!task.hasTelegramSource || task.status != DownloadStatus.PAUSED) continue
+        val taskHolds = task.effectiveHoldReasons
+        if (DownloadHoldReason.PROXY_FAILOVER !in taskHolds) continue
+        val remaining = (taskHolds - DownloadHoldReason.PROXY_FAILOVER) + activeGlobal
+        if (remaining.isEmpty()) {
+          downloadRepository.updateStatusAndHolds(task.id, DownloadStatus.QUEUED, null, emptySet())
+          resumedCount++
+        } else {
+          downloadRepository.updateStatusAndHolds(
+            id = task.id,
+            status = DownloadStatus.PAUSED,
+            reason = formatHoldSummary(remaining),
+            policyHoldReasons = remaining
+          )
+        }
+      }
     }
-    heldTasks.forEach { task ->
-      downloadRepository.updateStatus(task.id, DownloadStatus.QUEUED, null)
-    }
-    if (heldTasks.isNotEmpty()) {
+    if (resumedCount > 0) {
       logger?.info(
         LogTag.DOWNLOAD,
-        "Auto-resuming ${heldTasks.size} held transfer(s) after route verification ($reason)."
+        "Auto-resuming $resumedCount held transfer(s) after route verification ($reason)."
       )
       dispatchPendingTasks()
     }
@@ -479,66 +571,99 @@ class ConduitDownloadEngine(
   override suspend fun pauseOnFailoverExhausted(reason: String) = withContext(ioDispatcher) {
     val allTasks = downloadRepository.tasks.first()
     allTasks
-      .filter { it.status == DownloadStatus.PAUSED && it.failureReason?.startsWith(FAILOVER_HOLD_PREFIX) == true }
+      .filter { it.status == DownloadStatus.PAUSED && DownloadHoldReason.PROXY_FAILOVER in it.effectiveHoldReasons }
       .forEach { task ->
-        downloadRepository.updateStatus(
-          task.id,
-          DownloadStatus.PAUSED,
-          "Proxy failover exhausted: $reason".take(240)
+        val holds = task.effectiveHoldReasons + DownloadHoldReason.PROXY_FAILOVER
+        downloadRepository.updateStatusAndHolds(
+          id = task.id,
+          status = DownloadStatus.PAUSED,
+          reason = "Proxy failover exhausted: $reason".take(240),
+          policyHoldReasons = holds
         )
       }
   }
 
   override suspend fun holdByPolicy(reasonPrefix: String, reason: String) = withContext(ioDispatcher) {
-    activePolicyHolds.add(reasonPrefix)
-    val pendingOrActive = downloadRepository.getPendingOrActiveTasks()
+    val holdKey = holdReasonFromPrefix(reasonPrefix)
     var heldCount = 0
-    for (task in pendingOrActive) {
-      if (!task.hasTelegramSource) continue
-      val job = activeJobs.remove(task.id)
-      downloadRepository.updateStatus(
-        task.id,
-        DownloadStatus.PAUSED,
-        "${reasonPrefix}$reason".take(240)
-      )
-      job?.cancel()
-      withTimeoutOrNull(2_000L) { job?.join() }
-      if (job != null && task.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
-        runCatching {
-          gateway.releaseFileDownloadLease(
-            accountId = task.accountId,
-            fileId = task.telegramFileId,
-            ownerId = taskOwnerId(task.id),
-            deleteCachedIfIdle = false
+    policyHoldMutex.withLock {
+      activePolicyHolds.add(holdKey)
+      persistGlobalHoldChange { current -> current + holdKey }
+
+      val allTasks = downloadRepository.tasks.first()
+      for (task in allTasks) {
+        if (!task.hasTelegramSource) continue
+        val eligible = task.status in listOf(DownloadStatus.QUEUED, DownloadStatus.PREPARING, DownloadStatus.ACTIVE) ||
+          (task.status == DownloadStatus.PAUSED && task.isHeldByPolicy)
+        if (!eligible) continue
+
+        if (task.status == DownloadStatus.VERIFYING) {
+          withTimeoutOrNull(2_000L) { activeJobs[task.id]?.join() }
+          val latest = downloadRepository.getById(task.id)
+          if (latest?.status == DownloadStatus.COMPLETED || latest?.status == DownloadStatus.FAILED) continue
+        }
+
+        val job = activeJobs.remove(task.id)
+        job?.cancel()
+        withTimeoutOrNull(2_000L) { job?.join() }
+        val latestTask = downloadRepository.getById(task.id) ?: continue
+        if (latestTask.status == DownloadStatus.COMPLETED || latestTask.status == DownloadStatus.FAILED || latestTask.status == DownloadStatus.CANCELLED) {
+          continue
+        }
+        val existingHolds = latestTask.effectiveHoldReasons
+        val updatedHolds = existingHolds + holdKey
+        val nextReason = formatHoldFailureReason(reasonPrefix, reason, updatedHolds)
+        if (job != null || latestTask.status != DownloadStatus.PAUSED || existingHolds != updatedHolds || latestTask.failureReason != nextReason) {
+          downloadRepository.updateStatusAndHolds(
+            id = task.id,
+            status = DownloadStatus.PAUSED,
+            reason = nextReason,
+            policyHoldReasons = updatedHolds
           )
         }
+        if (job != null && latestTask.accountId != null && latestTask.telegramFileId != null && latestTask.telegramFileId != 0) {
+          runCatching {
+            gateway.releaseFileDownloadLease(
+              accountId = latestTask.accountId,
+              fileId = latestTask.telegramFileId,
+              ownerId = taskOwnerId(task.id),
+              deleteCachedIfIdle = false
+            )
+          }
+        }
+        clearMetricsSpeed(task.id)
+        heldCount++
       }
-      clearMetricsSpeed(task.id)
-      heldCount++
+      refreshActiveFlag()
     }
-    refreshActiveFlag()
     if (heldCount > 0) {
-      logger?.info(LogTag.SCHEDULER, "Held $heldCount download(s): $reasonPrefix$reason")
+      logger?.info(LogTag.SCHEDULER, "Held $heldCount download(s) [$holdKey]: $reasonPrefix$reason")
     }
   }
 
   override suspend fun pauseActiveByPolicy(reasonPrefix: String, reason: String) = withContext(ioDispatcher) {
+    val holdKey = holdReasonFromPrefix(reasonPrefix)
     val activeIds = activeJobs.keys.toList()
     for (taskId in activeIds) {
       val job = activeJobs.remove(taskId)
-      downloadRepository.updateStatus(
-        taskId,
-        DownloadStatus.PAUSED,
-        "${reasonPrefix}$reason".take(240)
-      )
       job?.cancel()
       withTimeoutOrNull(2_000L) { job?.join() }
-      val task = downloadRepository.getById(taskId)
-      if (task?.accountId != null && task.telegramFileId != null && task.telegramFileId != 0) {
+      val current = downloadRepository.getById(taskId) ?: continue
+      if (current.status == DownloadStatus.COMPLETED || current.status == DownloadStatus.FAILED || current.status == DownloadStatus.CANCELLED) {
+        continue
+      }
+      val updatedHolds = current.effectiveHoldReasons + holdKey
+      downloadRepository.updateStatusAndHolds(
+        id = taskId,
+        status = DownloadStatus.PAUSED,
+        reason = formatHoldFailureReason(reasonPrefix, reason, updatedHolds),
+        policyHoldReasons = updatedHolds
+      )
+      if (current.accountId != null && current.telegramFileId != null && current.telegramFileId != 0) {
         runCatching {
           gateway.releaseFileDownloadLease(
-            accountId = task.accountId,
-            fileId = task.telegramFileId,
+            accountId = current.accountId,
+            fileId = current.telegramFileId,
             ownerId = taskOwnerId(taskId),
             deleteCachedIfIdle = false
           )
@@ -548,25 +673,45 @@ class ConduitDownloadEngine(
     }
     refreshActiveFlag()
     if (activeIds.isNotEmpty()) {
-      logger?.info(LogTag.SCHEDULER, "Paused ${activeIds.size} active download(s): $reasonPrefix$reason")
+      logger?.info(LogTag.SCHEDULER, "Paused ${activeIds.size} active download(s) [$holdKey]: $reasonPrefix$reason")
     }
   }
 
   override suspend fun resumeByPolicy(reasonPrefix: String, reason: String) = withContext(ioDispatcher) {
-    activePolicyHolds.remove(reasonPrefix)
-    val allTasks = downloadRepository.tasks.first()
-    val heldTasks = allTasks.filter { task ->
-      task.hasTelegramSource &&
-        task.status == DownloadStatus.PAUSED &&
-        task.failureReason?.startsWith(reasonPrefix) == true
+    val holdKey = holdReasonFromPrefix(reasonPrefix)
+    var resumedCount = 0
+    var canDispatch = false
+    policyHoldMutex.withLock {
+      activePolicyHolds.remove(holdKey)
+      val persistedRemaining = persistGlobalHoldChange { current -> current - holdKey }
+      val remainingGlobal = (activePolicyHolds + persistedRemaining) - DownloadHoldReason.PROXY_FAILOVER
+
+      val allTasks = downloadRepository.tasks.first()
+      for (task in allTasks) {
+        if (!task.hasTelegramSource || task.status != DownloadStatus.PAUSED) continue
+        val taskHolds = task.effectiveHoldReasons
+        // Never touch user-paused tasks (empty effectiveHoldReasons) or tasks held solely for another reason
+        if (holdKey !in taskHolds) continue
+
+        val remainingTaskHolds = (taskHolds - holdKey) + remainingGlobal
+        if (remainingTaskHolds.isEmpty()) {
+          downloadRepository.updateStatusAndHolds(task.id, DownloadStatus.QUEUED, null, emptySet())
+          resumedCount++
+        } else {
+          downloadRepository.updateStatusAndHolds(
+            id = task.id,
+            status = DownloadStatus.PAUSED,
+            reason = formatHoldSummary(remainingTaskHolds),
+            policyHoldReasons = remainingTaskHolds
+          )
+        }
+      }
+      canDispatch = remainingGlobal.isEmpty()
     }
-    heldTasks.forEach { task ->
-      downloadRepository.updateStatus(task.id, DownloadStatus.QUEUED, null)
+    if (resumedCount > 0) {
+      logger?.info(LogTag.SCHEDULER, "Resumed $resumedCount policy-held download(s) ($reason).")
     }
-    if (heldTasks.isNotEmpty()) {
-      logger?.info(LogTag.SCHEDULER, "Resumed ${heldTasks.size} policy-held download(s) ($reason).")
-    }
-    if (activePolicyHolds.isEmpty()) {
+    if (canDispatch) {
       dispatchPendingTasks()
     }
   }
@@ -592,17 +737,38 @@ class ConduitDownloadEngine(
       globalMaxRequests.set(settings.globalMaxChunkRequests.coerceIn(2, 32))
       if (settings.queuePaused) return
       if (failoverGate?.isHolding?.value == true) return
-      if (activePolicyHolds.isNotEmpty()) return
+      val blockingGlobalHolds = (activePolicyHolds + settings.activePolicyHoldReasons) - DownloadHoldReason.PROXY_FAILOVER
+      if (blockingGlobalHolds.isNotEmpty()) return
 
       val maxConcurrent = settings.maxConcurrentDownloads.coerceIn(1, 8)
       val slotsAvailable = maxConcurrent - activeJobs.size
       if (slotsAvailable <= 0) return
 
+      val allPendingOrActive = downloadRepository.getPendingOrActiveTasks()
+      val activePerAccount = mutableMapOf<Long, Int>()
+      allPendingOrActive.forEach { task ->
+        if (activeJobs.containsKey(task.id) && task.accountId != null) {
+          activePerAccount[task.accountId] = (activePerAccount[task.accountId] ?: 0) + 1
+        }
+      }
+      val maxPerAccount = settings.maxConcurrentDownloadsPerAccount.coerceIn(0, 8)
+
       val now = nowMillisProvider()
-      val queued = downloadRepository.getPendingOrActiveTasks()
+      val queued = allPendingOrActive
         .filter { it.hasTelegramSource && it.status == DownloadStatus.QUEUED && !activeJobs.containsKey(it.id) }
-      val candidates = FairQueueScheduler.sortForDispatch(queued, now, settings.priorityAgingMinutes)
-        .take(slotsAvailable)
+      val sorted = FairQueueScheduler.sortForDispatch(queued, now, settings.priorityAgingMinutes)
+
+      val candidates = mutableListOf<DownloadTaskModel>()
+      for (task in sorted) {
+        if (candidates.size >= slotsAvailable) break
+        val acct = task.accountId
+        if (maxPerAccount > 0 && acct != null) {
+          val runningForAcct = activePerAccount[acct] ?: 0
+          if (runningForAcct >= maxPerAccount) continue
+          activePerAccount[acct] = runningForAcct + 1
+        }
+        candidates.add(task)
+      }
 
       for (task in candidates) {
         val job = engineScope.launch {
@@ -921,15 +1087,18 @@ class ConduitDownloadEngine(
         }
       }
     } catch (_: CancellationException) {
-      // Status already set by pauseTask / cancelTask / pauseAll / holdForProxyFailover
+      // Status already set by pauseTask / cancelTask / pauseAll / holdForProxyFailover / holdByPolicy
     } catch (fe: FailoverInterruptedException) {
-      downloadRepository.updateStatus(
-        taskId,
-        DownloadStatus.PAUSED,
-        "${FAILOVER_HOLD_PREFIX}${fe.message}".take(240)
+      val current = downloadRepository.getById(taskId)
+      val holds = (current?.effectiveHoldReasons ?: emptySet()) + DownloadHoldReason.PROXY_FAILOVER
+      downloadRepository.updateStatusAndHolds(
+        id = taskId,
+        status = DownloadStatus.PAUSED,
+        reason = formatHoldFailureReason(FAILOVER_HOLD_PREFIX, fe.message.orEmpty(), holds),
+        policyHoldReasons = holds
       )
     } catch (e: StorageExhaustedException) {
-      downloadRepository.updateStatus(taskId, DownloadStatus.PAUSED, e.message)
+      downloadRepository.updateStatusAndHolds(taskId, DownloadStatus.PAUSED, e.message, emptySet())
       logger?.warn(LogTag.STORAGE, "Paused task #$taskId: ${e.message}")
     } catch (e: Exception) {
       val msg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
@@ -937,13 +1106,16 @@ class ConduitDownloadEngine(
         val isTimeout = msg.contains("TIMEOUT", ignoreCase = true) || msg.contains("TIMED OUT", ignoreCase = true)
         failoverGate?.onTransferError(msg, isTimeout)
         if (failoverGate?.isHolding?.value == true || (settings.autoFailoverProxy && failoverGate != null)) {
-          downloadRepository.updateStatus(
-            taskId,
-            DownloadStatus.PAUSED,
-            "${FAILOVER_HOLD_PREFIX}$msg".take(240)
+          val current = downloadRepository.getById(taskId)
+          val holds = (current?.effectiveHoldReasons ?: emptySet()) + DownloadHoldReason.PROXY_FAILOVER
+          downloadRepository.updateStatusAndHolds(
+            id = taskId,
+            status = DownloadStatus.PAUSED,
+            reason = formatHoldFailureReason(FAILOVER_HOLD_PREFIX, msg, holds),
+            policyHoldReasons = holds
           )
         } else if (task.retryCount < task.maxRetries) {
-          downloadRepository.updateStatus(taskId, DownloadStatus.PAUSED, "Interrupted: $msg")
+          downloadRepository.updateStatusAndHolds(taskId, DownloadStatus.PAUSED, "Interrupted: $msg", emptySet())
         } else {
           failTask(taskId, msg)
           recordDailyStat(bytesDelta = 0L, completedDelta = 0, failedDelta = 1)
@@ -1088,11 +1260,18 @@ class ConduitDownloadEngine(
   private suspend fun resolveActiveFileId(task: DownloadTaskModel, accountId: Long): Result<Int> {
     val remote = task.remoteFileId
     if (!remote.isNullOrBlank()) {
-      val refreshed = gateway.resolveRemoteFile(accountId, remote)
-      if (refreshed.isSuccess) return refreshed
+      var lastResult = gateway.resolveRemoteFile(accountId, remote)
+      var waitAttempts = 0
+      while (lastResult.isFailure && waitAttempts < 6 && isSessionStartingError(lastResult.exceptionOrNull()?.message)) {
+        currentCoroutineContext().ensureActive()
+        delay(350L)
+        waitAttempts++
+        lastResult = gateway.resolveRemoteFile(accountId, remote)
+      }
+      if (lastResult.isSuccess) return lastResult
       val existing = task.telegramFileId
       if (existing != null && existing != 0) return Result.success(existing)
-      return refreshed
+      return lastResult
     }
     val existing = task.telegramFileId
     return if (existing != null && existing != 0) {
@@ -1101,6 +1280,78 @@ class ConduitDownloadEngine(
       Result.failure(IllegalStateException("Missing Telegram file reference."))
     }
   }
+
+  private fun isSessionStartingError(msg: String?): Boolean {
+    if (msg.isNullOrBlank()) return false
+    val lower = msg.lowercase(Locale.US)
+    return lower.contains("not connected") ||
+      lower.contains("not initialized") ||
+      lower.contains("initializing") ||
+      lower.contains("disconnected")
+  }
+
+  private fun holdReasonFromPrefix(reasonPrefix: String): DownloadHoldReason = when {
+    reasonPrefix.startsWith("Held for Battery Saver") -> DownloadHoldReason.BATTERY_SAVER
+    reasonPrefix.startsWith("Held for daily transfer limit") -> DownloadHoldReason.DAILY_LIMIT
+    reasonPrefix.startsWith("Held by schedule policy") -> DownloadHoldReason.SCHEDULE_WINDOW
+    reasonPrefix.startsWith("Held for download condition") -> DownloadHoldReason.CONDITION
+    else -> DownloadHoldReason.PROXY_FAILOVER
+  }
+
+  private fun prefixForHoldReason(reason: DownloadHoldReason): String = when (reason) {
+    DownloadHoldReason.BATTERY_SAVER -> "Held for Battery Saver: "
+    DownloadHoldReason.DAILY_LIMIT -> "Held for daily transfer limit: "
+    DownloadHoldReason.SCHEDULE_WINDOW -> "Held by schedule policy: "
+    DownloadHoldReason.CONDITION -> "Held for download condition: "
+    DownloadHoldReason.PROXY_FAILOVER -> FAILOVER_HOLD_PREFIX
+  }
+
+  private fun formatHoldFailureReason(
+    primaryPrefix: String,
+    reason: String,
+    holds: Set<DownloadHoldReason>
+  ): String {
+    val cleanReason = reason.trim().ifBlank { "Active policy" }
+    return if (holds.size <= 1) {
+      "${primaryPrefix}$cleanReason".take(240)
+    } else {
+      val ordered = holds.sortedBy { it.ordinal }.joinToString(", ") { it.label }
+      "${primaryPrefix}$cleanReason · Active holds: $ordered".take(240)
+    }
+  }
+
+  private fun formatHoldSummary(holds: Set<DownloadHoldReason>): String? {
+    if (holds.isEmpty()) return null
+    val ordered = holds.sortedBy { it.ordinal }
+    val primary = ordered.first()
+    return formatHoldFailureReason(prefixForHoldReason(primary), primary.label, holds)
+  }
+
+  private suspend fun persistGlobalHoldChange(
+    transform: (Set<DownloadHoldReason>) -> Set<DownloadHoldReason>
+  ): Set<DownloadHoldReason> {
+    val current = currentSettings()
+    val updatedHolds = transform(current.activePolicyHoldReasons)
+    if (updatedHolds != current.activePolicyHoldReasons) {
+      settingsRepository.update(current.copy(activePolicyHoldReasons = updatedHolds))
+    }
+    return updatedHolds
+  }
+
+  private val DownloadTaskModel.effectiveHoldReasons: Set<DownloadHoldReason>
+    get() {
+      if (policyHoldReasons.isNotEmpty()) return policyHoldReasons
+      val msg = failureReason ?: return emptySet()
+      return when {
+        msg.startsWith("Held for Battery Saver:") -> setOf(DownloadHoldReason.BATTERY_SAVER)
+        msg.startsWith("Held for daily transfer limit:") -> setOf(DownloadHoldReason.DAILY_LIMIT)
+        msg.startsWith("Held by schedule policy:") -> setOf(DownloadHoldReason.SCHEDULE_WINDOW)
+        msg.startsWith("Held for download condition:") -> setOf(DownloadHoldReason.CONDITION)
+        msg.startsWith(FAILOVER_HOLD_PREFIX) || msg.startsWith("Proxy failover exhausted:") ->
+          setOf(DownloadHoldReason.PROXY_FAILOVER)
+        else -> emptySet()
+      }
+    }
 
   private suspend fun failTask(taskId: Long, reason: String, fileName: String? = null) {
     downloadRepository.updateStatus(taskId, DownloadStatus.FAILED, reason.take(240))

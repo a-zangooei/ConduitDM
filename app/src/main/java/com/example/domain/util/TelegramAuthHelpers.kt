@@ -79,13 +79,30 @@ object TelegramErrorParser {
     }
 
     return when {
-      upper.contains("PHONE_CODE_EXPIRED") -> AuthErrorInfo(
+      upper.contains("PHONE_CODE_EXPIRED") || upper.contains("EMAIL_HASH_EXPIRED") || upper.contains("EMAIL_VERIFY_EXPIRED") -> AuthErrorInfo(
         kind = AuthFailureKind.EXPIRED_CODE,
-        message = "This login code has expired. Request a new code and try again."
+        message = "This verification code has expired. Request a new code and try again."
       )
-      upper.contains("PHONE_CODE_INVALID") || upper.contains("PHONE_CODE_EMPTY") -> AuthErrorInfo(
+      upper.contains("PHONE_CODE_INVALID") || upper.contains("PHONE_CODE_EMPTY") ||
+        upper.contains("EMAIL_CODE_INVALID") || upper.contains("CODE_INVALID") -> AuthErrorInfo(
         kind = AuthFailureKind.INVALID_CODE,
-        message = "Invalid verification code. Double-check the digits and try again."
+        message = "Invalid verification code. Double-check the characters and try again."
+      )
+      upper.contains("EMAIL_INVALID") -> AuthErrorInfo(
+        kind = AuthFailureKind.INVALID_EMAIL,
+        message = "Invalid email address format. Check the address and try again."
+      )
+      upper.contains("EMAIL_NOT_ALLOWED") -> AuthErrorInfo(
+        kind = AuthFailureKind.EMAIL_NOT_ALLOWED,
+        message = "This email provider or address is not accepted by Telegram."
+      )
+      upper.contains("EMAIL_UNCONFIRMED") -> AuthErrorInfo(
+        kind = AuthFailureKind.EMAIL_UNCONFIRMED,
+        message = "This email address has not been confirmed yet. Enter the verification code sent to it."
+      )
+      upper.contains("RESET_REQUEST_LIMIT") -> AuthErrorInfo(
+        kind = AuthFailureKind.RATE_LIMITED,
+        message = "Email reset limit reached. Please wait before requesting another reset."
       )
       upper.contains("PASSWORD_HASH_INVALID") || upper.contains("PASSWORD_EMPTY") -> AuthErrorInfo(
         kind = AuthFailureKind.INVALID_PASSWORD,

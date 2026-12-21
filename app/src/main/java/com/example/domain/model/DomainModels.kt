@@ -74,6 +74,29 @@ enum class DownloadStatus(val label: String) {
   CANCELLED("Cancelled")
 }
 
+enum class DownloadHoldReason(val storageKey: String, val label: String) {
+  BATTERY_SAVER("BATTERY_SAVER", "Battery Saver"),
+  DAILY_LIMIT("DAILY_LIMIT", "Daily transfer limit"),
+  SCHEDULE_WINDOW("SCHEDULE_WINDOW", "Outside schedule window"),
+  CONDITION("CONDITION", "Connectivity / condition unmet"),
+  PROXY_FAILOVER("PROXY_FAILOVER", "Proxy failover");
+
+  companion object {
+    fun encodeSet(reasons: Set<DownloadHoldReason>): String =
+      reasons.map { it.storageKey }.sorted().joinToString(",")
+
+    fun decodeSet(raw: String?): Set<DownloadHoldReason> {
+      if (raw.isNullOrBlank()) return emptySet()
+      return raw.split(',')
+        .mapNotNull { token ->
+          val key = token.trim()
+          entries.firstOrNull { it.storageKey == key || it.name == key }
+        }
+        .toSet()
+    }
+  }
+}
+
 enum class DownloadPriority(val label: String, val weight: Int) {
   LOW("Low", 0),
   NORMAL("Normal", 1),
@@ -244,6 +267,7 @@ data class AppSettings(
   val notifyQueueCompleted: Boolean = true,
   val notifyScheduledDownloadStarted: Boolean = true,
   val maxConcurrentDownloads: Int = 3,
+  val maxConcurrentDownloadsPerAccount: Int = 0, // 0 = follow global cap; >0 enforces per-account cap
   val defaultChunkCeiling: Int = 4,
   val globalMaxChunkRequests: Int = 8,
   val globalSpeedLimitKbps: Int = 0, // 0 = unlimited
@@ -275,7 +299,9 @@ data class AppSettings(
   val tunnelPrimaryDns: String = "1.1.1.1",
   val tunnelFallbackDns: String = "8.8.8.8",
   val tunnelMtu: Int = 1420,
-  val lastActiveTunnelId: Long? = null
+  val lastActiveTunnelId: Long? = null,
+  val activePolicyHoldReasons: Set<DownloadHoldReason> = emptySet(),
+  val lastDailyLimitHoldDateIso: String? = null
 ) {
   fun isNotificationEnabled(type: NotificationEventType): Boolean {
     if (!notificationsEnabled) return false
@@ -336,6 +362,7 @@ data class DownloadTaskModel(
   val destinationRelativePath: String = "",
   val sha256Checksum: String? = null,
   val failureReason: String? = null,
+  val policyHoldReasons: Set<DownloadHoldReason> = emptySet(),
   val chatId: Long? = null,
   val messageId: Long? = null,
   val telegramFileId: Int? = null,
@@ -358,6 +385,9 @@ data class DownloadTaskModel(
 
   val hasTelegramSource: Boolean
     get() = !remoteFileId.isNullOrBlank() || (telegramFileId != null && telegramFileId != 0)
+
+  val isHeldByPolicy: Boolean
+    get() = status == DownloadStatus.PAUSED && policyHoldReasons.isNotEmpty()
 }
 
 data class ProxyProfileModel(
@@ -426,6 +456,17 @@ enum class ProxyFailoverPhase(val label: String) {
   EXHAUSTED("No Healthy Proxy")
 }
 
+enum class TunnelVerificationStatus(val label: String) {
+  UNVERIFIED("Unverified"),
+  CONFIG_VALID("Config Valid"),
+  STARTING_TUNNEL("Starting Tunnel…"),
+  TUNNEL_CONNECTED_VERIFYING("Tunnel Connected · Verifying Telegram…"),
+  VERIFIED("Telegram Verified"),
+  TELEGRAM_UNREACHABLE("Telegram Unreachable"),
+  TIMED_OUT("Verification Timed Out"),
+  FAILED("Verification Failed")
+}
+
 data class ProxyFailoverState(
   val phase: ProxyFailoverPhase = ProxyFailoverPhase.IDLE,
   val activeProxyId: Long? = null,
@@ -433,6 +474,8 @@ data class ProxyFailoverState(
   val activeCategory: ProxyCategory? = null,
   val reachabilityOk: Boolean = false,
   val telegramVerified: Boolean = false,
+  val verificationStatus: TunnelVerificationStatus = TunnelVerificationStatus.UNVERIFIED,
+  val activeTunnelSessionToken: Long? = null,
   val smoothedLatencyMs: Long? = null,
   val activeSessionStartedMillis: Long? = null,
   val bytesSinceLastRotation: Long = 0L,
@@ -450,7 +493,16 @@ data class TwoStageProbeResult(
   val latencyMs: Long? = null,
   val failureKind: ProxyFailureKind = ProxyFailureKind.NONE,
   val reason: String? = null,
-  val note: String? = null
+  val note: String? = null,
+  val verificationStatus: TunnelVerificationStatus = when {
+    telegramOk -> TunnelVerificationStatus.VERIFIED
+    failureKind == ProxyFailureKind.TIMEOUT -> TunnelVerificationStatus.TIMED_OUT
+    failureKind == ProxyFailureKind.TELEGRAM_UNREACHABLE -> TunnelVerificationStatus.TELEGRAM_UNREACHABLE
+    failureKind != ProxyFailureKind.NONE -> TunnelVerificationStatus.FAILED
+    reachabilityOk -> TunnelVerificationStatus.CONFIG_VALID
+    else -> TunnelVerificationStatus.UNVERIFIED
+  },
+  val verifiedSessionToken: Long? = null
 )
 
 data class ScheduleRuleModel(
@@ -639,7 +691,11 @@ data class TunnelNetworkConfig(
 sealed interface TunnelState {
   data object Stopped : TunnelState
   data object PreparingPermission : TunnelState
-  data class Starting(val profileId: Long, val label: String) : TunnelState
+  data class Starting(
+    val profileId: Long,
+    val label: String,
+    val sessionToken: Long = 0L
+  ) : TunnelState
   data class Connected(
     val profileId: Long,
     val label: String,
@@ -647,9 +703,14 @@ sealed interface TunnelState {
     val protocol: ProxyProtocol,
     val dualStack: Boolean,
     val dnsSummary: String,
-    val connectedSinceMillis: Long = System.currentTimeMillis()
+    val connectedSinceMillis: Long = System.currentTimeMillis(),
+    val sessionToken: Long = 0L
   ) : TunnelState
   data object Stopping : TunnelState
-  data class Error(val reason: String, val profileId: Long? = null) : TunnelState
+  data class Error(
+    val reason: String,
+    val profileId: Long? = null,
+    val sessionToken: Long = 0L
+  ) : TunnelState
 }
 

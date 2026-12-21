@@ -25,6 +25,14 @@ interface TelegramEngine {
   suspend fun submitAuthCode(accountId: Long, code: String): Result<Unit>
   suspend fun resendAuthCode(accountId: Long): Result<Unit>
   suspend fun submitTwoFactorPassword(accountId: Long, password: String): Result<Unit>
+  suspend fun submitEmailAddress(accountId: Long, email: String): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Email authentication is not implemented."))
+  suspend fun submitEmailCode(accountId: Long, code: String): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Email code verification is not implemented."))
+  suspend fun resendEmailCode(accountId: Long): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Resending email code is not implemented."))
+  suspend fun resetEmailAddress(accountId: Long): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Resetting email address is not implemented."))
   suspend fun requestQrAuthentication(accountId: Long): Result<Unit>
   suspend fun cancelQrAuthentication(accountId: Long): Result<Unit>
   suspend fun reconnect(accountId: Long): Result<Unit>
@@ -56,6 +64,7 @@ interface DownloadEngine {
   suspend fun startQueue()
   suspend fun pauseQueue()
   suspend fun resumeQueue()
+  suspend fun resumeScheduledQueue() = applySettingsNow()
   suspend fun pauseAll()
   suspend fun resumeAll()
   suspend fun retryAllFailed()

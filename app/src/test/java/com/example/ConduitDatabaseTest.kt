@@ -834,4 +834,105 @@ class ConduitDatabaseTest {
     }
     helper.close()
   }
+
+  @Test
+  fun migration9To10_addsPolicyHoldReasonsAndBackfillsLegacyHolds() {
+    val appContext = ApplicationProvider.getApplicationContext<Context>()
+    val helper = FrameworkSQLiteOpenHelperFactory().create(
+      SupportSQLiteOpenHelper.Configuration.builder(appContext)
+        .name(null)
+        .callback(object : SupportSQLiteOpenHelper.Callback(9) {
+          override fun onCreate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+              """
+              CREATE TABLE `downloads` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `accountId` INTEGER,
+                `fileName` TEXT NOT NULL,
+                `mimeType` TEXT NOT NULL,
+                `sourceReference` TEXT NOT NULL,
+                `totalBytes` INTEGER NOT NULL,
+                `downloadedBytes` INTEGER NOT NULL,
+                `status` TEXT NOT NULL,
+                `priority` TEXT NOT NULL,
+                `chunkLimit` INTEGER NOT NULL,
+                `speedLimitKbps` INTEGER NOT NULL,
+                `retryCount` INTEGER NOT NULL,
+                `maxRetries` INTEGER NOT NULL,
+                `destinationRelativePath` TEXT NOT NULL,
+                `sha256Checksum` TEXT,
+                `failureReason` TEXT,
+                `chatId` INTEGER,
+                `messageId` INTEGER,
+                `telegramFileId` INTEGER,
+                `remoteFileId` TEXT,
+                `uniqueFileId` TEXT,
+                `tempRelativePath` TEXT,
+                `bytesPerSecond` INTEGER NOT NULL DEFAULT 0,
+                `averageBytesPerSecond` INTEGER NOT NULL DEFAULT 0,
+                `integrityNote` TEXT,
+                `queueOrder` INTEGER NOT NULL DEFAULT 0,
+                `category` TEXT NOT NULL DEFAULT 'OTHER',
+                `queuedAtMillis` INTEGER NOT NULL DEFAULT 0,
+                `startedAtMillis` INTEGER,
+                `exportedSafUri` TEXT,
+                `createdAtMillis` INTEGER NOT NULL,
+                `updatedAtMillis` INTEGER NOT NULL
+              )
+              """.trimIndent()
+            )
+            val rows = listOf(
+              Triple(1, "PAUSED", "'Paused by Battery Saver'"),
+              Triple(2, "PAUSED", "'Paused: daily transfer limit reached'"),
+              Triple(3, "PAUSED", "'Paused outside scheduled download window'"),
+              Triple(4, "PAUSED", "'Waiting for Wi-Fi network'"),
+              Triple(5, "PAUSED", "'Waiting for proxy failover...'"),
+              Triple(6, "PAUSED", "'Paused by user'"),
+              Triple(7, "ACTIVE", "NULL")
+            )
+            rows.forEach { (id, status, reasonSql) ->
+              db.execSQL(
+                """
+                INSERT INTO `downloads` (
+                  `id`, `fileName`, `mimeType`, `sourceReference`, `totalBytes`, `downloadedBytes`,
+                  `status`, `priority`, `chunkLimit`, `speedLimitKbps`, `retryCount`, `maxRetries`,
+                  `destinationRelativePath`, `failureReason`, `createdAtMillis`, `updatedAtMillis`
+                ) VALUES (
+                  $id, 'f$id.bin', 'application/octet-stream', 't.me/c/$id', 1024, 0,
+                  '$status', 'NORMAL', 2, 0, 0, 5, 'f$id.bin', $reasonSql, 1700000000000, 1700000000000
+                )
+                """.trimIndent()
+              )
+            }
+          }
+
+          override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        })
+        .build()
+    )
+    val sqliteDb = helper.writableDatabase
+    ConduitDatabase.MIGRATION_9_10.migrate(sqliteDb)
+
+    val cols = mutableSetOf<String>()
+    sqliteDb.query("PRAGMA table_info(`downloads`)").use { cursor ->
+      val idx = cursor.getColumnIndex("name")
+      while (cursor.moveToNext()) cols += cursor.getString(idx)
+    }
+    assertTrue("policyHoldReasons column must exist after MIGRATION_9_10", "policyHoldReasons" in cols)
+
+    val reasonsById = mutableMapOf<Int, String>()
+    sqliteDb.query("SELECT `id`, `policyHoldReasons` FROM `downloads`").use { cursor ->
+      while (cursor.moveToNext()) {
+        reasonsById[cursor.getInt(0)] = cursor.getString(1)
+      }
+    }
+    assertEquals("BATTERY_SAVER", reasonsById[1])
+    assertEquals("DAILY_LIMIT", reasonsById[2])
+    assertEquals("SCHEDULE_WINDOW", reasonsById[3])
+    assertEquals("CONDITION", reasonsById[4])
+    assertEquals("PROXY_FAILOVER", reasonsById[5])
+    assertEquals("", reasonsById[6])
+    assertEquals("", reasonsById[7])
+    helper.close()
+  }
 }

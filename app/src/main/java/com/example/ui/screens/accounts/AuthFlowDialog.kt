@@ -18,10 +18,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.QrCode2
@@ -79,6 +82,10 @@ fun TelegramAuthDialog(
   onSubmitCode: (String) -> Unit,
   onResendCode: () -> Unit,
   onSubmitPassword: (String) -> Unit,
+  onSubmitEmailAddress: (String) -> Unit = {},
+  onSubmitEmailCode: (String) -> Unit = {},
+  onResendEmailCode: () -> Unit = {},
+  onResetEmailAddress: () -> Unit = {},
   onRequestQr: () -> Unit,
   onCancelQr: () -> Unit,
   onReconnect: () -> Unit,
@@ -101,8 +108,9 @@ fun TelegramAuthDialog(
 
   // Auto-dismiss cleanly once authorized
   LaunchedEffect(session.authStep) {
-    if (session.authStep is TelegramAuthStep.Authorized) {
-      onMessage("Signed in as ${(session.authStep as TelegramAuthStep.Authorized).profile.displayName}")
+    val step = session.authStep
+    if (step is TelegramAuthStep.Authorized) {
+      onMessage("Signed in as ${step.profile.displayName}")
       onDismiss()
     }
   }
@@ -127,7 +135,10 @@ fun TelegramAuthDialog(
       }
     },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+      ) {
         session.activeError?.let { err ->
           val msg = if (rateLimitSecondsLeft > 0) {
             "Rate limited by Telegram. Retry in ${rateLimitSecondsLeft}s."
@@ -192,8 +203,23 @@ fun TelegramAuthDialog(
             )
           }
 
-          is TelegramAuthStep.WaitEmail -> {
-            PhaseNoticeBanner(badge = "EMAIL STEP", message = step.reason, tone = PillTone.WARNING)
+          is TelegramAuthStep.WaitEmailAddress -> {
+            EmailAddressEntryContent(
+              step = step,
+              isBusy = session.isBusy || rateLimitSecondsLeft > 0,
+              onSubmitEmail = onSubmitEmailAddress,
+              onValidationError = onMessage
+            )
+          }
+
+          is TelegramAuthStep.WaitEmailCode -> {
+            EmailCodeEntryContent(
+              step = step,
+              isBusy = session.isBusy || rateLimitSecondsLeft > 0,
+              onSubmitCode = onSubmitEmailCode,
+              onResendCode = onResendEmailCode,
+              onResetEmail = onResetEmailAddress
+            )
           }
 
           is TelegramAuthStep.Failed -> {
@@ -528,6 +554,124 @@ private fun PasswordEntryContent(
     ) {
       if (isBusy) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
       else Text("Unlock Account")
+    }
+  }
+}
+
+@Composable
+private fun EmailAddressEntryContent(
+  step: TelegramAuthStep.WaitEmailAddress,
+  isBusy: Boolean,
+  onSubmitEmail: (String) -> Unit,
+  onValidationError: (String) -> Unit
+) {
+  var email by remember { mutableStateOf("") }
+
+  Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    PhaseNoticeBanner(
+      badge = "EMAIL REQUIRED",
+      message = buildString {
+        append("Telegram requires linking or confirming an email address to receive your login code.")
+        if (step.allowGoogleId || step.allowAppleId) {
+          append(" Enter an accessible email address below.")
+        }
+      },
+      tone = PillTone.PRIMARY
+    )
+    OutlinedTextField(
+      value = email,
+      onValueChange = { email = it.trim() },
+      label = { Text("Email address") },
+      placeholder = { Text("name@example.com") },
+      leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
+      singleLine = true,
+      keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+      modifier = Modifier.fillMaxWidth().testTag("auth_email_input")
+    )
+    Button(
+      onClick = {
+        val clean = email.trim()
+        if (!clean.contains("@") || !clean.substringAfter("@").contains(".")) {
+          onValidationError("Enter a valid email address.")
+        } else {
+          onSubmitEmail(clean)
+        }
+      },
+      enabled = !isBusy && email.contains("@"),
+      modifier = Modifier.fillMaxWidth().testTag("auth_submit_email_button")
+    ) {
+      if (isBusy) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+      else Text("Send Verification Code")
+    }
+  }
+}
+
+@Composable
+private fun EmailCodeEntryContent(
+  step: TelegramAuthStep.WaitEmailCode,
+  isBusy: Boolean,
+  onSubmitCode: (String) -> Unit,
+  onResendCode: () -> Unit,
+  onResetEmail: () -> Unit
+) {
+  var code by remember(step.emailPattern) { mutableStateOf("") }
+  var resetLeft by remember(step.canResetEmail, step.resetAvailableInSeconds) {
+    mutableIntStateOf(if (step.canResetEmail) 0 else step.resetAvailableInSeconds.coerceAtLeast(0))
+  }
+
+  LaunchedEffect(step.canResetEmail, step.resetAvailableInSeconds) {
+    while (resetLeft > 0) {
+      delay(1000L)
+      resetLeft--
+    }
+  }
+
+  Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val targetLabel = step.emailPattern.ifBlank { "your email address" }
+    PhaseNoticeBanner(
+      badge = "EMAIL CODE",
+      message = "Enter the ${step.codeLength}-digit verification code sent to $targetLabel.",
+      tone = PillTone.PRIMARY
+    )
+    OutlinedTextField(
+      value = code,
+      onValueChange = { input ->
+        code = input.filter { !it.isWhitespace() }.take(step.codeLength.coerceIn(6, 12))
+      },
+      label = { Text("Email verification code (${step.codeLength} digits)") },
+      leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
+      singleLine = true,
+      keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+      modifier = Modifier.fillMaxWidth().testTag("auth_email_code_input")
+    )
+    Button(
+      onClick = { onSubmitCode(code) },
+      enabled = !isBusy && code.length >= 4,
+      modifier = Modifier.fillMaxWidth().testTag("auth_verify_email_code_button")
+    ) {
+      if (isBusy) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+      else Text("Verify Email Code")
+    }
+    OutlinedButton(
+      onClick = onResendCode,
+      enabled = !isBusy,
+      modifier = Modifier.fillMaxWidth().testTag("auth_resend_email_code_button")
+    ) {
+      Text("Resend Email Code")
+    }
+    TextButton(
+      onClick = onResetEmail,
+      enabled = !isBusy && (step.canResetEmail || resetLeft == 0),
+      modifier = Modifier.fillMaxWidth().testTag("auth_reset_email_button")
+    ) {
+      Text(
+        when {
+          !step.canResetEmail && resetLeft > 0 -> "Reset email available in ${resetLeft}s"
+          step.canResetEmail && step.resetAvailableInSeconds > 0 ->
+            "Change / Reset Email (${step.resetAvailableInSeconds}s reset wait)"
+          else -> "Change / Reset Email"
+        }
+      )
     }
   }
 }

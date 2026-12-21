@@ -36,6 +36,7 @@ import com.example.domain.model.DailyStatModel
 import com.example.domain.model.DownloadCategory
 import com.example.domain.model.DownloadChunkModel
 import com.example.domain.model.DownloadHistoryModel
+import com.example.domain.model.DownloadHoldReason
 import com.example.domain.model.DownloadPriority
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.DownloadTaskModel
@@ -241,6 +242,7 @@ class DownloadRepository(private val downloadDao: DownloadDao) : DownloadReposit
       destinationRelativePath = task.destinationRelativePath,
       sha256Checksum = task.sha256Checksum,
       failureReason = task.failureReason,
+      policyHoldReasons = DownloadHoldReason.encodeSet(task.policyHoldReasons),
       chatId = task.chatId,
       messageId = task.messageId,
       telegramFileId = task.telegramFileId,
@@ -304,6 +306,19 @@ class DownloadRepository(private val downloadDao: DownloadDao) : DownloadReposit
 
   override suspend fun updateStatus(id: Long, status: DownloadStatus, reason: String?) =
     downloadDao.updateStatus(id, status.name, System.currentTimeMillis(), reason)
+
+  override suspend fun updateStatusAndHolds(
+    id: Long,
+    status: DownloadStatus,
+    reason: String?,
+    policyHoldReasons: Set<DownloadHoldReason>
+  ) = downloadDao.updateStatusAndHolds(
+    id = id,
+    status = status.name,
+    updatedAt = System.currentTimeMillis(),
+    reason = reason,
+    policyHoldReasons = DownloadHoldReason.encodeSet(policyHoldReasons)
+  )
 
   override suspend fun updatePriority(id: Long, priority: DownloadPriority) =
     downloadDao.updatePriority(id, priority.name, System.currentTimeMillis())
@@ -380,6 +395,7 @@ class DownloadRepository(private val downloadDao: DownloadDao) : DownloadReposit
     destinationRelativePath = destinationRelativePath,
     sha256Checksum = sha256Checksum,
     failureReason = failureReason,
+    policyHoldReasons = DownloadHoldReason.decodeSet(policyHoldReasons),
     chatId = chatId,
     messageId = messageId,
     telegramFileId = telegramFileId,
@@ -1041,6 +1057,7 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
       notifyQueueCompleted = map[KEY_NOTIFY_QUEUE_COMPLETED]?.toBooleanStrictOrNull() ?: true,
       notifyScheduledDownloadStarted = map[KEY_NOTIFY_SCHEDULE_STARTED]?.toBooleanStrictOrNull() ?: true,
       maxConcurrentDownloads = map[KEY_MAX_CONCURRENT]?.toIntOrNull()?.coerceIn(1, 8) ?: 3,
+      maxConcurrentDownloadsPerAccount = map[KEY_MAX_CONCURRENT_PER_ACCOUNT]?.toIntOrNull()?.coerceIn(0, 8) ?: 0,
       defaultChunkCeiling = map[KEY_CHUNK_CEILING]?.toIntOrNull()?.coerceIn(1, 16) ?: 4,
       globalMaxChunkRequests = map[KEY_GLOBAL_MAX_REQUESTS]?.toIntOrNull()?.coerceIn(2, 32) ?: 8,
       globalSpeedLimitKbps = map[KEY_GLOBAL_SPEED_KBPS]?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
@@ -1078,7 +1095,9 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
       tunnelPrimaryDns = map[KEY_TUNNEL_DNS_PRIMARY]?.takeIf { it.isNotBlank() } ?: "1.1.1.1",
       tunnelFallbackDns = map[KEY_TUNNEL_DNS_FALLBACK]?.takeIf { it.isNotBlank() } ?: "8.8.8.8",
       tunnelMtu = map[KEY_TUNNEL_MTU]?.toIntOrNull()?.coerceIn(1280, 1500) ?: 1420,
-      lastActiveTunnelId = map[KEY_LAST_ACTIVE_TUNNEL_ID]?.toLongOrNull()
+      lastActiveTunnelId = map[KEY_LAST_ACTIVE_TUNNEL_ID]?.toLongOrNull(),
+      activePolicyHoldReasons = DownloadHoldReason.decodeSet(map[KEY_ACTIVE_POLICY_HOLD_REASONS]),
+      lastDailyLimitHoldDateIso = map[KEY_LAST_DAILY_LIMIT_HOLD_DATE_ISO]?.takeIf { it.isNotBlank() }
     )
   }
 
@@ -1096,6 +1115,7 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
       AppSettingEntity(KEY_NOTIFY_QUEUE_COMPLETED, settings.notifyQueueCompleted.toString()),
       AppSettingEntity(KEY_NOTIFY_SCHEDULE_STARTED, settings.notifyScheduledDownloadStarted.toString()),
       AppSettingEntity(KEY_MAX_CONCURRENT, settings.maxConcurrentDownloads.toString()),
+      AppSettingEntity(KEY_MAX_CONCURRENT_PER_ACCOUNT, settings.maxConcurrentDownloadsPerAccount.coerceIn(0, 8).toString()),
       AppSettingEntity(KEY_CHUNK_CEILING, settings.defaultChunkCeiling.toString()),
       AppSettingEntity(KEY_GLOBAL_MAX_REQUESTS, settings.globalMaxChunkRequests.toString()),
       AppSettingEntity(KEY_GLOBAL_SPEED_KBPS, settings.globalSpeedLimitKbps.toString()),
@@ -1126,7 +1146,9 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
       AppSettingEntity(KEY_TUNNEL_DNS_PRIMARY, settings.tunnelPrimaryDns.ifBlank { "1.1.1.1" }),
       AppSettingEntity(KEY_TUNNEL_DNS_FALLBACK, settings.tunnelFallbackDns.ifBlank { "8.8.8.8" }),
       AppSettingEntity(KEY_TUNNEL_MTU, settings.tunnelMtu.coerceIn(1280, 1500).toString()),
-      AppSettingEntity(KEY_LAST_ACTIVE_TUNNEL_ID, settings.lastActiveTunnelId?.toString().orEmpty())
+      AppSettingEntity(KEY_LAST_ACTIVE_TUNNEL_ID, settings.lastActiveTunnelId?.toString().orEmpty()),
+      AppSettingEntity(KEY_ACTIVE_POLICY_HOLD_REASONS, DownloadHoldReason.encodeSet(settings.activePolicyHoldReasons)),
+      AppSettingEntity(KEY_LAST_DAILY_LIMIT_HOLD_DATE_ISO, settings.lastDailyLimitHoldDateIso.orEmpty())
     )
     DownloadCategory.entries.forEach { cat ->
       entries.add(AppSettingEntity("$KEY_SAF_PREFIX${cat.name}", settings.categorySafTreeUris[cat].orEmpty()))
@@ -1147,6 +1169,7 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
     private const val KEY_NOTIFY_QUEUE_COMPLETED = "notify_queue_completed"
     private const val KEY_NOTIFY_SCHEDULE_STARTED = "notify_scheduled_download_started"
     private const val KEY_MAX_CONCURRENT = "max_concurrent"
+    private const val KEY_MAX_CONCURRENT_PER_ACCOUNT = "max_concurrent_per_account"
     private const val KEY_CHUNK_CEILING = "chunk_ceiling"
     private const val KEY_GLOBAL_MAX_REQUESTS = "global_max_requests"
     private const val KEY_GLOBAL_SPEED_KBPS = "global_speed_kbps"
@@ -1179,5 +1202,7 @@ class SettingsRepository(private val settingsDao: SettingsDao) : SettingsReposit
     private const val KEY_TUNNEL_DNS_FALLBACK = "tunnel_fallback_dns"
     private const val KEY_TUNNEL_MTU = "tunnel_mtu"
     private const val KEY_LAST_ACTIVE_TUNNEL_ID = "last_active_tunnel_id"
+    private const val KEY_ACTIVE_POLICY_HOLD_REASONS = "active_policy_hold_reasons"
+    private const val KEY_LAST_DAILY_LIMIT_HOLD_DATE_ISO = "last_daily_limit_hold_date_iso"
   }
 }

@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     DailyStatEntity::class,
     AppSettingEntity::class
   ],
-  version = 9,
+  version = 10,
   exportSchema = false
 )
 abstract class ConduitDatabase : RoomDatabase() {
@@ -253,6 +253,26 @@ abstract class ConduitDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_9_10 = object : Migration(9, 10) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `policyHoldReasons` TEXT NOT NULL DEFAULT ''")
+        db.execSQL(
+          """
+          UPDATE `downloads`
+          SET `policyHoldReasons` = CASE
+            WHEN `failureReason` LIKE 'Held for Battery Saver:%' OR `failureReason` LIKE '%Battery Saver%' THEN 'BATTERY_SAVER'
+            WHEN `failureReason` LIKE 'Held for daily transfer limit:%' OR `failureReason` LIKE '%daily transfer limit%' THEN 'DAILY_LIMIT'
+            WHEN `failureReason` LIKE 'Held by schedule policy:%' OR `failureReason` LIKE '%scheduled download window%' OR `failureReason` LIKE '%schedule window%' THEN 'SCHEDULE_WINDOW'
+            WHEN `failureReason` LIKE 'Held for download condition:%' OR `failureReason` LIKE '%Wi-Fi%' OR `failureReason` LIKE '%download condition%' THEN 'CONDITION'
+            WHEN `failureReason` LIKE 'Held for proxy failover:%' OR `failureReason` LIKE 'Proxy failover exhausted:%' OR `failureReason` LIKE '%proxy failover%' THEN 'PROXY_FAILOVER'
+            ELSE ''
+          END
+          WHERE `status` = 'PAUSED' AND `failureReason` IS NOT NULL
+          """.trimIndent()
+        )
+      }
+    }
+
     @Volatile
     private var instance: ConduitDatabase? = null
 
@@ -271,7 +291,8 @@ abstract class ConduitDatabase : RoomDatabase() {
             MIGRATION_5_6,
             MIGRATION_6_7,
             MIGRATION_7_8,
-            MIGRATION_8_9
+            MIGRATION_8_9,
+            MIGRATION_9_10
           )
           .build()
           .also { instance = it }

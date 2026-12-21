@@ -18,6 +18,7 @@ import com.example.domain.model.AutomationRuleModel
 import com.example.domain.model.AutomationTriggerType
 import com.example.domain.model.BatterySnapshot
 import com.example.domain.model.DailyStatModel
+import com.example.domain.model.DownloadHoldReason
 import com.example.domain.model.DownloadPriority
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.DownloadTaskModel
@@ -410,5 +411,113 @@ class ConduitSchedulerAutomationTest {
     val receiver = info.receivers?.firstOrNull { it.name.endsWith("ScheduleSystemBroadcastReceiver") }
     assertNotNull("ScheduleSystemBroadcastReceiver must be registered", receiver)
     assertFalse("ScheduleSystemBroadcastReceiver must not be exported", receiver!!.exported)
+  }
+
+  @Test
+  fun multiReasonPolicyHolds_surviveRestartPartialReleaseAndMidnightReset() = runTest {
+    // Task A is eligible for policy holds; Task B is manually paused by the user.
+    settingsRepo.update(
+      AppSettings(
+        pauseOnBatterySaver = true,
+        enforceRestrictedHoursPause = true,
+        maxDailyTransferMb = 100
+      )
+    )
+    // Strict schedule window 10:00–12:00 UTC while clock is 02:30 UTC -> outside window!
+    scheduleRepo.saveRule(
+      ScheduleRuleModel(
+        label = "Morning Window",
+        isEnabled = true,
+        scheduleType = ScheduleType.DAILY,
+        startMinuteOfDay = 10 * 60,
+        endMinuteOfDay = 12 * 60,
+        autoPauseOutsideWindow = true,
+        timezoneId = "UTC"
+      )
+    )
+    val taskA = downloadRepo.saveTask(
+      DownloadTaskModel(
+        accountId = 1, fileName = "policy_held.bin", remoteFileId = "rem-ph", telegramFileId = 40,
+        totalBytes = 1024, status = DownloadStatus.QUEUED
+      )
+    )
+    val taskB = downloadRepo.saveTask(
+      DownloadTaskModel(
+        accountId = 1, fileName = "manual_pause.bin", remoteFileId = "rem-mp", telegramFileId = 41,
+        totalBytes = 1024, status = DownloadStatus.PAUSED, failureReason = "Paused by user"
+      )
+    )
+
+    // Turn BOTH Battery Saver ON and exceed Daily Transfer Limit while outside schedule window
+    fakeBat = fakeBat.copy(isPowerSaveMode = true)
+    statsRepo.upsert(DailyStatModel(dateIso = "2026-06-10", bytesDownloaded = 120L * 1024L * 1024L))
+
+    val coordinator1 = newCoordinator()
+    coordinator1.evaluateNow("triple_hold")
+
+    val heldA = downloadRepo.getById(taskA)!!
+    assertEquals(DownloadStatus.PAUSED, heldA.status)
+    assertTrue(
+      "Expected multi-reason policy hold on Task A, got ${heldA.policyHoldReasons}",
+      heldA.policyHoldReasons.containsAll(
+        setOf(DownloadHoldReason.BATTERY_SAVER, DownloadHoldReason.DAILY_LIMIT, DownloadHoldReason.SCHEDULE_WINDOW)
+      )
+    )
+    val persistedSettings = settingsRepo.settings.first()
+    assertTrue(
+      persistedSettings.activePolicyHoldReasons.containsAll(
+        setOf(DownloadHoldReason.BATTERY_SAVER, DownloadHoldReason.DAILY_LIMIT, DownloadHoldReason.SCHEDULE_WINDOW)
+      )
+    )
+    assertEquals("2026-06-10", persistedSettings.lastDailyLimitHoldDateIso)
+    coordinator1.close()
+
+    // Simulate process restart with a fresh engine + fresh coordinator sharing Room
+    engine.shutdown()
+    engine = ConduitDownloadEngine(
+      downloadRootProvider = { tempDir },
+      availableBytesProvider = { fakeFreeBytes },
+      gateway = FakeGateway(),
+      downloadRepository = downloadRepo,
+      historyRepository = downloadHistoryRepo,
+      statsRepository = statsRepo,
+      settingsRepository = settingsRepo,
+      ioDispatcher = Dispatchers.IO,
+      nowMillisProvider = { fakeClock.get() }
+    )
+    val coordinator2 = newCoordinator()
+
+    // Release ONLY Battery Saver after restart (Daily Limit & Schedule Window are still active!)
+    fakeBat = fakeBat.copy(isPowerSaveMode = false)
+    engine.reconcileAfterRestart()
+    coordinator2.evaluateNow("restart_battery_off")
+
+    val partiallyReleased = downloadRepo.getById(taskA)!!
+    assertEquals(DownloadStatus.PAUSED, partiallyReleased.status)
+    assertFalse(DownloadHoldReason.BATTERY_SAVER in partiallyReleased.policyHoldReasons)
+    assertTrue(DownloadHoldReason.DAILY_LIMIT in partiallyReleased.policyHoldReasons)
+    assertTrue(DownloadHoldReason.SCHEDULE_WINDOW in partiallyReleased.policyHoldReasons)
+
+    // Simulate restart AFTER midnight on 2026-06-11 10:30 UTC (new day AND inside schedule window)
+    fakeClock.set(utcMillis(2026, 6, 11, 10, 30))
+    val coordinator3 = newCoordinator()
+    coordinator3.evaluateNow("restart_after_midnight_in_window")
+
+    val afterFullClear = downloadRepo.getById(taskA)!!
+    assertTrue(afterFullClear.policyHoldReasons.isEmpty())
+    assertTrue(afterFullClear.status != DownloadStatus.PAUSED)
+
+    val settingsCleared = settingsRepo.settings.first()
+    assertFalse(DownloadHoldReason.DAILY_LIMIT in settingsCleared.activePolicyHoldReasons)
+    assertNull(settingsCleared.lastDailyLimitHoldDateIso)
+
+    // User-paused task MUST remain paused across every restart and release
+    val manualTaskAfter = downloadRepo.getById(taskB)!!
+    assertEquals(DownloadStatus.PAUSED, manualTaskAfter.status)
+    assertEquals("Paused by user", manualTaskAfter.failureReason)
+    assertTrue(manualTaskAfter.policyHoldReasons.isEmpty())
+
+    coordinator2.close()
+    coordinator3.close()
   }
 }

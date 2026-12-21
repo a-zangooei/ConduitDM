@@ -6,6 +6,7 @@ import com.example.domain.model.AutomationActionType
 import com.example.domain.model.AutomationRuleModel
 import com.example.domain.model.AutomationTriggerType
 import com.example.domain.model.BatterySnapshot
+import com.example.domain.model.DownloadHoldReason
 import com.example.domain.model.LogTag
 import com.example.domain.model.NetworkSnapshot
 import com.example.domain.model.ScheduleNetworkMode
@@ -229,8 +230,23 @@ class DownloadAutomationCoordinator(
   private suspend fun evaluateLocked(reason: String): SchedulerRuntimeState {
     val now = clockMillis()
     val tz = timezoneProvider()
-    val settings = currentSettings()
+    var settings = currentSettings()
     val dateIso = ScheduleCalculator.localDateIso(now, tz)
+
+    // Hydrate runtime flags from persisted settings so restarts remember active holds & midnight rollover
+    var wasBatteryHeld = batterySaverPausedActive || DownloadHoldReason.BATTERY_SAVER in settings.activePolicyHoldReasons
+    var wasDailyLimitHeld = dailyLimitPausedActive ||
+      DownloadHoldReason.DAILY_LIMIT in settings.activePolicyHoldReasons ||
+      settings.lastDailyLimitHoldDateIso != null
+    val persistedDailyDateIso = lastKnownDailyLimitDateIso ?: settings.lastDailyLimitHoldDateIso
+    var wasWindowHeld = windowRestrictedPausedActive || DownloadHoldReason.SCHEDULE_WINDOW in settings.activePolicyHoldReasons
+    var wasConditionHeld = connectivityPausedActive || DownloadHoldReason.CONDITION in settings.activePolicyHoldReasons
+
+    batterySaverPausedActive = wasBatteryHeld
+    dailyLimitPausedActive = wasDailyLimitHeld
+    lastKnownDailyLimitDateIso = persistedDailyDateIso
+    windowRestrictedPausedActive = wasWindowHeld
+    connectivityPausedActive = wasConditionHeld
 
     // Detect timezone drift even without broadcast
     if (lastObservedTimezoneId != null && lastObservedTimezoneId != tz.id) {
@@ -258,11 +274,14 @@ class DownloadAutomationCoordinator(
     }
     lastObservedTimezoneId = tz.id
 
-    // Handle midnight rollover for daily transfer limit pause reset
-    val dayRolledOver = lastObservedDateIso != null && lastObservedDateIso != dateIso
-    if (dayRolledOver && (dailyLimitPausedActive || lastKnownDailyLimitDateIso != null)) {
+    // Handle midnight rollover for daily transfer limit pause reset (including across restarts)
+    val rolledPastPersistedDate = persistedDailyDateIso != null && persistedDailyDateIso != dateIso
+    val rolledWhileAlive = lastObservedDateIso != null && lastObservedDateIso != dateIso && wasDailyLimitHeld
+    if (rolledPastPersistedDate || rolledWhileAlive) {
       dailyLimitPausedActive = false
+      wasDailyLimitHeld = false
       lastKnownDailyLimitDateIso = null
+      persistDailyLimitDateIso(null)
       downloadEngine.resumeByPolicy(DAILY_LIMIT_HOLD_PREFIX, "Midnight reset ($dateIso)")
       historyRepository.record(
         SchedulerExecutionEventModel(
@@ -275,6 +294,7 @@ class DownloadAutomationCoordinator(
         )
       )
       logger?.info(LogTag.SCHEDULER, "Midnight reset ($dateIso): resumed daily-limit-held downloads.")
+      settings = currentSettings()
     }
     lastObservedDateIso = dateIso
 
@@ -333,13 +353,13 @@ class DownloadAutomationCoordinator(
       }
     }
 
-    // 2. Enforce global Battery Saver restriction (user answer: pause when enabled)
+    // 2. Enforce global Battery Saver restriction
     var activeHoldReason: String? = null
     if (settings.pauseOnBatterySaver && snapshot.battery.isPowerSaveMode) {
       activeHoldReason = "Paused: Battery Saver is enabled"
-      if (!batterySaverPausedActive) {
-        batterySaverPausedActive = true
-        downloadEngine.holdByPolicy(BATTERY_SAVER_HOLD_PREFIX, "Battery Saver enabled")
+      batterySaverPausedActive = true
+      downloadEngine.holdByPolicy(BATTERY_SAVER_HOLD_PREFIX, "Battery Saver enabled")
+      if (!wasBatteryHeld) {
         historyRepository.record(
           SchedulerExecutionEventModel(
             sourceType = SchedulerEventSource.POLICY,
@@ -352,20 +372,21 @@ class DownloadAutomationCoordinator(
         )
         fireAutomationRulesForTrigger(AutomationTriggerType.BATTERY_SAVER_ON, snapshot, activeSchedules.isNotEmpty(), now, tz)
       }
-    } else if (batterySaverPausedActive) {
+    } else if (wasBatteryHeld) {
       batterySaverPausedActive = false
       downloadEngine.resumeByPolicy(BATTERY_SAVER_HOLD_PREFIX, "Battery Saver disabled")
       fireAutomationRulesForTrigger(AutomationTriggerType.BATTERY_SAVER_OFF, snapshot, activeSchedules.isNotEmpty(), now, tz)
     }
 
-    // 3. Enforce daily transfer limit (user answer: pause queue until midnight reset)
+    // 3. Enforce daily transfer limit (pause queue until midnight reset)
     if (snapshot.isDailyLimitReached) {
       val limitMb = snapshot.dailyLimitBytes / (1024L * 1024L)
       activeHoldReason = activeHoldReason ?: "Paused until midnight: daily limit ($limitMb MB) reached"
-      if (!dailyLimitPausedActive) {
-        dailyLimitPausedActive = true
-        lastKnownDailyLimitDateIso = dateIso
-        downloadEngine.holdByPolicy(DAILY_LIMIT_HOLD_PREFIX, "Daily limit $limitMb MB reached (resets at midnight)")
+      dailyLimitPausedActive = true
+      lastKnownDailyLimitDateIso = dateIso
+      persistDailyLimitDateIso(dateIso)
+      downloadEngine.holdByPolicy(DAILY_LIMIT_HOLD_PREFIX, "Daily limit $limitMb MB reached (resets at midnight)")
+      if (!wasDailyLimitHeld) {
         historyRepository.record(
           SchedulerExecutionEventModel(
             sourceType = SchedulerEventSource.POLICY,
@@ -378,9 +399,10 @@ class DownloadAutomationCoordinator(
         )
         fireAutomationRulesForTrigger(AutomationTriggerType.DAILY_LIMIT_REACHED, snapshot, activeSchedules.isNotEmpty(), now, tz)
       }
-    } else if (dailyLimitPausedActive) {
+    } else if (wasDailyLimitHeld) {
       dailyLimitPausedActive = false
       lastKnownDailyLimitDateIso = null
+      persistDailyLimitDateIso(null)
       downloadEngine.resumeByPolicy(DAILY_LIMIT_HOLD_PREFIX, "Below daily transfer limit")
     }
 
@@ -394,13 +416,13 @@ class DownloadAutomationCoordinator(
       }
     }
 
-    // 5. Enforce schedule window restriction (user answer: follow each schedule's autoPauseOutsideWindow toggle)
+    // 5. Enforce schedule window restriction (follow each schedule's autoPauseOutsideWindow toggle)
     val anyEnforcingWindow = enabledSchedules.any { it.autoPauseOutsideWindow }
     if (settings.enforceRestrictedHoursPause && anyEnforcingWindow && activeSchedules.isEmpty()) {
       activeHoldReason = activeHoldReason ?: "Paused outside allowed schedule window"
-      if (!windowRestrictedPausedActive) {
-        windowRestrictedPausedActive = true
-        downloadEngine.holdByPolicy(SCHEDULE_HOLD_PREFIX, "Outside allowed schedule window")
+      windowRestrictedPausedActive = true
+      downloadEngine.holdByPolicy(SCHEDULE_HOLD_PREFIX, "Outside allowed schedule window")
+      if (!wasWindowHeld) {
         historyRepository.record(
           SchedulerExecutionEventModel(
             sourceType = SchedulerEventSource.POLICY,
@@ -413,12 +435,12 @@ class DownloadAutomationCoordinator(
         )
         fireAutomationRulesForTrigger(AutomationTriggerType.SCHEDULE_WINDOW_END, snapshot, false, now, tz)
       }
-    } else if (windowRestrictedPausedActive && (!settings.enforceRestrictedHoursPause || !anyEnforcingWindow || activeSchedules.isNotEmpty())) {
+    } else if (wasWindowHeld && (!settings.enforceRestrictedHoursPause || !anyEnforcingWindow || activeSchedules.isNotEmpty())) {
       windowRestrictedPausedActive = false
       downloadEngine.resumeByPolicy(SCHEDULE_HOLD_PREFIX, "Allowed schedule window opened")
     }
 
-    // 6. Enforce global Wi-Fi default & connectivity restoration
+    // 6. Enforce global Wi-Fi default & connectivity restoration independently of other holds
     val requiredGlobalNetwork = if (settings.requireWifiDefault) ScheduleNetworkMode.WIFI_ONLY else ScheduleNetworkMode.ANY
     val globalNetCheck = ScheduleCalculator.evaluateConditions(
       snapshot = snapshot,
@@ -427,23 +449,25 @@ class DownloadAutomationCoordinator(
       pauseInBatterySaver = false,
       minStorageMb = settings.minAvailableStorageMb
     )
-    if (!globalNetCheck.satisfied && !batterySaverPausedActive && !dailyLimitPausedActive) {
+    if (!globalNetCheck.satisfied) {
       activeHoldReason = activeHoldReason ?: (globalNetCheck.failureReason ?: "Waiting for network conditions")
-      if (!connectivityPausedActive && (!snapshot.network.isConnected || settings.requireWifiDefault)) {
+      if (!snapshot.network.isConnected || settings.requireWifiDefault) {
         connectivityPausedActive = true
         downloadEngine.holdByPolicy(CONDITION_HOLD_PREFIX, globalNetCheck.failureReason ?: "Condition unmet")
-        historyRepository.record(
-          SchedulerExecutionEventModel(
-            sourceType = SchedulerEventSource.POLICY,
-            sourceLabel = "Download Conditions",
-            eventType = SchedulerEventType.PAUSED_CONDITION,
-            outcome = SchedulerEventOutcome.PAUSED,
-            detail = globalNetCheck.failureReason ?: "Paused due to unmet condition.",
-            executedAtMillis = now
+        if (!wasConditionHeld) {
+          historyRepository.record(
+            SchedulerExecutionEventModel(
+              sourceType = SchedulerEventSource.POLICY,
+              sourceLabel = "Download Conditions",
+              eventType = SchedulerEventType.PAUSED_CONDITION,
+              outcome = SchedulerEventOutcome.PAUSED,
+              detail = globalNetCheck.failureReason ?: "Paused due to unmet condition.",
+              executedAtMillis = now
+            )
           )
-        )
+        }
       }
-    } else if (globalNetCheck.satisfied && connectivityPausedActive) {
+    } else if (wasConditionHeld) {
       connectivityPausedActive = false
       if (settings.resumeOnConnectivityRestored) {
         downloadEngine.resumeByPolicy(CONDITION_HOLD_PREFIX, "Connectivity/conditions restored")
@@ -497,7 +521,7 @@ class DownloadAutomationCoordinator(
         applyScheduleLimitsIfNeeded(settings, rule)
         downloadEngine.resumeByPolicy(SCHEDULE_HOLD_PREFIX, "Schedule '${rule.label}' active")
         downloadEngine.resumeByPolicy(CONDITION_HOLD_PREFIX, "Schedule '${rule.label}' conditions met")
-        downloadEngine.resumeQueue()
+        downloadEngine.resumeScheduledQueue()
 
         val nextRun = ScheduleCalculator.computeNextRunAtMillis(rule, now, tz)
         scheduleRepository.updateExecutionState(
@@ -711,6 +735,13 @@ class DownloadAutomationCoordinator(
       timezoneId = tz.id,
       evaluatedAtMillis = now
     )
+  }
+
+  private suspend fun persistDailyLimitDateIso(dateIso: String?) {
+    val latest = currentSettings()
+    if (latest.lastDailyLimitHoldDateIso != dateIso) {
+      settingsRepository.update(latest.copy(lastDailyLimitHoldDateIso = dateIso))
+    }
   }
 
   private suspend fun currentSettings(): AppSettings =

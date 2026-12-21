@@ -370,6 +370,26 @@ fun AccountsScreen(
             res.onFailure { onMessage(it.message ?: "Password check failed") }
           }
         },
+        onSubmitEmailAddress = { email ->
+          viewModel.submitEmailAddress(targetId, email) { res ->
+            res.onFailure { onMessage(it.message ?: "Email submission failed") }
+          }
+        },
+        onSubmitEmailCode = { code ->
+          viewModel.submitEmailCode(targetId, code) { res ->
+            res.onFailure { onMessage(it.message ?: "Email code verification failed") }
+          }
+        },
+        onResendEmailCode = {
+          viewModel.resendEmailCode(targetId) { res ->
+            res.onFailure { onMessage(it.message ?: "Resending email code failed") }
+          }
+        },
+        onResetEmailAddress = {
+          viewModel.resetEmailAddress(targetId) { res ->
+            res.onFailure { onMessage(it.message ?: "Resetting email address failed") }
+          }
+        },
         onRequestQr = {
           viewModel.requestQr(targetId) { res ->
             res.onFailure { onMessage(it.message ?: "QR login request failed") }
