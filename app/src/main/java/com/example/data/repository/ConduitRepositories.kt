@@ -345,6 +345,25 @@ class DownloadRepository(private val downloadDao: DownloadDao) : DownloadReposit
 
   override suspend fun clearFinished() = downloadDao.clearFinished()
 
+  override suspend fun clearFinishedWithSnapshot(): com.example.domain.util.ClearedFinishedSnapshot {
+    val finished = downloadDao.getFinishedTasks().map { it.toDomain() }
+    val chunksByTaskId = finished.associate { task ->
+      task.id to downloadDao.getChunksForTask(task.id).map { it.toDomain() }
+    }
+    downloadDao.clearFinished()
+    return com.example.domain.util.ClearedFinishedSnapshot(
+      tasks = finished,
+      chunksByTaskId = chunksByTaskId
+    )
+  }
+
+  override suspend fun restoreFinishedSnapshot(snapshot: com.example.domain.util.ClearedFinishedSnapshot) {
+    if (snapshot.isEmpty) return
+    val taskEntities = snapshot.tasks.map { it.toEntityPreservingTimestamps() }
+    val chunkEntities = snapshot.chunksByTaskId.values.flatten().map { it.toEntity() }
+    downloadDao.restoreFinishedTasks(taskEntities, chunkEntities)
+  }
+
   override fun observeChunksForTask(taskId: Long): Flow<List<DownloadChunkModel>> =
     downloadDao.observeChunksForTask(taskId).map { list -> list.map { it.toDomain() } }
 
@@ -438,6 +457,42 @@ class DownloadRepository(private val downloadDao: DownloadDao) : DownloadReposit
     retryCount = retryCount,
     lastError = lastError,
     updatedAtMillis = if (updatedAtMillis == 0L) System.currentTimeMillis() else updatedAtMillis
+  )
+
+  private fun DownloadTaskModel.toEntityPreservingTimestamps() = DownloadTaskEntity(
+    id = id,
+    accountId = accountId,
+    fileName = fileName,
+    mimeType = mimeType,
+    sourceReference = sourceReference,
+    totalBytes = totalBytes,
+    downloadedBytes = downloadedBytes,
+    status = status.name,
+    priority = priority.name,
+    chunkLimit = chunkLimit,
+    speedLimitKbps = speedLimitKbps,
+    retryCount = retryCount,
+    maxRetries = maxRetries,
+    destinationRelativePath = destinationRelativePath,
+    sha256Checksum = sha256Checksum,
+    failureReason = failureReason,
+    policyHoldReasons = DownloadHoldReason.encodeSet(policyHoldReasons),
+    chatId = chatId,
+    messageId = messageId,
+    telegramFileId = telegramFileId,
+    remoteFileId = remoteFileId,
+    uniqueFileId = uniqueFileId,
+    tempRelativePath = tempRelativePath,
+    bytesPerSecond = bytesPerSecond,
+    averageBytesPerSecond = averageBytesPerSecond,
+    integrityNote = integrityNote,
+    queueOrder = queueOrder,
+    category = category.name,
+    queuedAtMillis = if (queuedAtMillis <= 0L) createdAtMillis else queuedAtMillis,
+    startedAtMillis = startedAtMillis,
+    exportedSafUri = exportedSafUri,
+    createdAtMillis = createdAtMillis,
+    updatedAtMillis = updatedAtMillis
   )
 }
 

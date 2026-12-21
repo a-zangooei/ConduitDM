@@ -493,6 +493,30 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
       container.logger.info(LogTag.DOWNLOAD, "Cleared completed and cancelled queue records.")
     }
   }
+
+  fun clearFinishedWithUndo(onCleared: (com.example.domain.util.ClearedFinishedSnapshot) -> Unit) {
+    viewModelScope.launch {
+      val snapshot = container.downloadRepository.clearFinishedWithSnapshot()
+      if (!snapshot.isEmpty) {
+        container.logger.info(
+          LogTag.DOWNLOAD,
+          "Cleared ${snapshot.count} completed/cancelled queue record${if (snapshot.count == 1) "" else "s"}."
+        )
+      }
+      onCleared(snapshot)
+    }
+  }
+
+  fun restoreClearedFinished(snapshot: com.example.domain.util.ClearedFinishedSnapshot) {
+    if (snapshot.isEmpty) return
+    viewModelScope.launch {
+      container.downloadRepository.restoreFinishedSnapshot(snapshot)
+      container.logger.info(
+        LogTag.DOWNLOAD,
+        "Restored ${snapshot.count} cleared queue record${if (snapshot.count == 1) "" else "s"}."
+      )
+    }
+  }
 }
 
 class AccountsViewModel(private val container: AppContainer) : ViewModel() {

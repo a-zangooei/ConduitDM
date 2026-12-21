@@ -47,7 +47,7 @@ val LocalConduitColors = staticCompositionLocalOf {
     warningContainer = StatusAmberContainerDark,
     danger = StatusCrimsonDark,
     dangerContainer = StatusCrimsonContainerDark,
-    cardBorder = DarkOutline,
+    cardBorder = DarkOutlineSubtle,
     mutedText = DarkOnSurfaceMuted
   )
 }
@@ -99,9 +99,9 @@ private fun buildDarkColorScheme(preset: AccentPreset) = accentTokensFor(preset,
     outline = DarkOutline,
     outlineVariant = DarkOutlineSubtle,
     error = StatusCrimsonDark,
-    onError = Color.White,
+    onError = StatusOnErrorDark,
     errorContainer = StatusCrimsonContainerDark,
-    onErrorContainer = StatusCrimsonDark
+    onErrorContainer = StatusOnErrorContainerDark
   )
 }
 
@@ -125,9 +125,9 @@ private fun buildLightColorScheme(preset: AccentPreset) = accentTokensFor(preset
     outline = LightOutline,
     outlineVariant = LightOutlineSubtle,
     error = StatusCrimsonLight,
-    onError = Color.White,
+    onError = StatusOnErrorLight,
     errorContainer = StatusCrimsonContainerLight,
-    onErrorContainer = StatusCrimsonLight
+    onErrorContainer = StatusOnErrorContainerLight
   )
 }
 
@@ -151,8 +151,9 @@ fun ConduitTheme(
     ThemeMode.LIGHT -> false
   }
 
+  val isDynamic = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
   val colorScheme = when {
-    dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+    isDynamic -> {
       val context = LocalContext.current
       if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     }
@@ -168,8 +169,8 @@ fun ConduitTheme(
       warningContainer = StatusAmberContainerDark,
       danger = StatusCrimsonDark,
       dangerContainer = StatusCrimsonContainerDark,
-      cardBorder = DarkOutline,
-      mutedText = DarkOnSurfaceMuted
+      cardBorder = if (isDynamic) colorScheme.outlineVariant else DarkOutlineSubtle,
+      mutedText = if (isDynamic) colorScheme.onSurfaceVariant else DarkOnSurfaceMuted
     )
   } else {
     ConduitSemanticColors(
@@ -179,8 +180,8 @@ fun ConduitTheme(
       warningContainer = StatusAmberContainerLight,
       danger = StatusCrimsonLight,
       dangerContainer = StatusCrimsonContainerLight,
-      cardBorder = LightOutline,
-      mutedText = LightOnSurfaceMuted
+      cardBorder = if (isDynamic) colorScheme.outlineVariant else LightOutlineSubtle,
+      mutedText = if (isDynamic) colorScheme.onSurfaceVariant else LightOnSurfaceMuted
     )
   }
 

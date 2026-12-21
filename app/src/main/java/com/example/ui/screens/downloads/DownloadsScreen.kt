@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -30,21 +33,28 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PriorityHigh
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -64,6 +74,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -79,8 +92,10 @@ import com.example.domain.model.EnqueueOutcome
 import com.example.domain.model.QueueReorderDirection
 import com.example.domain.model.ResolvedTelegramFile
 import com.example.domain.model.TransferMetrics
+import com.example.domain.util.DownloadActionSafety
 import com.example.domain.util.DownloadProgressCalculator
 import com.example.domain.util.Formatters
+import com.example.domain.util.summarizeChunks
 import com.example.storage.ExportOutcome
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EmptyStatePanel
@@ -121,6 +136,9 @@ fun DownloadsScreen(
   viewModel: DownloadsViewModel,
   onMessage: (String) -> Unit,
   modifier: Modifier = Modifier,
+  onActionMessage: (message: String, actionLabel: String, onAction: () -> Unit) -> Unit = { msg, _, _ ->
+    onMessage(msg)
+  },
   pendingOpenTaskId: Long? = null,
   pendingOpenTaskToken: String? = null,
   onPendingTaskConsumed: (String) -> Unit = {}
@@ -141,6 +159,7 @@ fun DownloadsScreen(
   var searchQuery by remember { mutableStateOf("") }
   var showAddDialog by remember { mutableStateOf(false) }
   var pendingDelete by remember { mutableStateOf<DownloadTaskModel?>(null) }
+  var pendingCancel by remember { mutableStateOf<DownloadTaskModel?>(null) }
   var selectedDetailsTaskId by remember { mutableStateOf<Long?>(null) }
   var pendingDuplicate by remember { mutableStateOf<PendingDuplicateRequest?>(null) }
 
@@ -288,8 +307,17 @@ fun DownloadsScreen(
             item {
               TextButton(
                 onClick = {
-                  viewModel.clearFinished()
-                  onMessage("Cleared finished records")
+                  viewModel.clearFinishedWithUndo { snapshot ->
+                    if (!snapshot.isEmpty) {
+                      onActionMessage(
+                        "Cleared ${snapshot.count} finished item${if (snapshot.count == 1) "" else "s"}",
+                        "UNDO"
+                      ) {
+                        viewModel.restoreClearedFinished(snapshot)
+                        onMessage("Restored ${snapshot.count} item${if (snapshot.count == 1) "" else "s"}")
+                      }
+                    }
+                  }
                 },
                 modifier = Modifier.testTag("downloads_clear_done_button")
               ) {
@@ -401,7 +429,14 @@ fun DownloadsScreen(
             onMoveDown = { viewModel.moveTask(task.id, QueueReorderDirection.DOWN) },
             onPause = { viewModel.setStatus(task, DownloadStatus.PAUSED) },
             onResume = { viewModel.setStatus(task, DownloadStatus.QUEUED) },
-            onCancel = { viewModel.setStatus(task, DownloadStatus.CANCELLED) },
+            onCancel = {
+              if (DownloadActionSafety.shouldConfirmCancel(task)) {
+                pendingCancel = task
+              } else {
+                viewModel.setStatus(task, DownloadStatus.CANCELLED)
+                onMessage("Cancelled '${task.fileName}'")
+              }
+            },
             onRetry = { viewModel.retry(task) },
             onExport = {
               viewModel.openCompletedTask(context, task) { result ->
@@ -559,11 +594,29 @@ fun DownloadsScreen(
     }
   }
 
+  pendingCancel?.let { task ->
+    ConfirmActionDialog(
+      title = "Cancel download?",
+      message = DownloadActionSafety.cancelConfirmationMessage(task),
+      confirmLabel = "Cancel Download",
+      confirmTestTag = "confirm_cancel_task_button",
+      dismissTestTag = "dismiss_cancel_task_button",
+      onConfirm = {
+        viewModel.setStatus(task, DownloadStatus.CANCELLED)
+        pendingCancel = null
+        onMessage("Cancelled '${task.fileName}'")
+      },
+      onDismiss = { pendingCancel = null }
+    )
+  }
+
   pendingDelete?.let { task ->
     ConfirmActionDialog(
       title = "Remove task from queue?",
-      message = "Remove '${task.fileName}' from the queue database? Finalized files in app storage are kept.",
+      message = "Remove '${task.fileName}' from the queue database? Finalized files in Download/ConduitDM/ are kept.",
       confirmLabel = "Remove",
+      confirmTestTag = "confirm_delete_task_button",
+      dismissTestTag = "dismiss_delete_task_button",
       onConfirm = {
         viewModel.delete(task)
         pendingDelete = null
@@ -593,6 +646,7 @@ private fun DownloadTaskCard(
 ) {
   val semantic = ConduitThemeExtras.colors
   var expanded by remember(task.id) { mutableStateOf(false) }
+  var menuExpanded by remember(task.id) { mutableStateOf(false) }
   val tone = when (task.status) {
     DownloadStatus.COMPLETED -> PillTone.SUCCESS
     DownloadStatus.ACTIVE, DownloadStatus.VERIFYING -> PillTone.PRIMARY
@@ -616,6 +670,7 @@ private fun DownloadTaskCard(
       else -> emptyList()
     }
   }
+  val chunkSummary = remember(chunkStates) { summarizeChunks(chunkStates) }
   val chunksDone = remember(metrics, chunks) {
     metrics?.chunksCompleted ?: chunks.count { it.isComplete }
   }
@@ -623,6 +678,7 @@ private fun DownloadTaskCard(
     metrics?.chunksTotal ?: chunks.size
   }
   val canReorder = task.status == DownloadStatus.QUEUED || task.status == DownloadStatus.PAUSED
+  val canCancel = task.status != DownloadStatus.CANCELLED && task.status != DownloadStatus.COMPLETED
 
   TelemetryCard {
     Row(
@@ -703,9 +759,11 @@ private fun DownloadTaskCard(
       Spacer(modifier = Modifier.height(6.dp))
       ChunkProgressStrip(
         chunkStates = chunkStates,
+        summaryDescription = chunkSummary.accessibilityDescription,
+        summaryState = chunkSummary.compactBreakdown,
         modifier = Modifier
           .fillMaxWidth()
-          .height(6.dp)
+          .height(8.dp)
           .clip(RoundedCornerShape(4.dp))
           .testTag("chunk_strip_${task.id}")
       )
@@ -775,6 +833,11 @@ private fun DownloadTaskCard(
               style = MonoDataStyle,
               color = MaterialTheme.colorScheme.onSurface
             )
+            Text(
+              text = "${chunkSummary.compactBreakdown} (full bar: done, mid+cap: active, notched: failed, low tick: pending)",
+              style = MaterialTheme.typography.bodySmall,
+              color = semantic.mutedText
+            )
           }
           if (task.retryCount > 0) {
             Text(
@@ -796,7 +859,7 @@ private fun DownloadTaskCard(
             )
           } else {
             Text(
-              text = "MIME: ${task.mimeType} · Folder: ${task.category.folderName}",
+              text = "MIME: ${task.mimeType} · Storage: Download/ConduitDM/",
               style = MaterialTheme.typography.bodySmall,
               color = semantic.mutedText
             )
@@ -805,115 +868,207 @@ private fun DownloadTaskCard(
       }
     }
 
-    Spacer(modifier = Modifier.height(6.dp))
+    Spacer(modifier = Modifier.height(8.dp))
     Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically
     ) {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        FilterChip(
-          selected = task.priority == DownloadPriority.HIGH || task.priority == DownloadPriority.CRITICAL,
-          onClick = onCyclePriority,
-          label = { Text(task.priority.label) },
-          modifier = Modifier.testTag("task_priority_${task.id}")
-        )
-        IconButton(
-          onClick = onOpenDetails,
-          modifier = Modifier.testTag("task_details_${task.id}")
-        ) {
-          Icon(Icons.Filled.Info, contentDescription = "Download details")
+      StatusPill(
+        text = "${task.priority.label.uppercase()} PRIORITY",
+        tone = if (task.priority == DownloadPriority.HIGH || task.priority == DownloadPriority.CRITICAL) {
+          PillTone.PRIMARY
+        } else {
+          PillTone.NEUTRAL
         }
-        IconButton(
-          onClick = { expanded = !expanded },
-          modifier = Modifier.testTag("task_expand_${task.id}")
-        ) {
-          Icon(
-            imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-            contentDescription = if (expanded) "Hide chunk details" else "Show chunk details"
-          )
-        }
-      }
-      Row(verticalAlignment = Alignment.CenterVertically) {
+      )
+
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+      ) {
         when (task.status) {
           DownloadStatus.QUEUED, DownloadStatus.PREPARING, DownloadStatus.ACTIVE -> {
-            IconButton(
+            FilledTonalButton(
               onClick = onPause,
-              modifier = Modifier.testTag("task_pause_${task.id}")
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("task_pause_${task.id}")
             ) {
-              Icon(Icons.Filled.Pause, contentDescription = "Pause task")
+              Icon(Icons.Filled.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Pause")
             }
           }
           DownloadStatus.PAUSED -> {
-            IconButton(
+            FilledTonalButton(
               onClick = onResume,
-              modifier = Modifier.testTag("task_resume_${task.id}")
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("task_resume_${task.id}")
             ) {
-              Icon(Icons.Filled.PlayArrow, contentDescription = "Resume task")
+              Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Resume")
             }
           }
           DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
-            IconButton(
+            FilledTonalButton(
               onClick = onRetry,
-              modifier = Modifier.testTag("task_retry_${task.id}")
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("task_retry_${task.id}")
             ) {
-              Icon(Icons.Filled.Refresh, contentDescription = "Retry task")
+              Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Retry")
             }
           }
           DownloadStatus.COMPLETED -> {
-            IconButton(
+            FilledTonalButton(
               onClick = onExport,
-              modifier = Modifier.testTag("task_export_${task.id}")
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("task_export_${task.id}")
             ) {
-              Icon(Icons.Filled.FileUpload, contentDescription = "Open downloaded file")
+              Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Open")
             }
           }
-          else -> Unit
-        }
-        if (task.status != DownloadStatus.CANCELLED && task.status != DownloadStatus.COMPLETED) {
-          IconButton(onClick = onCancel) {
-            Icon(Icons.Filled.Cancel, contentDescription = "Cancel task")
+          DownloadStatus.VERIFYING -> {
+            Row(
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp)
+                .semantics(mergeDescendants = true) {
+                  contentDescription = "Verifying downloaded file"
+                }
+                .testTag("task_verifying_${task.id}"),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp
+              )
+              Text(
+                text = "Verifying…",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+              )
+            }
           }
         }
-        IconButton(onClick = onDelete) {
-          Icon(
-            Icons.Filled.Delete,
-            contentDescription = "Delete task",
-            tint = semantic.danger
-          )
-        }
-      }
-    }
 
-    if (canReorder) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End,
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        Text(
-          text = "Order",
-          style = MaterialTheme.typography.labelSmall,
-          color = semantic.mutedText,
-          modifier = Modifier.padding(end = 4.dp)
-        )
-        IconButton(
-          onClick = onMoveTop,
-          modifier = Modifier.testTag("task_move_top_${task.id}")
-        ) {
-          Icon(Icons.Filled.VerticalAlignTop, contentDescription = "Move to top of queue")
-        }
-        IconButton(
-          onClick = onMoveUp,
-          modifier = Modifier.testTag("task_move_up_${task.id}")
-        ) {
-          Icon(Icons.Filled.ArrowUpward, contentDescription = "Move up in queue")
-        }
-        IconButton(
-          onClick = onMoveDown,
-          modifier = Modifier.testTag("task_move_down_${task.id}")
-        ) {
-          Icon(Icons.Filled.ArrowDownward, contentDescription = "Move down in queue")
+        Box {
+          IconButton(
+            onClick = { menuExpanded = true },
+            modifier = Modifier.testTag("task_menu_${task.id}")
+          ) {
+            Icon(
+              imageVector = Icons.Filled.MoreVert,
+              contentDescription = "More actions for ${task.fileName}"
+            )
+          }
+          DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false }
+          ) {
+            DropdownMenuItem(
+              text = { Text("View details") },
+              leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
+              modifier = Modifier.testTag("task_details_${task.id}"),
+              onClick = {
+                menuExpanded = false
+                onOpenDetails()
+              }
+            )
+            DropdownMenuItem(
+              text = { Text(if (expanded) "Hide chunk details" else "Show chunk details") },
+              leadingIcon = {
+                Icon(
+                  imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                  contentDescription = null
+                )
+              },
+              modifier = Modifier.testTag("task_expand_${task.id}"),
+              onClick = {
+                menuExpanded = false
+                expanded = !expanded
+              }
+            )
+            DropdownMenuItem(
+              text = { Text("Cycle priority (${task.priority.label})") },
+              leadingIcon = { Icon(Icons.Filled.PriorityHigh, contentDescription = null) },
+              modifier = Modifier.testTag("task_priority_${task.id}"),
+              onClick = {
+                menuExpanded = false
+                onCyclePriority()
+              }
+            )
+
+            if (canReorder) {
+              HorizontalDivider()
+              DropdownMenuItem(
+                text = { Text("Move to top") },
+                leadingIcon = { Icon(Icons.Filled.VerticalAlignTop, contentDescription = null) },
+                modifier = Modifier.testTag("task_move_top_${task.id}"),
+                onClick = {
+                  menuExpanded = false
+                  onMoveTop()
+                }
+              )
+              DropdownMenuItem(
+                text = { Text("Move up") },
+                leadingIcon = { Icon(Icons.Filled.ArrowUpward, contentDescription = null) },
+                modifier = Modifier.testTag("task_move_up_${task.id}"),
+                onClick = {
+                  menuExpanded = false
+                  onMoveUp()
+                }
+              )
+              DropdownMenuItem(
+                text = { Text("Move down") },
+                leadingIcon = { Icon(Icons.Filled.ArrowDownward, contentDescription = null) },
+                modifier = Modifier.testTag("task_move_down_${task.id}"),
+                onClick = {
+                  menuExpanded = false
+                  onMoveDown()
+                }
+              )
+            }
+
+            HorizontalDivider()
+            if (canCancel) {
+              DropdownMenuItem(
+                text = { Text("Cancel download") },
+                leadingIcon = { Icon(Icons.Filled.Cancel, contentDescription = null) },
+                colors = MenuDefaults.itemColors(
+                  textColor = semantic.warning,
+                  leadingIconColor = semantic.warning
+                ),
+                modifier = Modifier.testTag("task_cancel_${task.id}"),
+                onClick = {
+                  menuExpanded = false
+                  onCancel()
+                }
+              )
+            }
+            DropdownMenuItem(
+              text = { Text("Delete task") },
+              leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) },
+              colors = MenuDefaults.itemColors(
+                textColor = semantic.danger,
+                leadingIconColor = semantic.danger
+              ),
+              modifier = Modifier.testTag("task_delete_${task.id}"),
+              onClick = {
+                menuExpanded = false
+                onDelete()
+              }
+            )
+          }
         }
       }
     }
@@ -923,34 +1078,80 @@ private fun DownloadTaskCard(
 @Composable
 private fun ChunkProgressStrip(
   chunkStates: List<ChunkState>,
+  summaryDescription: String,
+  summaryState: String,
   modifier: Modifier = Modifier
 ) {
   val semantic = ConduitThemeExtras.colors
   val completedColor = semantic.success
   val activeColor = MaterialTheme.colorScheme.primary
   val failedColor = semantic.danger
-  val pendingColor = MaterialTheme.colorScheme.surfaceVariant
+  val pendingColor = MaterialTheme.colorScheme.outline
+  val cutoutColor = MaterialTheme.colorScheme.surfaceVariant
 
-  Canvas(modifier = modifier) {
+  Canvas(
+    modifier = modifier.semantics {
+      contentDescription = summaryDescription
+      stateDescription = summaryState
+    }
+  ) {
     if (chunkStates.isEmpty()) return@Canvas
     val maxSlots = chunkStates.size.coerceAtMost(96)
-    val gap = if (maxSlots > 48) 1f else 2f
-    val slotWidth = ((size.width - gap * (maxSlots - 1)) / maxSlots).coerceAtLeast(1f)
+    val gap = if (maxSlots > 48) 1.5f else 2.5f
+    val slotWidth = ((size.width - gap * (maxSlots - 1)) / maxSlots).coerceAtLeast(1.5f)
     for (slot in 0 until maxSlots) {
       val startIdx = (slot * chunkStates.size) / maxSlots
       val endIdx = (((slot + 1) * chunkStates.size) / maxSlots).coerceAtLeast(startIdx + 1)
       val slice = chunkStates.subList(startIdx, endIdx.coerceAtMost(chunkStates.size))
-      val color = when {
-        slice.any { it == ChunkState.FAILED } -> failedColor
-        slice.any { it == ChunkState.ACTIVE } -> activeColor
-        slice.all { it == ChunkState.COMPLETED } -> completedColor
-        else -> pendingColor
+      val x = slot * (slotWidth + gap)
+      when {
+        // Failed: full-height danger bar with a center horizontal notch cutout for non-color distinction
+        slice.any { it == ChunkState.FAILED } -> {
+          drawRect(
+            color = failedColor,
+            topLeft = Offset(x, 0f),
+            size = Size(slotWidth, size.height)
+          )
+          val notchHeight = (size.height * 0.24f).coerceAtLeast(2f)
+          drawRect(
+            color = cutoutColor,
+            topLeft = Offset(x, (size.height - notchHeight) / 2f),
+            size = Size(slotWidth, notchHeight)
+          )
+        }
+        // Active: mid-height bar plus crisp top cap indicator
+        slice.any { it == ChunkState.ACTIVE } -> {
+          val barHeight = size.height * 0.72f
+          drawRect(
+            color = activeColor,
+            topLeft = Offset(x, size.height - barHeight),
+            size = Size(slotWidth, barHeight)
+          )
+          val capHeight = (size.height * 0.16f).coerceAtLeast(1.5f)
+          drawRect(
+            color = activeColor,
+            topLeft = Offset(x, 0f),
+            size = Size(slotWidth, capHeight)
+          )
+        }
+        // Completed: solid full-height bar
+        slice.all { it == ChunkState.COMPLETED } -> {
+          drawRect(
+            color = completedColor,
+            topLeft = Offset(x, 0f),
+            size = Size(slotWidth, size.height)
+          )
+        }
+        // Pending: low bottom-aligned tick in high-contrast outline color
+        else -> {
+          val tickHeight = (size.height * 0.34f).coerceAtLeast(2f)
+          drawRect(
+            color = pendingColor,
+            topLeft = Offset(x, size.height - tickHeight),
+            size = Size(slotWidth, tickHeight)
+          )
+        }
       }
-      drawRect(
-        color = color,
-        topLeft = Offset(slot * (slotWidth + gap), 0f),
-        size = Size(slotWidth, size.height)
-      )
     }
   }
 }

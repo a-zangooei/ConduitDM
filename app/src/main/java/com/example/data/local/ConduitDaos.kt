@@ -196,8 +196,19 @@ interface DownloadDao {
   @Query("DELETE FROM downloads WHERE id = :id")
   suspend fun deleteById(id: Long)
 
+  @Query("SELECT * FROM downloads WHERE status IN ('COMPLETED', 'CANCELLED') ORDER BY queueOrder ASC, updatedAtMillis DESC")
+  suspend fun getFinishedTasks(): List<DownloadTaskEntity>
+
   @Query("DELETE FROM downloads WHERE status IN ('COMPLETED', 'CANCELLED')")
   suspend fun clearFinished()
+
+  @Transaction
+  suspend fun restoreFinishedTasks(tasks: List<DownloadTaskEntity>, chunks: List<DownloadChunkEntity>) {
+    tasks.forEach { insert(it) }
+    if (chunks.isNotEmpty()) {
+      insertChunks(chunks)
+    }
+  }
 
   @Query("SELECT * FROM download_chunks WHERE taskId = :taskId ORDER BY chunkIndex ASC")
   fun observeChunksForTask(taskId: Long): Flow<List<DownloadChunkEntity>>

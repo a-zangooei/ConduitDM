@@ -317,6 +317,8 @@ fun ConfirmActionDialog(
   message: String,
   confirmLabel: String,
   isDestructive: Boolean = true,
+  confirmTestTag: String? = null,
+  dismissTestTag: String? = null,
   onConfirm: () -> Unit,
   onDismiss: () -> Unit
 ) {
@@ -327,8 +329,12 @@ fun ConfirmActionDialog(
     confirmButton = {
       Button(
         onClick = onConfirm,
+        modifier = if (confirmTestTag != null) Modifier.testTag(confirmTestTag) else Modifier,
         colors = if (isDestructive) {
-          ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+          ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.error,
+            contentColor = MaterialTheme.colorScheme.onError
+          )
         } else {
           ButtonDefaults.buttonColors()
         }
@@ -337,7 +343,10 @@ fun ConfirmActionDialog(
       }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss) {
+      TextButton(
+        onClick = onDismiss,
+        modifier = if (dismissTestTag != null) Modifier.testTag(dismissTestTag) else Modifier
+      ) {
         Text("Cancel")
       }
     }

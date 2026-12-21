@@ -40,8 +40,10 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -175,6 +177,20 @@ private fun ConduitAppShell(
   val showMessage: (String) -> Unit = { msg ->
     scope.launch {
       snackbarHostState.showSnackbar(msg)
+    }
+  }
+  val showActionMessage: (String, String, () -> Unit) -> Unit = { msg, actionLabel, onAction ->
+    scope.launch {
+      snackbarHostState.currentSnackbarData?.dismiss()
+      val result = snackbarHostState.showSnackbar(
+        message = msg,
+        actionLabel = actionLabel,
+        withDismissAction = true,
+        duration = SnackbarDuration.Long
+      )
+      if (result == SnackbarResult.ActionPerformed) {
+        onAction()
+      }
     }
   }
 
@@ -468,6 +484,7 @@ private fun ConduitAppShell(
                 DownloadsScreen(
                   viewModel = vm,
                   onMessage = showMessage,
+                  onActionMessage = showActionMessage,
                   pendingOpenTaskId = pendingDownloadsTaskId,
                   pendingOpenTaskToken = pendingDownloadsTaskToken,
                   onPendingTaskConsumed = { consumedToken ->

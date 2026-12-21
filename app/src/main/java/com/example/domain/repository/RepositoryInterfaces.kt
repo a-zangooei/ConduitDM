@@ -85,6 +85,11 @@ interface DownloadRepositoryContract {
   suspend fun retryTask(id: Long)
   suspend fun deleteTask(id: Long)
   suspend fun clearFinished()
+  suspend fun clearFinishedWithSnapshot(): com.example.domain.util.ClearedFinishedSnapshot {
+    clearFinished()
+    return com.example.domain.util.ClearedFinishedSnapshot(emptyList(), emptyMap())
+  }
+  suspend fun restoreFinishedSnapshot(snapshot: com.example.domain.util.ClearedFinishedSnapshot) = Unit
 
   fun observeChunksForTask(taskId: Long): Flow<List<com.example.domain.model.DownloadChunkModel>>
   suspend fun getChunksForTask(taskId: Long): List<com.example.domain.model.DownloadChunkModel>
