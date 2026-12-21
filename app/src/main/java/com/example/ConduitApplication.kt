@@ -59,7 +59,7 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 class AppContainer(application: Application) {
-  private val appContext = application.applicationContext
+  val appContext: android.content.Context = application.applicationContext
   val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val startupReconcileMutex = Mutex()
   val config: AppConfig = AppConfig()
@@ -105,7 +105,8 @@ class AppContainer(application: Application) {
   val notificationCoordinator = ConduitNotificationCoordinator(
     settingsProvider = { cachedSettings },
     dispatcher = AndroidNotificationDispatcher(appContext),
-    logger = logger
+    logger = logger,
+    context = appContext
   )
 
   val telegramSessionRootDir: File = File(application.noBackupFilesDir, "tdlib").apply { mkdirs() }

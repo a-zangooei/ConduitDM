@@ -34,12 +34,15 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.domain.model.ProxyFailureKind
 import com.example.domain.model.ProxyHealthStatus
 import com.example.domain.model.StatsRange
@@ -73,6 +76,7 @@ fun StatisticsScreen(
   val selectedRange = StatsRange.entries.firstOrNull { it.name == selectedRangeName } ?: StatsRange.DAILY
 
   val semantic = ConduitThemeExtras.colors
+  val dash = stringResource(R.string.stats_dash)
   val stats = remember(downloads, downloadHistory, dailyStats, liveMetrics, proxies) {
     StatisticsAggregator.aggregate(
       downloads = downloads,
@@ -102,16 +106,20 @@ fun StatisticsScreen(
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           MetricTile(
-            label = "Total Transferred",
+            label = stringResource(R.string.stats_total_transferred),
             value = Formatters.formatBytes(stats.totalTransferredBytes),
-            subtitle = "Deduplicated real bytes",
+            subtitle = stringResource(R.string.stats_dedup_subtitle),
             icon = Icons.Filled.BarChart,
             modifier = Modifier.weight(1f)
           )
           MetricTile(
-            label = "Today / 7d",
+            label = stringResource(R.string.stats_today_7d),
             value = Formatters.formatBytes(stats.todayBytes),
-            subtitle = "7d ${Formatters.formatBytes(stats.last7DaysBytes)} · 30d ${Formatters.formatBytes(stats.last30DaysBytes)}",
+            subtitle = stringResource(
+              R.string.stats_today_7d_sub,
+              Formatters.formatBytes(stats.last7DaysBytes),
+              Formatters.formatBytes(stats.last30DaysBytes)
+            ),
             icon = Icons.Filled.BarChart,
             accent = MaterialTheme.colorScheme.primary,
             modifier = Modifier.weight(1f)
@@ -119,17 +127,21 @@ fun StatisticsScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           MetricTile(
-            label = "Average Speed",
-            value = if (stats.averageSpeedBps > 0L) Formatters.formatBytesPerSecond(stats.averageSpeedBps) else "—",
-            subtitle = if (stats.aggregateLiveSpeedBps > 0L) "Live ${Formatters.formatBytesPerSecond(stats.aggregateLiveSpeedBps)}" else "Historical transfer mean",
+            label = stringResource(R.string.stats_average_speed),
+            value = if (stats.averageSpeedBps > 0L) Formatters.formatBytesPerSecond(stats.averageSpeedBps) else dash,
+            subtitle = if (stats.aggregateLiveSpeedBps > 0L) {
+              stringResource(R.string.stats_live_speed_sub, Formatters.formatBytesPerSecond(stats.aggregateLiveSpeedBps))
+            } else {
+              stringResource(R.string.stats_hist_mean_sub)
+            },
             icon = Icons.Filled.Speed,
             accent = semantic.success,
             modifier = Modifier.weight(1f)
           )
           MetricTile(
-            label = "Peak Speed",
-            value = if (stats.peakSpeedBps > 0L) Formatters.formatBytesPerSecond(stats.peakSpeedBps) else "—",
-            subtitle = "Highest recorded rate",
+            label = stringResource(R.string.stats_peak_speed),
+            value = if (stats.peakSpeedBps > 0L) Formatters.formatBytesPerSecond(stats.peakSpeedBps) else dash,
+            subtitle = stringResource(R.string.stats_peak_sub),
             icon = Icons.Filled.Speed,
             accent = MaterialTheme.colorScheme.primary,
             modifier = Modifier.weight(1f)
@@ -137,27 +149,33 @@ fun StatisticsScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           MetricTile(
-            label = "Successful",
+            label = stringResource(R.string.stats_successful),
             value = "${stats.totalCompletedCount}",
-            subtitle = "${downloadHistory.size} history record(s)",
+            subtitle = pluralStringResource(R.plurals.stats_history_records, downloadHistory.size, downloadHistory.size),
             icon = Icons.Filled.CheckCircle,
             accent = semantic.success,
             modifier = Modifier.weight(1f)
           )
           MetricTile(
-            label = "Failed",
+            label = stringResource(R.string.stats_failed),
             value = "${stats.totalFailedCount}",
-            subtitle = "${stats.currentFailedCount} active failure(s)",
+            subtitle = pluralStringResource(R.plurals.stats_active_failures, stats.currentFailedCount, stats.currentFailedCount),
             icon = Icons.Filled.ErrorOutline,
             accent = if (stats.totalFailedCount > 0) semantic.danger else semantic.mutedText,
             modifier = Modifier.weight(1f)
           )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          val rotationsText = pluralStringResource(R.plurals.stats_rotations, failoverState.rotationCount, failoverState.rotationCount)
           MetricTile(
-            label = "Proxy Reliability",
-            value = if (stats.proxySummary.totalAttempts > 0) "${stats.proxySummary.successRatePercent}%" else "—",
-            subtitle = "${stats.proxySummary.successfulAttempts}/${stats.proxySummary.totalAttempts} ok · ${failoverState.rotationCount} rot",
+            label = stringResource(R.string.stats_proxy_reliability),
+            value = if (stats.proxySummary.totalAttempts > 0) "${stats.proxySummary.successRatePercent}%" else dash,
+            subtitle = stringResource(
+              R.string.stats_proxy_rel_sub,
+              stats.proxySummary.successfulAttempts,
+              stats.proxySummary.totalAttempts,
+              rotationsText
+            ),
             icon = Icons.Filled.SwapHoriz,
             accent = if (stats.proxySummary.totalAttempts > 0 && stats.proxySummary.successRatePercent >= 80) {
               semantic.success
@@ -167,9 +185,12 @@ fun StatisticsScreen(
             modifier = Modifier.weight(1f)
           )
           MetricTile(
-            label = "Proxied Data",
+            label = stringResource(R.string.stats_proxied_data),
             value = Formatters.formatBytes(stats.proxySummary.totalProxiedBytes),
-            subtitle = "Uptime ${Formatters.formatDurationShort(stats.proxySummary.totalUptimeMillis)}",
+            subtitle = stringResource(
+              R.string.stats_proxied_uptime,
+              Formatters.formatDurationShort(stats.proxySummary.totalUptimeMillis)
+            ),
             icon = Icons.Filled.Lan,
             modifier = Modifier.weight(1f)
           )
@@ -180,7 +201,7 @@ fun StatisticsScreen(
     // Daily / Weekly / Monthly Bar Chart
     item {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SectionHeader(title = "Transfer Volume")
+        SectionHeader(title = stringResource(R.string.stats_transfer_volume))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           StatsRange.entries.forEach { range ->
             FilterChip(
@@ -195,8 +216,8 @@ fun StatisticsScreen(
         if (!hasAnyData) {
           EmptyStatePanel(
             icon = Icons.Filled.BarChart,
-            title = "No ${selectedRange.label.lowercase()} transfers recorded yet",
-            description = "Completed download volumes populate this chart from persisted daily records automatically. Zero synthetic data is generated."
+            title = stringResource(R.string.stats_empty_chart_title, selectedRange.label.lowercase()),
+            description = stringResource(R.string.stats_empty_chart_desc)
           )
         } else {
           TransferBarChartCard(points = chartPoints, range = selectedRange)
@@ -206,13 +227,13 @@ fun StatisticsScreen(
 
     // Measured Proxy Latency
     item {
-      SectionHeader(title = "Measured Proxy Latency (Smoothed RTT)")
+      SectionHeader(title = stringResource(R.string.stats_latency_title))
       Spacer(modifier = Modifier.height(6.dp))
       if (measuredProxies.isEmpty()) {
         EmptyStatePanel(
           icon = Icons.Filled.Lan,
-          title = "No latency probes recorded yet",
-          description = "Run a real Probe from the Proxies screen to populate smoothed round-trip latency bars here."
+          title = stringResource(R.string.stats_empty_latency_title),
+          description = stringResource(R.string.stats_empty_latency_desc)
         )
       } else {
         val maxLatency = (measuredProxies.maxOfOrNull { it.averageLatencyMs ?: it.lastLatencyMs ?: 0L } ?: 1L).coerceAtLeast(1L)
@@ -225,6 +246,12 @@ fun StatisticsScreen(
               val latency = proxy.averageLatencyMs ?: proxy.lastLatencyMs ?: 0L
               val ratio = (latency.toFloat() / maxLatency.toFloat()).coerceIn(0.05f, 1f)
               val isTgOk = proxy.healthStatus == ProxyHealthStatus.TELEGRAM_VERIFIED
+              val sampleText = pluralStringResource(
+                R.plurals.proxies_latency_samples,
+                proxy.latencySamplesCount,
+                proxy.latencySamplesCount
+              )
+              val latencyCd = stringResource(R.string.stats_latency_cd, proxy.label, latency.toInt())
               Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                   modifier = Modifier.fillMaxWidth(),
@@ -232,14 +259,19 @@ fun StatisticsScreen(
                   verticalAlignment = Alignment.CenterVertically
                 ) {
                   Text(
-                    "${proxy.label} (${proxy.successRatePercent}% · ${proxy.latencySamplesCount}s)",
-                    style = MaterialTheme.typography.bodyMedium,
+                    stringResource(
+                      R.string.stats_latency_row,
+                      proxy.label,
+                      proxy.successRatePercent,
+                      sampleText
+                    ),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                   )
                   Text(
-                    "$latency ms",
+                    stringResource(R.string.stats_latency_ms, latency.toInt()),
                     style = MonoDataStyle,
                     color = if (isTgOk) semantic.success else MaterialTheme.colorScheme.primary
                   )
@@ -249,7 +281,7 @@ fun StatisticsScreen(
                     .fillMaxWidth()
                     .height(8.dp)
                     .semantics {
-                      contentDescription = "${proxy.label} latency $latency milliseconds"
+                      contentDescription = latencyCd
                     }
                 ) {
                   drawRoundRect(
@@ -272,13 +304,13 @@ fun StatisticsScreen(
 
     // Proxy Health & Failure History
     item {
-      SectionHeader(title = "Proxy Health & Failure History")
+      SectionHeader(title = stringResource(R.string.stats_proxy_history_title))
       Spacer(modifier = Modifier.height(6.dp))
       if (proxyHealthEvents.isEmpty()) {
         EmptyStatePanel(
           icon = Icons.Filled.History,
-          title = "No proxy health events recorded",
-          description = "Probes, failover switches, and connection failures are persisted here automatically."
+          title = stringResource(R.string.stats_empty_proxy_events_title),
+          description = stringResource(R.string.stats_empty_proxy_events_desc)
         )
       } else {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -289,6 +321,11 @@ fun StatisticsScreen(
               event.reachabilityOk -> PillTone.WARNING
               else -> PillTone.NEUTRAL
             }
+            val pillText = when {
+              event.failureKind != ProxyFailureKind.NONE -> event.failureKind.label
+              event.telegramOk -> stringResource(R.string.status_telegram_verified)
+              else -> stringResource(R.string.status_proxy_reachable)
+            }
             TelemetryCard {
               Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -296,14 +333,14 @@ fun StatisticsScreen(
                 verticalAlignment = Alignment.CenterVertically
               ) {
                 Text(
-                  "${event.proxyLabel} · ${event.eventType.label}",
+                  stringResource(R.string.stats_proxy_event_title, event.proxyLabel, event.eventType.label),
                   style = MaterialTheme.typography.titleSmall,
                   modifier = Modifier.weight(1f),
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis
                 )
                 StatusPill(
-                  text = if (event.failureKind != ProxyFailureKind.NONE) event.failureKind.label.uppercase() else if (event.telegramOk) "TG OK" else "PROXY OK",
+                  text = pillText,
                   tone = tone
                 )
               }
@@ -318,11 +355,11 @@ fun StatisticsScreen(
                 )
               }
               Spacer(modifier = Modifier.height(4.dp))
+              val formattedDate = Formatters.formatDateTime(event.timestampMillis)
               Text(
-                buildString {
-                  append(Formatters.formatDateTime(event.timestampMillis))
-                  event.latencyMs?.let { append(" · $it ms") }
-                },
+                text = event.latencyMs?.let { latencyMs ->
+                  stringResource(R.string.stats_event_time_latency, formattedDate, latencyMs.toInt())
+                } ?: formattedDate,
                 style = MaterialTheme.typography.labelSmall,
                 color = semantic.mutedText
               )
@@ -334,13 +371,13 @@ fun StatisticsScreen(
 
     // Download History
     item {
-      SectionHeader(title = "Download History")
+      SectionHeader(title = stringResource(R.string.stats_download_history_title))
       Spacer(modifier = Modifier.height(6.dp))
       if (downloadHistory.isEmpty()) {
         EmptyStatePanel(
           icon = Icons.Filled.CheckCircle,
-          title = "No completed download history",
-          description = "History records persist automatically once transfers complete."
+          title = stringResource(R.string.stats_empty_history_title),
+          description = stringResource(R.string.stats_empty_history_desc)
         )
       } else {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -361,8 +398,12 @@ fun StatisticsScreen(
               }
               Spacer(modifier = Modifier.height(4.dp))
               Text(
-                "${item.finalStatus.label} · ${Formatters.formatDateTime(item.completedAtMillis)}",
-                style = MaterialTheme.typography.bodySmall,
+                stringResource(
+                  R.string.stats_history_meta,
+                  item.finalStatus.label,
+                  Formatters.formatDateTime(item.completedAtMillis)
+                ),
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                 color = semantic.mutedText
               )
             }
@@ -385,7 +426,9 @@ private fun TransferBarChartCard(
   val trackColor = MaterialTheme.colorScheme.surface
   val axisColor = semantic.cardBorder
 
-  val summaryDescription = "${range.label} transfer chart totaling ${Formatters.formatBytes(totalPeriodBytes)}, peak ${Formatters.formatBytes(maxBytes)}"
+  val formattedTotal = Formatters.formatBytes(totalPeriodBytes)
+  val formattedPeak = Formatters.formatBytes(maxBytes)
+  val summaryDescription = stringResource(R.string.stats_chart_cd, range.label, formattedTotal, formattedPeak)
 
   TelemetryCard(
     modifier = Modifier
@@ -398,11 +441,11 @@ private fun TransferBarChartCard(
       verticalAlignment = Alignment.CenterVertically
     ) {
       Text(
-        text = "${range.label} Total: ${Formatters.formatBytes(totalPeriodBytes)}",
-        style = MaterialTheme.typography.titleSmall
+        text = stringResource(R.string.stats_chart_total, range.label, formattedTotal),
+        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
       )
       Text(
-        text = "Peak ${Formatters.formatBytes(maxBytes)}",
+        text = stringResource(R.string.stats_chart_peak, formattedPeak),
         style = MonoDataStyle,
         color = semantic.mutedText
       )

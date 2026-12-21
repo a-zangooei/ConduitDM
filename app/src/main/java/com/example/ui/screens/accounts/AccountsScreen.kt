@@ -42,11 +42,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.domain.model.AccountAuthState
 import com.example.domain.model.ApiCredentialProfile
 import com.example.domain.model.TelegramAccountModel
@@ -70,6 +73,7 @@ fun AccountsScreen(
   onMessage: (String) -> Unit,
   modifier: Modifier = Modifier
 ) {
+  val resources = LocalResources.current
   val apiProfiles by viewModel.apiProfiles.collectAsStateWithLifecycle()
   val accounts by viewModel.accounts.collectAsStateWithLifecycle()
   val sessions by viewModel.sessions.collectAsStateWithLifecycle()
@@ -91,16 +95,16 @@ fun AccountsScreen(
   ) {
     item {
       PhaseNoticeBanner(
-        badge = readiness.phaseLabel.uppercase(),
-        message = "API ID & API Hash identify your Telegram application (never hardcoded). Each account uses an isolated TDLib database encrypted by a random 32-byte key wrapped with Android Keystore AES-256-GCM."
+        badge = readiness.phaseLabel,
+        message = stringResource(R.string.accounts_banner)
       )
     }
 
     // API Credentials Section
     item {
       SectionHeader(
-        title = "API Credential Profiles",
-        actionLabel = "Add",
+        title = stringResource(R.string.accounts_api_section),
+        actionLabel = stringResource(R.string.action_add),
         onActionClick = { showAddApiDialog = true }
       )
     }
@@ -109,9 +113,9 @@ fun AccountsScreen(
       item {
         EmptyStatePanel(
           icon = Icons.Filled.Key,
-          title = "No API credentials saved",
-          description = "Register your own Telegram API ID and 32-character hex API Hash from my.telegram.org. Values are encrypted at rest and never logged.",
-          actionLabel = "Add API Profile",
+          title = stringResource(R.string.accounts_empty_api_title),
+          description = stringResource(R.string.accounts_empty_api_desc),
+          actionLabel = stringResource(R.string.accounts_action_add_api),
           actionTestTag = "accounts_add_api_button",
           onAction = { showAddApiDialog = true }
         )
@@ -131,30 +135,38 @@ fun AccountsScreen(
               ) {
                 Text(profile.label, style = MaterialTheme.typography.titleSmall)
                 if (profile.isActive) {
-                  StatusPill(text = "ACTIVE", tone = PillTone.SUCCESS, showDot = true)
+                  StatusPill(text = stringResource(R.string.status_active), tone = PillTone.SUCCESS, showDot = true)
                 }
               }
               Spacer(modifier = Modifier.height(6.dp))
-              Text("API ID: ${profile.apiId}", style = MonoDataStyle, color = semantic.mutedText)
+              Text(
+                stringResource(R.string.accounts_api_id_line, profile.apiId),
+                style = MonoDataStyle,
+                color = semantic.mutedText
+              )
               Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
               ) {
                 Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(13.dp), tint = semantic.success)
-                Text("Hash: ${profile.apiHashMasked} (Keystore AES-GCM)", style = MaterialTheme.typography.labelSmall, color = semantic.mutedText)
+                Text(
+                  stringResource(R.string.accounts_api_hash_encrypted, profile.apiHashMasked),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = semantic.mutedText
+                )
               }
             }
             Row {
               if (!profile.isActive) {
                 IconButton(onClick = {
                   viewModel.setActiveApiProfile(profile.id)
-                  onMessage("Active API profile updated")
+                  onMessage(resources.getString(R.string.accounts_msg_api_active_updated))
                 }) {
-                  Icon(Icons.Filled.CheckCircle, contentDescription = "Set active API profile")
+                  Icon(Icons.Filled.CheckCircle, contentDescription = stringResource(R.string.accounts_cd_set_active_api))
                 }
               }
               IconButton(onClick = { pendingDeleteApi = profile }) {
-                Icon(Icons.Filled.Delete, contentDescription = "Delete API profile", tint = semantic.danger)
+                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.accounts_cd_delete_api), tint = semantic.danger)
               }
             }
           }
@@ -166,8 +178,8 @@ fun AccountsScreen(
     item {
       Spacer(modifier = Modifier.height(4.dp))
       SectionHeader(
-        title = "Telegram Accounts",
-        actionLabel = "Add Account",
+        title = stringResource(R.string.accounts_section),
+        actionLabel = stringResource(R.string.accounts_action_add_slot),
         onActionClick = { showAddAccountDialog = true }
       )
     }
@@ -176,9 +188,9 @@ fun AccountsScreen(
       item {
         EmptyStatePanel(
           icon = Icons.Filled.AccountCircle,
-          title = "No Telegram accounts added",
-          description = "Create an isolated account profile linked to your API credentials, then sign in with Phone, Code, 2FA, or QR code.",
-          actionLabel = "Add Account",
+          title = stringResource(R.string.accounts_empty_title),
+          description = stringResource(R.string.accounts_empty_desc),
+          actionLabel = stringResource(R.string.accounts_action_add_slot),
           actionTestTag = "accounts_add_slot_button",
           onAction = { showAddAccountDialog = true }
         )
@@ -188,6 +200,11 @@ fun AccountsScreen(
         val session = sessions[account.id]
         val connectionState = session?.connectionState ?: account.lastConnectionState
         val isAuthorized = account.authState == AccountAuthState.AUTHORIZED
+        val authBadgeText = if (account.authState == AccountAuthState.AWAITING_ENGINE) {
+          stringResource(R.string.accounts_auth_preparing)
+        } else {
+          account.authState.label
+        }
 
         TelemetryCard(modifier = Modifier.testTag("account_card_${account.id}")) {
           Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -203,10 +220,10 @@ fun AccountsScreen(
                 ) {
                   Text(account.label, style = MaterialTheme.typography.titleSmall)
                   if (account.isActive) {
-                    StatusPill(text = "ACTIVE", tone = PillTone.PRIMARY)
+                    StatusPill(text = stringResource(R.string.status_active), tone = PillTone.PRIMARY)
                   }
                   StatusPill(
-                    text = if (account.useTestDc) "TEST DC" else "PROD DC",
+                    text = stringResource(if (account.useTestDc) R.string.accounts_dc_test else R.string.accounts_dc_standard),
                     tone = if (account.useTestDc) PillTone.WARNING else PillTone.NEUTRAL
                   )
                 }
@@ -233,13 +250,17 @@ fun AccountsScreen(
                   }
                   if (account.telegramUserId != null) {
                     Text(
-                      text = "ID: ${account.telegramUserId} · ${account.maskedPhone}",
+                      text = stringResource(R.string.accounts_id_phone_line, account.telegramUserId, account.maskedPhone),
                       style = MonoDataStyle,
                       color = semantic.mutedText
                     )
                   }
                 } else {
-                  Text("Phone: ${account.maskedPhone}", style = MonoDataStyle, color = semantic.mutedText)
+                  Text(
+                    stringResource(R.string.accounts_phone_line, account.maskedPhone),
+                    style = MonoDataStyle,
+                    color = semantic.mutedText
+                  )
                 }
 
                 FlowRow(
@@ -247,12 +268,12 @@ fun AccountsScreen(
                   verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                   StatusPill(
-                    text = connectionState.label.uppercase(),
+                    text = connectionState.label,
                     tone = connectionStateTone(connectionState),
                     showDot = true
                   )
                   StatusPill(
-                    text = account.authState.label.uppercase(),
+                    text = authBadgeText,
                     tone = if (isAuthorized) PillTone.SUCCESS else PillTone.NEUTRAL
                   )
                 }
@@ -262,13 +283,13 @@ fun AccountsScreen(
                 if (!account.isActive) {
                   IconButton(onClick = {
                     viewModel.setActiveAccount(account.id)
-                    onMessage("Switched active Telegram account")
+                    onMessage(resources.getString(R.string.accounts_msg_account_switched))
                   }) {
-                    Icon(Icons.Filled.CheckCircle, contentDescription = "Switch active account")
+                    Icon(Icons.Filled.CheckCircle, contentDescription = stringResource(R.string.accounts_cd_switch_active))
                   }
                 }
                 IconButton(onClick = { pendingDeleteAccount = account }) {
-                  Icon(Icons.Filled.Delete, contentDescription = "Remove account", tint = semantic.danger)
+                  Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.accounts_cd_remove_account), tint = semantic.danger)
                 }
               }
             }
@@ -283,7 +304,7 @@ fun AccountsScreen(
                     activeAuthAccountId = account.id
                     viewModel.connectAccount(account) { res ->
                       res.onFailure { err ->
-                        onMessage(err.message ?: "Unable to start TDLib session")
+                        onMessage(err.message ?: resources.getString(R.string.accounts_msg_session_start_failed))
                       }
                     }
                   },
@@ -291,21 +312,21 @@ fun AccountsScreen(
                 ) {
                   Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(6.dp))
-                  Text("Sign In")
+                  Text(stringResource(R.string.accounts_sign_in))
                 }
               } else {
                 OutlinedButton(
                   onClick = {
                     viewModel.reconnectAccount(account.id) { res ->
-                      res.onSuccess { onMessage("Reconnecting ${account.label}…") }
-                        .onFailure { err -> onMessage(err.message ?: "Reconnect failed") }
+                      res.onSuccess { onMessage(resources.getString(R.string.accounts_msg_reconnecting, account.label)) }
+                        .onFailure { err -> onMessage(err.message ?: resources.getString(R.string.accounts_msg_reconnect_failed)) }
                     }
                   },
                   modifier = Modifier.testTag("account_reconnect_button_${account.id}")
                 ) {
                   Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(6.dp))
-                  Text("Reconnect")
+                  Text(stringResource(R.string.accounts_reconnect))
                 }
                 OutlinedButton(
                   onClick = { pendingLogoutAccount = account },
@@ -313,7 +334,7 @@ fun AccountsScreen(
                 ) {
                   Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(6.dp))
-                  Text("Logout")
+                  Text(stringResource(R.string.accounts_logout))
                 }
               }
             }
@@ -330,11 +351,11 @@ fun AccountsScreen(
           horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp), tint = semantic.success)
-          Text("Session Security & Isolation", style = MaterialTheme.typography.titleSmall)
+          Text(stringResource(R.string.accounts_security_title), style = MaterialTheme.typography.titleSmall)
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-          "Every account runs inside its own no-backup directory with a distinct Keystore-wrapped database key. Verification codes, 2FA passwords, API hashes, and QR tokens are never logged.",
+          stringResource(R.string.accounts_security_desc),
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )
@@ -352,47 +373,47 @@ fun AccountsScreen(
         session = snapshot,
         onSubmitPhone = { e164 ->
           viewModel.submitPhone(targetId, e164) { res ->
-            res.onFailure { onMessage(it.message ?: "Phone submission failed") }
+            res.onFailure { onMessage(it.message ?: resources.getString(R.string.accounts_auth_phone_fail)) }
           }
         },
         onSubmitCode = { code ->
           viewModel.submitCode(targetId, code) { res ->
-            res.onFailure { onMessage(it.message ?: "Code verification failed") }
+            res.onFailure { onMessage(it.message ?: resources.getString(R.string.accounts_auth_code_fail)) }
           }
         },
         onResendCode = {
           viewModel.resendCode(targetId) { res ->
-            res.onFailure { onMessage(it.message ?: "Resend failed") }
+            res.onFailure { onMessage(it.message ?: resources.getString(R.string.accounts_auth_resend_fail)) }
           }
         },
         onSubmitPassword = { password ->
           viewModel.submitPassword(targetId, password) { res ->
-            res.onFailure { onMessage(it.message ?: "Password check failed") }
+            res.onFailure { onMessage(it.message ?: resources.getString(R.string.accounts_auth_password_fail)) }
           }
         },
         onSubmitEmailAddress = { email ->
           viewModel.submitEmailAddress(targetId, email) { res ->
-            res.onFailure { onMessage(it.message ?: "Email submission failed") }
+            res.onFailure { onMessage(it.message ?: resources.getString(R.string.accounts_auth_email_fail)) }
           }
         },
         onSubmitEmailCode = { code ->
           viewModel.submitEmailCode(targetId, code) { res ->
-            res.onFailure { onMessage(it.message ?: "Email code verification failed") }
+            res.onFailure { onMessage(it.message ?: resources.getString(R.string.accounts_auth_email_code_fail)) }
           }
         },
         onResendEmailCode = {
           viewModel.resendEmailCode(targetId) { res ->
-            res.onFailure { onMessage(it.message ?: "Resending email code failed") }
+            res.onFailure { onMessage(it.message ?: resources.getString(R.string.accounts_auth_email_resend_fail)) }
           }
         },
         onResetEmailAddress = {
           viewModel.resetEmailAddress(targetId) { res ->
-            res.onFailure { onMessage(it.message ?: "Resetting email address failed") }
+            res.onFailure { onMessage(it.message ?: resources.getString(R.string.accounts_auth_email_reset_fail)) }
           }
         },
         onRequestQr = {
           viewModel.requestQr(targetId) { res ->
-            res.onFailure { onMessage(it.message ?: "QR login request failed") }
+            res.onFailure { onMessage(it.message ?: resources.getString(R.string.accounts_auth_qr_fail)) }
           }
         },
         onCancelQr = {
@@ -401,7 +422,7 @@ fun AccountsScreen(
         },
         onReconnect = {
           viewModel.connectAccount(targetAccount) { res ->
-            res.onFailure { onMessage(it.message ?: "Reconnect failed") }
+            res.onFailure { onMessage(it.message ?: resources.getString(R.string.accounts_msg_reconnect_failed)) }
           }
         },
         onMessage = onMessage,
@@ -419,9 +440,9 @@ fun AccountsScreen(
         viewModel.saveApiProfile(label, apiId, apiHash) { result ->
           result.onSuccess {
             showAddApiDialog = false
-            onMessage("API profile encrypted & saved")
+            onMessage(resources.getString(R.string.accounts_msg_api_saved))
           }.onFailure { err ->
-            onMessage(err.message ?: "Invalid API credentials")
+            onMessage(err.message ?: resources.getString(R.string.accounts_msg_api_invalid))
           }
         }
       }
@@ -436,9 +457,9 @@ fun AccountsScreen(
         viewModel.createAccountSlot(label, phone, profileId, useTestDc) { result ->
           result.onSuccess {
             showAddAccountDialog = false
-            onMessage("Account created — tap Sign In to authenticate")
+            onMessage(resources.getString(R.string.accounts_msg_account_created))
           }.onFailure { err ->
-            onMessage(err.message ?: "Could not create account")
+            onMessage(err.message ?: resources.getString(R.string.accounts_msg_account_create_failed))
           }
         }
       }
@@ -447,13 +468,13 @@ fun AccountsScreen(
 
   pendingDeleteApi?.let { profile ->
     ConfirmActionDialog(
-      title = "Delete API profile?",
-      message = "Remove encrypted credentials '${profile.label}' (API ID ${profile.apiId})?",
-      confirmLabel = "Delete",
+      title = stringResource(R.string.accounts_delete_api_title),
+      message = stringResource(R.string.accounts_delete_api_message, profile.label, profile.apiId),
+      confirmLabel = stringResource(R.string.action_delete),
       onConfirm = {
         viewModel.deleteApiProfile(profile)
         pendingDeleteApi = null
-        onMessage("API profile deleted")
+        onMessage(resources.getString(R.string.accounts_msg_api_deleted))
       },
       onDismiss = { pendingDeleteApi = null }
     )
@@ -461,13 +482,13 @@ fun AccountsScreen(
 
   pendingLogoutAccount?.let { account ->
     ConfirmActionDialog(
-      title = "Log out account?",
-      message = "Sign out '${account.label}' from Telegram and wipe its local encrypted session database?",
-      confirmLabel = "Logout",
+      title = stringResource(R.string.accounts_logout_title),
+      message = stringResource(R.string.accounts_logout_message, account.label),
+      confirmLabel = stringResource(R.string.accounts_logout),
       onConfirm = {
         viewModel.logoutAccount(account.id) { res ->
-          res.onSuccess { onMessage("Logged out and wiped session for ${account.label}") }
-            .onFailure { onMessage(it.message ?: "Logout encountered an error") }
+          res.onSuccess { onMessage(resources.getString(R.string.accounts_msg_logged_out, account.label)) }
+            .onFailure { onMessage(it.message ?: resources.getString(R.string.accounts_msg_logout_error)) }
         }
         pendingLogoutAccount = null
       },
@@ -477,13 +498,13 @@ fun AccountsScreen(
 
   pendingDeleteAccount?.let { account ->
     ConfirmActionDialog(
-      title = "Remove account?",
-      message = "Log out and remove '${account.label}' along with its isolated local session?",
-      confirmLabel = "Remove",
+      title = stringResource(R.string.accounts_remove_title),
+      message = stringResource(R.string.accounts_remove_message, account.label),
+      confirmLabel = stringResource(R.string.action_remove),
       onConfirm = {
         viewModel.deleteAccount(account)
         pendingDeleteAccount = null
-        onMessage("Account removed")
+        onMessage(resources.getString(R.string.accounts_msg_account_removed))
       },
       onDismiss = { pendingDeleteAccount = null }
     )
@@ -505,6 +526,7 @@ private fun AddApiProfileDialog(
   onDismiss: () -> Unit,
   onSave: (String, String, String) -> Unit
 ) {
+  val resources = LocalResources.current
   var label by remember { mutableStateOf("") }
   var apiId by remember { mutableStateOf("") }
   var apiHash by remember { mutableStateOf("") }
@@ -512,26 +534,26 @@ private fun AddApiProfileDialog(
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Add API Credentials", style = MaterialTheme.typography.headlineSmall) },
+    title = { Text(stringResource(R.string.accounts_dialog_add_api_title), style = MaterialTheme.typography.headlineSmall) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-          "Your API ID and API Hash identify this Telegram application. They are obtained from my.telegram.org and encrypted with Android Keystore AES-256-GCM before storage.",
+          stringResource(R.string.accounts_dialog_add_api_desc),
           style = MaterialTheme.typography.bodySmall,
           color = ConduitThemeExtras.colors.mutedText
         )
         OutlinedTextField(
           value = label,
           onValueChange = { label = it },
-          label = { Text("Profile label") },
-          placeholder = { Text("e.g., Personal App") },
+          label = { Text(stringResource(R.string.accounts_dialog_profile_label)) },
+          placeholder = { Text(stringResource(R.string.accounts_dialog_profile_placeholder)) },
           singleLine = true,
           modifier = Modifier.fillMaxWidth()
         )
         OutlinedTextField(
           value = apiId,
           onValueChange = { apiId = it; error = null },
-          label = { Text("API ID (integer) *") },
+          label = { Text(stringResource(R.string.accounts_dialog_api_id_label)) },
           singleLine = true,
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
           modifier = Modifier.fillMaxWidth().testTag("api_id_input")
@@ -539,7 +561,7 @@ private fun AddApiProfileDialog(
         OutlinedTextField(
           value = apiHash,
           onValueChange = { apiHash = it; error = null },
-          label = { Text("API Hash (32-char hex) *") },
+          label = { Text(stringResource(R.string.accounts_dialog_api_hash_label)) },
           singleLine = true,
           visualTransformation = PasswordVisualTransformation(),
           isError = error != null,
@@ -552,17 +574,17 @@ private fun AddApiProfileDialog(
       Button(
         onClick = {
           if (apiId.isBlank() || apiHash.isBlank()) {
-            error = "Both API ID and 32-char hex API Hash are required."
+            error = resources.getString(R.string.accounts_dialog_api_error)
           } else {
             onSave(label, apiId, apiHash)
           }
         },
         modifier = Modifier.testTag("save_api_profile_button")
       ) {
-        Text("Encrypt & Save")
+        Text(stringResource(R.string.accounts_dialog_encrypt_save))
       }
     },
-    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } }
   )
 }
 
@@ -572,6 +594,7 @@ private fun AddAccountSlotDialog(
   onDismiss: () -> Unit,
   onSave: (String, String, Long?, Boolean) -> Unit
 ) {
+  val resources = LocalResources.current
   var label by remember { mutableStateOf("") }
   var phone by remember { mutableStateOf("") }
   var useTestDc by remember { mutableStateOf(false) }
@@ -579,14 +602,14 @@ private fun AddAccountSlotDialog(
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Add Telegram Account", style = MaterialTheme.typography.headlineSmall) },
+    title = { Text(stringResource(R.string.accounts_dialog_add_account_title), style = MaterialTheme.typography.headlineSmall) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedTextField(
           value = label,
           onValueChange = { label = it; error = null },
-          label = { Text("Account label *") },
-          placeholder = { Text("e.g., Archive Account") },
+          label = { Text(stringResource(R.string.accounts_dialog_account_label)) },
+          placeholder = { Text(stringResource(R.string.accounts_dialog_account_placeholder)) },
           singleLine = true,
           isError = error != null,
           supportingText = error?.let { msg -> { Text(msg) } },
@@ -595,8 +618,8 @@ private fun AddAccountSlotDialog(
         OutlinedTextField(
           value = phone,
           onValueChange = { phone = it },
-          label = { Text("Phone hint (optional, masked)") },
-          placeholder = { Text("+1...") },
+          label = { Text(stringResource(R.string.accounts_dialog_phone_hint)) },
+          placeholder = { Text(stringResource(R.string.accounts_dialog_phone_placeholder)) },
           singleLine = true,
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
           modifier = Modifier.fillMaxWidth()
@@ -607,9 +630,9 @@ private fun AddAccountSlotDialog(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Use Telegram Test DC", style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.accounts_dialog_test_dc_title), style = MaterialTheme.typography.bodyMedium)
             Text(
-              "Off = Production DCs (recommended)",
+              stringResource(R.string.accounts_dialog_test_dc_sub),
               style = MaterialTheme.typography.bodySmall,
               color = ConduitThemeExtras.colors.mutedText
             )
@@ -621,11 +644,10 @@ private fun AddAccountSlotDialog(
           )
         }
         Text(
-          text = if (activeApiProfileId != null) {
-            "Linked to active API credential profile."
-          } else {
-            "Tip: Add an API credential profile first before signing in."
-          },
+          text = stringResource(
+            if (activeApiProfileId != null) R.string.accounts_dialog_linked_api
+            else R.string.accounts_dialog_missing_api
+          ),
           style = MaterialTheme.typography.bodySmall,
           color = ConduitThemeExtras.colors.mutedText
         )
@@ -634,15 +656,15 @@ private fun AddAccountSlotDialog(
     confirmButton = {
       Button(
         onClick = {
-          if (label.isBlank()) error = "Account label is required."
+          if (label.isBlank()) error = resources.getString(R.string.accounts_dialog_account_error)
           else onSave(label, phone, activeApiProfileId, useTestDc)
         },
         modifier = Modifier.testTag("save_account_slot_button")
       ) {
-        Text("Add Account")
+        Text(stringResource(R.string.accounts_action_add_slot))
       }
     },
-    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } }
   )
 }
 

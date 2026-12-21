@@ -157,30 +157,36 @@ class DownloadForegroundService : Service() {
       aggregate.activeCount
     )
     val speedLabel = if (aggregate.bytesPerSecond > 0L) {
-      "${Formatters.formatBytes(aggregate.bytesPerSecond)}/s"
+      getString(R.string.notif_foreground_speed_bps, Formatters.formatBytes(aggregate.bytesPerSecond))
     } else {
-      "Preparing…"
+      getString(R.string.notif_preparing)
     }
     val downloadedText = Formatters.formatBytes(aggregate.downloadedBytes)
     val body = if (aggregate.isIndeterminate || aggregate.totalBytes == null || aggregate.percent == null) {
       if (aggregate.downloadedBytes > 0L) {
-        "$speedLabel · $downloadedText downloaded"
+        getString(R.string.notif_downloaded_bytes, speedLabel, downloadedText)
       } else {
         speedLabel
       }
     } else {
-      "$speedLabel · ${aggregate.percent}% ($downloadedText / ${Formatters.formatBytes(aggregate.totalBytes)})"
+      getString(
+        R.string.notif_progress_percent,
+        speedLabel,
+        aggregate.percent,
+        downloadedText,
+        Formatters.formatBytes(aggregate.totalBytes)
+      )
     }
 
     return NotificationCompat.Builder(this, CHANNEL_ID)
-      .setSmallIcon(android.R.drawable.stat_sys_download)
+      .setSmallIcon(R.drawable.ic_stat_conduit_download)
       .setContentTitle(title)
       .setContentText(body)
       .setProgress(100, aggregate.percent ?: 0, aggregate.isIndeterminate)
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setContentIntent(openIntent)
-      .addAction(android.R.drawable.ic_media_pause, "Pause All", pauseIntent)
+      .addAction(android.R.drawable.ic_media_pause, getString(R.string.notif_pause_all), pauseIntent)
       .build()
   }
 
@@ -188,10 +194,10 @@ class DownloadForegroundService : Service() {
     val manager = getSystemService(NotificationManager::class.java) ?: return
     val channel = NotificationChannel(
       CHANNEL_ID,
-      "Active Telegram Downloads",
+      getString(R.string.notif_channel_downloads_name),
       NotificationManager.IMPORTANCE_LOW
     ).apply {
-      description = "Shows real-time speed, chunk progress, and pause controls for active transfers."
+      description = getString(R.string.notif_channel_downloads_desc)
     }
     manager.createNotificationChannel(channel)
   }

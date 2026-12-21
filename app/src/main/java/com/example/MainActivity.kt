@@ -60,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -257,16 +258,17 @@ private fun ConduitAppShell(
           Spacer(modifier = Modifier.height(8.dp))
           ConduitDestination.entries.forEach { dest ->
             val selected = currentDestination == dest
+            val destLabel = stringResource(dest.labelRes)
             NavigationRailItem(
               selected = selected,
               onClick = { navigateTo(dest) },
               icon = {
                 Icon(
                   imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                  contentDescription = dest.label
+                  contentDescription = destLabel
                 )
               },
-              label = { Text(dest.shortLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+              label = { Text(destLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
               modifier = Modifier.testTag("rail_${dest.route}")
             )
           }
@@ -291,7 +293,7 @@ private fun ConduitAppShell(
                 ) {
                   Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Navigate back"
+                    contentDescription = stringResource(R.string.cd_back)
                   )
                 }
               }
@@ -299,16 +301,20 @@ private fun ConduitAppShell(
             title = {
               Column {
                 Text(
-                  text = if (isStoragePermissionScreen) "Storage Access" else currentDestination.label,
+                  text = if (isStoragePermissionScreen) {
+                    stringResource(R.string.nav_storage_access)
+                  } else {
+                    stringResource(currentDestination.labelRes)
+                  },
                   style = MaterialTheme.typography.headlineSmall,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis
                 )
                 Text(
                   text = if (isStoragePermissionScreen) {
-                    "Direct Download/ConduitDM permission"
+                    stringResource(R.string.nav_storage_subtitle)
                   } else {
-                    currentDestination.subtitle
+                    stringResource(currentDestination.subtitleRes)
                   },
                   style = MaterialTheme.typography.bodySmall,
                   color = ConduitThemeExtras.colors.mutedText,
@@ -326,18 +332,19 @@ private fun ConduitAppShell(
             ) {
               ConduitDestination.primaryDestinations.forEach { dest ->
                 val selected = currentDestination == dest
+                val destLabel = stringResource(dest.labelRes)
                 NavigationBarItem(
                   selected = selected,
                   onClick = { navigateTo(dest) },
                   icon = {
                     Icon(
                       imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                      contentDescription = dest.label
+                      contentDescription = destLabel
                     )
                   },
                   label = {
                     Text(
-                      text = dest.shortLabel,
+                      text = destLabel,
                       maxLines = 1,
                       overflow = TextOverflow.Ellipsis
                     )
@@ -346,16 +353,17 @@ private fun ConduitAppShell(
                 )
               }
               val moreSelected = !currentDestination.isPrimaryTab
+              val moreLabel = stringResource(R.string.nav_more)
               NavigationBarItem(
                 selected = moreSelected,
                 onClick = { showMoreSheet = true },
                 icon = {
                   Icon(
                     imageVector = if (moreSelected) Icons.Filled.Menu else Icons.Outlined.Menu,
-                    contentDescription = "More sections"
+                    contentDescription = stringResource(R.string.more_sections_title)
                   )
                 },
-                label = { Text("More", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                label = { Text(moreLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 modifier = Modifier.testTag("nav_more")
               )
             }
@@ -376,34 +384,36 @@ private fun ConduitAppShell(
               val (bannerTitle, bannerBody, bannerAction, bannerCd, isErrorState) = when (val st = storageState) {
                 is StorageAccessState.PermissionRequired -> {
                   if (st.requiresAllFilesSettings) {
+                    val title = stringResource(R.string.storage_banner_perm_all_title)
                     StorageBannerCopy(
-                      title = "All Files Access required",
-                      body = "Downloads are paused until access is granted in system settings.",
-                      action = "Grant",
-                      contentDescription = "All Files Access required",
+                      title = title,
+                      body = stringResource(R.string.storage_banner_perm_all_body),
+                      action = stringResource(R.string.storage_banner_perm_all_action),
+                      contentDescription = title,
                       isError = false
                     )
                   } else {
+                    val title = stringResource(R.string.storage_banner_perm_legacy_title)
                     StorageBannerCopy(
-                      title = "Storage permission required",
-                      body = "Downloads are paused until storage write permission is allowed.",
-                      action = "Allow",
-                      contentDescription = "Storage permission required",
+                      title = title,
+                      body = stringResource(R.string.storage_banner_perm_legacy_body),
+                      action = stringResource(R.string.storage_banner_perm_legacy_action),
+                      contentDescription = title,
                       isError = false
                     )
                   }
                 }
                 is StorageAccessState.Error -> {
                   val heading = when (st.errorKind) {
-                    StorageErrorKind.VOLUME_UNAVAILABLE -> "Shared storage unavailable"
-                    StorageErrorKind.DIRECTORY_ACCESS_FAILED -> "Download folder inaccessible"
-                    StorageErrorKind.WRITE_PROBE_FAILED -> "Storage write test failed"
-                    StorageErrorKind.UNKNOWN -> "Download/ConduitDM unavailable"
+                    StorageErrorKind.VOLUME_UNAVAILABLE -> stringResource(R.string.storage_banner_err_unavailable)
+                    StorageErrorKind.DIRECTORY_ACCESS_FAILED -> stringResource(R.string.storage_banner_err_folder)
+                    StorageErrorKind.WRITE_PROBE_FAILED -> stringResource(R.string.storage_banner_err_write)
+                    StorageErrorKind.UNKNOWN -> stringResource(R.string.storage_banner_err_unknown)
                   }
                   StorageBannerCopy(
                     title = heading,
                     body = st.message,
-                    action = "Details",
+                    action = stringResource(R.string.storage_banner_err_action),
                     contentDescription = heading,
                     isError = true
                   )
@@ -553,12 +563,14 @@ private fun ConduitAppShell(
         verticalArrangement = Arrangement.spacedBy(8.dp)
       ) {
         Text(
-          text = "More Sections",
+          text = stringResource(R.string.more_sections_title),
           style = MaterialTheme.typography.headlineSmall,
           modifier = Modifier.padding(bottom = 4.dp)
         )
         ConduitDestination.secondaryDestinations.forEach { dest ->
           val selected = currentDestination == dest
+          val destLabel = stringResource(dest.labelRes)
+          val destSubtitle = stringResource(dest.subtitleRes)
           Surface(
             onClick = { navigateTo(dest) },
             shape = MaterialTheme.shapes.medium,
@@ -575,18 +587,18 @@ private fun ConduitAppShell(
             ) {
               Icon(
                 imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                contentDescription = dest.label,
+                contentDescription = destLabel,
                 tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(22.dp)
               )
               Column(modifier = Modifier.weight(1f)) {
                 Text(
-                  text = dest.label,
+                  text = destLabel,
                   style = MaterialTheme.typography.titleSmall,
                   color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                  text = dest.subtitle,
+                  text = destSubtitle,
                   style = MaterialTheme.typography.bodySmall,
                   color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else ConduitThemeExtras.colors.mutedText
                 )

@@ -28,12 +28,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.domain.model.ScheduleNetworkMode
 import com.example.domain.model.ScheduleRuleModel
 import com.example.domain.model.ScheduleType
+import java.text.DateFormatSymbols
 import java.util.Calendar
 import java.util.TimeZone
 
@@ -43,6 +47,7 @@ fun ScheduleEditorDialog(
   onDismiss: () -> Unit,
   onSave: (ScheduleRuleModel) -> Unit
 ) {
+  val resources = LocalResources.current
   var label by remember(initial) { mutableStateOf(initial?.label.orEmpty()) }
   var scheduleType by remember(initial) { mutableStateOf(initial?.scheduleType ?: ScheduleType.WEEKLY) }
   var startHour by remember(initial) { mutableStateOf(((initial?.startMinuteOfDay ?: 60) / 60).toString()) }
@@ -67,13 +72,24 @@ fun ScheduleEditorDialog(
   var speedCap by remember(initial) { mutableStateOf(initial?.speedCapKbps?.takeIf { it > 0 }?.toString().orEmpty()) }
   var error by remember { mutableStateOf<String?>(null) }
 
-  val dayLabels = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+  val dayLabels = remember {
+    val symbols = DateFormatSymbols.getInstance().shortWeekdays
+    listOf(
+      symbols[Calendar.MONDAY],
+      symbols[Calendar.TUESDAY],
+      symbols[Calendar.WEDNESDAY],
+      symbols[Calendar.THURSDAY],
+      symbols[Calendar.FRIDAY],
+      symbols[Calendar.SATURDAY],
+      symbols[Calendar.SUNDAY]
+    )
+  }
 
   AlertDialog(
     onDismissRequest = onDismiss,
     title = {
       Text(
-        text = if (initial == null) "New Schedule" else "Edit Schedule",
+        text = stringResource(if (initial == null) R.string.scheduler_dialog_new_schedule else R.string.scheduler_dialog_edit_schedule),
         style = MaterialTheme.typography.headlineSmall
       )
     },
@@ -88,15 +104,15 @@ fun ScheduleEditorDialog(
         OutlinedTextField(
           value = label,
           onValueChange = { label = it; error = null },
-          label = { Text("Schedule name *") },
-          placeholder = { Text("e.g., Night Unmetered") },
+          label = { Text(stringResource(R.string.scheduler_dialog_name_label)) },
+          placeholder = { Text(stringResource(R.string.scheduler_dialog_name_placeholder)) },
           singleLine = true,
           isError = error != null,
           supportingText = error?.let { msg -> { Text(msg) } },
           modifier = Modifier.fillMaxWidth().testTag("schedule_label_input")
         )
 
-        Text("Schedule type", style = MaterialTheme.typography.labelMedium)
+        Text(stringResource(R.string.scheduler_dialog_type), style = MaterialTheme.typography.labelMedium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           items(ScheduleType.entries) { type ->
             FilterChip(
@@ -113,7 +129,7 @@ fun ScheduleEditorDialog(
             OutlinedTextField(
               value = oneTimeHoursAhead,
               onValueChange = { oneTimeHoursAhead = it },
-              label = { Text("Run in (hours from now)") },
+              label = { Text(stringResource(R.string.scheduler_dialog_run_in_hours)) },
               singleLine = true,
               keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
               modifier = Modifier.fillMaxWidth().testTag("schedule_onetime_hours_input")
@@ -123,7 +139,7 @@ fun ScheduleEditorDialog(
             OutlinedTextField(
               value = repeatInterval,
               onValueChange = { repeatInterval = it },
-              label = { Text("Repeat interval (min, >=15)") },
+              label = { Text(stringResource(R.string.scheduler_dialog_repeat_min)) },
               singleLine = true,
               keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
               modifier = Modifier.fillMaxWidth().testTag("schedule_repeat_input")
@@ -136,7 +152,7 @@ fun ScheduleEditorDialog(
           OutlinedTextField(
             value = startHour,
             onValueChange = { startHour = it },
-            label = { Text("Start hr") },
+            label = { Text(stringResource(R.string.scheduler_dialog_start_hr)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
@@ -144,7 +160,7 @@ fun ScheduleEditorDialog(
           OutlinedTextField(
             value = startMinute,
             onValueChange = { startMinute = it },
-            label = { Text("Start min") },
+            label = { Text(stringResource(R.string.scheduler_dialog_start_min)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
@@ -154,7 +170,7 @@ fun ScheduleEditorDialog(
           OutlinedTextField(
             value = endHour,
             onValueChange = { endHour = it },
-            label = { Text("End hr") },
+            label = { Text(stringResource(R.string.scheduler_dialog_end_hr)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
@@ -162,7 +178,7 @@ fun ScheduleEditorDialog(
           OutlinedTextField(
             value = endMinute,
             onValueChange = { endMinute = it },
-            label = { Text("End min") },
+            label = { Text(stringResource(R.string.scheduler_dialog_end_min)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
@@ -170,7 +186,7 @@ fun ScheduleEditorDialog(
         }
 
         if (scheduleType == ScheduleType.WEEKLY) {
-          Text("Days of week", style = MaterialTheme.typography.labelMedium)
+          Text(stringResource(R.string.scheduler_dialog_days), style = MaterialTheme.typography.labelMedium)
           LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(dayLabels.indices.toList()) { idx ->
               val selected = (daysMask and (1 shl idx)) != 0
@@ -183,7 +199,7 @@ fun ScheduleEditorDialog(
           }
         }
 
-        Text("Network condition", style = MaterialTheme.typography.labelMedium)
+        Text(stringResource(R.string.scheduler_dialog_network), style = MaterialTheme.typography.labelMedium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           items(ScheduleNetworkMode.entries) { mode ->
             FilterChip(
@@ -199,7 +215,7 @@ fun ScheduleEditorDialog(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text("Require charging", style = MaterialTheme.typography.bodyMedium)
+          Text(stringResource(R.string.scheduler_dialog_require_charging), style = MaterialTheme.typography.bodyMedium)
           Switch(checked = requireCharging, onCheckedChange = { requireCharging = it })
         }
         Row(
@@ -208,8 +224,8 @@ fun ScheduleEditorDialog(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Auto-pause outside window", style = MaterialTheme.typography.bodyMedium)
-            Text("Hold active queue outside allowed hours", style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.scheduler_dialog_auto_pause), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.scheduler_dialog_auto_pause_sub), style = MaterialTheme.typography.bodySmall)
           }
           Switch(checked = autoPause, onCheckedChange = { autoPause = it })
         }
@@ -218,7 +234,7 @@ fun ScheduleEditorDialog(
           OutlinedTextField(
             value = minStorageMb,
             onValueChange = { minStorageMb = it },
-            label = { Text("Min free MB") },
+            label = { Text(stringResource(R.string.scheduler_dialog_min_free_mb)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
@@ -226,21 +242,24 @@ fun ScheduleEditorDialog(
           OutlinedTextField(
             value = maxDailyMb,
             onValueChange = { maxDailyMb = it },
-            label = { Text("Daily MB cap") },
-            placeholder = { Text("0 = off") },
+            label = { Text(stringResource(R.string.scheduler_dialog_daily_cap_mb)) },
+            placeholder = { Text(stringResource(R.string.scheduler_dialog_cap_off_hint)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
           )
         }
 
-        Text("Max concurrent: ${maxConcurrent.toInt()}", style = MaterialTheme.typography.bodySmall)
+        Text(
+          text = stringResource(R.string.scheduler_dialog_max_concurrent, maxConcurrent.toInt()),
+          style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+        )
         Slider(value = maxConcurrent, onValueChange = { maxConcurrent = it }, valueRange = 1f..8f, steps = 6)
 
         OutlinedTextField(
           value = speedCap,
           onValueChange = { speedCap = it },
-          label = { Text("Speed cap KB/s (blank = unlimited)") },
+          label = { Text(stringResource(R.string.scheduler_dialog_speed_cap)) },
           singleLine = true,
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
           modifier = Modifier.fillMaxWidth()
@@ -255,11 +274,11 @@ fun ScheduleEditorDialog(
           val eh = endHour.toIntOrNull()?.coerceIn(0, 23) ?: 6
           val em = endMinute.toIntOrNull()?.coerceIn(0, 59) ?: 0
           if (label.isBlank()) {
-            error = "Enter a schedule name"
+            error = resources.getString(R.string.scheduler_dialog_name_error)
             return@Button
           }
           if (scheduleType == ScheduleType.WEEKLY && daysMask == 0) {
-            error = "Select at least one day"
+            error = resources.getString(R.string.scheduler_dialog_days_error)
             return@Button
           }
           val oneTimeMillis = if (scheduleType == ScheduleType.ONE_TIME) {
@@ -294,9 +313,9 @@ fun ScheduleEditorDialog(
         },
         modifier = Modifier.testTag("save_schedule_button")
       ) {
-        Text(if (initial == null) "Save" else "Update")
+        Text(stringResource(if (initial == null) R.string.action_save else R.string.action_update))
       }
     },
-    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } }
   )
 }

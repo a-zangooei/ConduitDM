@@ -30,9 +30,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.ui.theme.ConduitThemeExtras
 import com.example.ui.theme.MonoMetricStyle
 
@@ -347,7 +349,7 @@ fun ConfirmActionDialog(
         onClick = onDismiss,
         modifier = if (dismissTestTag != null) Modifier.testTag(dismissTestTag) else Modifier
       ) {
-        Text("Cancel")
+        Text(stringResource(R.string.action_cancel))
       }
     }
   )
@@ -385,9 +387,10 @@ fun ConduitKeyValueRow(
 
 @Composable
 fun LoadingStatePanel(
-  message: String = "Loading…",
+  message: String? = null,
   modifier: Modifier = Modifier
 ) {
+  val resolvedMessage = message ?: stringResource(R.string.status_loading)
   TelemetryCard(modifier = modifier) {
     Row(
       modifier = Modifier
@@ -402,7 +405,7 @@ fun LoadingStatePanel(
         color = MaterialTheme.colorScheme.primary
       )
       Text(
-        text = message,
+        text = resolvedMessage,
         style = MaterialTheme.typography.bodyMedium,
         color = ConduitThemeExtras.colors.mutedText
       )

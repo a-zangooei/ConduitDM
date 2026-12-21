@@ -31,8 +31,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.domain.contracts.StorageAccessState
 import com.example.domain.contracts.StorageErrorKind
 import com.example.domain.util.Formatters
@@ -58,25 +61,25 @@ fun StoragePermissionScreen(
   onMessage: (String) -> Unit
 ) {
   val context = LocalContext.current
+  val resources = LocalResources.current
   val semantic = ConduitThemeExtras.colors
 
   val reportRefreshResult: (StorageAccessState) -> Unit = { refreshed ->
     when (refreshed) {
       is StorageAccessState.Ready -> {
         val msg = if (refreshed.availableBytes > 0L) {
-          "Storage ready for Download/ConduitDM (${Formatters.formatBytes(refreshed.availableBytes)} free)."
+          resources.getString(R.string.storage_msg_ready_free, Formatters.formatBytes(refreshed.availableBytes))
         } else {
-          "Storage ready for Download/ConduitDM."
+          resources.getString(R.string.storage_msg_ready)
         }
         onMessage(msg)
       }
       is StorageAccessState.PermissionRequired -> {
         onMessage(
-          if (refreshed.requiresAllFilesSettings) {
-            "Still missing All Files Access permission. Grant it in system settings."
-          } else {
-            "Still missing storage write permission."
-          }
+          resources.getString(
+            if (refreshed.requiresAllFilesSettings) R.string.storage_msg_missing_all
+            else R.string.storage_msg_missing_legacy
+          )
         )
       }
       is StorageAccessState.Error -> onMessage(refreshed.message)
@@ -91,7 +94,7 @@ fun StoragePermissionScreen(
     if (writeGranted) {
       reportRefreshResult(refreshed)
     } else {
-      onMessage("Storage permission denied. Downloads stay paused until write access is allowed.")
+      onMessage(resources.getString(R.string.storage_msg_denied))
     }
   }
 
@@ -99,7 +102,7 @@ fun StoragePermissionScreen(
     val primary = StorageMonitor.buildManageAllFilesIntent(context)
     runCatching { context.startActivity(primary) }.onFailure {
       runCatching { context.startActivity(StorageMonitor.buildFallbackManageAllFilesIntent()) }
-        .onFailure { onMessage("Unable to open system storage permission settings.") }
+        .onFailure { onMessage(resources.getString(R.string.storage_msg_settings_fail)) }
     }
   }
 
@@ -113,21 +116,21 @@ fun StoragePermissionScreen(
     item {
       val (badge, tone, summary) = when (accessState) {
         is StorageAccessState.Ready -> Triple(
-          "READY",
+          stringResource(R.string.status_ready),
           PillTone.SUCCESS,
-          "Direct single-copy access to Download/ConduitDM is active and verified."
+          stringResource(R.string.storage_ready_banner)
         )
         is StorageAccessState.PermissionRequired -> Triple(
-          "PERMISSION REQUIRED",
+          stringResource(R.string.storage_permission_required_badge),
           PillTone.WARNING,
           accessState.reason
         )
         is StorageAccessState.Error -> {
           val badgeLabel = when (accessState.errorKind) {
-            StorageErrorKind.VOLUME_UNAVAILABLE -> "STORAGE UNAVAILABLE"
-            StorageErrorKind.DIRECTORY_ACCESS_FAILED -> "FOLDER ERROR"
-            StorageErrorKind.WRITE_PROBE_FAILED -> "WRITE TEST FAILED"
-            StorageErrorKind.UNKNOWN -> "STORAGE ERROR"
+            StorageErrorKind.VOLUME_UNAVAILABLE -> stringResource(R.string.storage_unavailable_badge)
+            StorageErrorKind.DIRECTORY_ACCESS_FAILED -> stringResource(R.string.storage_folder_error_badge)
+            StorageErrorKind.WRITE_PROBE_FAILED -> stringResource(R.string.storage_write_failed_badge)
+            StorageErrorKind.UNKNOWN -> stringResource(R.string.storage_error_badge)
           }
           Triple(badgeLabel, PillTone.DANGER, accessState.message)
         }
@@ -136,7 +139,7 @@ fun StoragePermissionScreen(
     }
 
     item {
-      SectionHeader(title = "Direct Storage Access")
+      SectionHeader(title = stringResource(R.string.storage_direct_section))
       Spacer(modifier = Modifier.height(6.dp))
       TelemetryCard {
         Row(
@@ -162,11 +165,15 @@ fun StoragePermissionScreen(
             Spacer(modifier = Modifier.width(12.dp))
             Column {
               Text(
-                text = "Download/ConduitDM",
+                text = stringResource(R.string.storage_folder_name),
                 style = MaterialTheme.typography.titleMedium
               )
               Text(
-                text = "API ${Build.VERSION.SDK_INT} · ${if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) "All Files Access" else "Legacy Storage Write"}",
+                text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                  stringResource(R.string.storage_api_all_files, Build.VERSION.SDK_INT)
+                } else {
+                  stringResource(R.string.storage_api_legacy, Build.VERSION.SDK_INT)
+                },
                 style = MonoDataStyle,
                 color = semantic.mutedText
               )
@@ -174,9 +181,9 @@ fun StoragePermissionScreen(
           }
           StatusPill(
             text = when (accessState) {
-              is StorageAccessState.Ready -> "VERIFIED"
-              is StorageAccessState.PermissionRequired -> "BLOCKED"
-              is StorageAccessState.Error -> "ERROR"
+              is StorageAccessState.Ready -> stringResource(R.string.status_verified)
+              is StorageAccessState.PermissionRequired -> stringResource(R.string.status_blocked)
+              is StorageAccessState.Error -> stringResource(R.string.status_error)
             },
             tone = when (accessState) {
               is StorageAccessState.Ready -> PillTone.SUCCESS
@@ -188,13 +195,13 @@ fun StoragePermissionScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-          text = "Conduit DM stores TDLib's active cache inside Download/ConduitDM/.tdlib/ (with a .nomedia guard) and renames completed files straight into Download/ConduitDM/ without creating a second physical copy or .part file.",
+          text = stringResource(R.string.storage_how_it_works),
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurface
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-          text = "Sensitive TDLib session databases and encryption keys stay isolated inside private app storage (noBackupFilesDir).",
+          text = stringResource(R.string.storage_keys_isolation),
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )
@@ -209,7 +216,11 @@ fun StoragePermissionScreen(
           if (accessState.availableBytes > 0L) {
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-              text = "${Formatters.formatBytes(accessState.availableBytes)} free of ${Formatters.formatBytes(accessState.totalBytes)}",
+              text = stringResource(
+                R.string.storage_free_of_total,
+                Formatters.formatBytes(accessState.availableBytes),
+                Formatters.formatBytes(accessState.totalBytes)
+              ),
               style = MaterialTheme.typography.bodySmall,
               color = semantic.success
             )
@@ -217,7 +228,7 @@ fun StoragePermissionScreen(
           if (accessState.isLegacyApi29Path) {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-              text = "Android 10 compatibility mode active via requestLegacyExternalStorage.",
+              text = stringResource(R.string.storage_android10_compat),
               style = MaterialTheme.typography.bodySmall,
               color = semantic.mutedText
             )
@@ -227,7 +238,7 @@ fun StoragePermissionScreen(
         if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && accessState !is StorageAccessState.Ready) {
           Spacer(modifier = Modifier.height(8.dp))
           Text(
-            text = "Android 10 note: direct access depends on OS enforcement of requestLegacyExternalStorage and runtime WRITE_EXTERNAL_STORAGE. Conduit DM never silently falls back to private app storage.",
+            text = stringResource(R.string.storage_android10_note),
             style = MaterialTheme.typography.bodySmall,
             color = semantic.warning
           )
@@ -255,8 +266,10 @@ fun StoragePermissionScreen(
             Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-              if (accessState.requiresAllFilesSettings) "Grant All Files Access"
-              else "Grant Storage Permission"
+              stringResource(
+                if (accessState.requiresAllFilesSettings) R.string.storage_grant_all_files
+                else R.string.storage_grant_legacy
+              )
             )
           }
           Spacer(modifier = Modifier.height(8.dp))
@@ -271,7 +284,7 @@ fun StoragePermissionScreen(
           ) {
             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Retry Storage Check")
+            Text(stringResource(R.string.storage_retry_check))
           }
           Spacer(modifier = Modifier.height(8.dp))
         }
@@ -288,7 +301,7 @@ fun StoragePermissionScreen(
           ) {
             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Re-check")
+            Text(stringResource(R.string.action_recheck))
           }
           OutlinedButton(
             onClick = onOpenSettings,
@@ -298,20 +311,18 @@ fun StoragePermissionScreen(
           ) {
             Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text("App Settings")
+            Text(stringResource(R.string.storage_app_settings))
           }
         }
       }
     }
 
     item {
-      SectionHeader(title = "What Is Blocked Without Access")
+      SectionHeader(title = stringResource(R.string.storage_blocked_section))
       Spacer(modifier = Modifier.height(6.dp))
       TelemetryCard {
         Text(
-          text = "• Adding new downloads, resuming queued tasks, and background transfers are paused while storage is unavailable.\n" +
-            "• Accounts, Proxies, Tunnels, Logs, and Settings remain accessible.\n" +
-            "• Tasks paused solely for storage access keep their TDLib cache and resume automatically once Download/ConduitDM is writable again (manual pauses and proxy/policy holds stay paused).",
+          text = stringResource(R.string.storage_blocked_bullets),
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )

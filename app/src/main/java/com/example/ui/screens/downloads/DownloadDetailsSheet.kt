@@ -34,7 +34,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.domain.model.DownloadChunkModel
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.DownloadTaskModel
@@ -103,10 +105,10 @@ fun DownloadDetailsSheet(
           Text(task.fileName, style = MaterialTheme.typography.titleLarge)
           Spacer(Modifier.height(4.dp))
           Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            StatusPill(text = task.category.label.uppercase(), tone = PillTone.NEUTRAL)
-            StatusPill(text = task.status.label.uppercase(), tone = statusTone)
+            StatusPill(text = task.category.label, tone = PillTone.NEUTRAL)
+            StatusPill(text = task.status.label, tone = statusTone)
             if (metrics?.isAgeBoosted == true) {
-              StatusPill(text = "AGE-BOOSTED", tone = PillTone.WARNING)
+              StatusPill(text = stringResource(R.string.downloads_detail_age_boosted), tone = PillTone.WARNING)
             }
           }
         }
@@ -134,40 +136,73 @@ fun DownloadDetailsSheet(
       }
 
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        ConduitKeyValueRow("Progress", DownloadProgressCalculator.formatProgressSummary(progressState))
-        ConduitKeyValueRow("Current Speed", if (task.status == DownloadStatus.ACTIVE) Formatters.formatBytesPerSecond(currentBps) else "0 B/s")
-        ConduitKeyValueRow("Average Speed", Formatters.formatBytesPerSecond(averageBps))
-        ConduitKeyValueRow("Remaining Time", if (task.status == DownloadStatus.ACTIVE && !progressState.isIndeterminate) Formatters.formatEta(metrics?.etaSeconds) else "--")
-        ConduitKeyValueRow("Priority", "${task.priority.label}${if (metrics?.isAgeBoosted == true) " (boosted score ${metrics.effectivePriorityScore})" else ""}")
-        ConduitKeyValueRow("Queue Position", "#${task.queueOrder}")
-        ConduitKeyValueRow("Retry Count", "${task.retryCount} / ${task.maxRetries}")
+        ConduitKeyValueRow(
+          stringResource(R.string.downloads_detail_progress),
+          DownloadProgressCalculator.formatProgressSummary(progressState)
+        )
+        ConduitKeyValueRow(
+          stringResource(R.string.downloads_detail_speed),
+          if (task.status == DownloadStatus.ACTIVE) Formatters.formatBytesPerSecond(currentBps) else "0 B/s"
+        )
+        ConduitKeyValueRow(
+          stringResource(R.string.downloads_detail_avg_speed),
+          Formatters.formatBytesPerSecond(averageBps)
+        )
+        ConduitKeyValueRow(
+          stringResource(R.string.downloads_detail_remaining),
+          if (task.status == DownloadStatus.ACTIVE && !progressState.isIndeterminate) {
+            Formatters.formatEta(metrics?.etaSeconds)
+          } else {
+            "--"
+          }
+        )
+        ConduitKeyValueRow(
+          stringResource(R.string.downloads_detail_priority),
+          if (metrics?.isAgeBoosted == true) {
+            stringResource(R.string.downloads_detail_boosted_suffix, task.priority.label, metrics.effectivePriorityScore)
+          } else {
+            task.priority.label
+          }
+        )
+        ConduitKeyValueRow(stringResource(R.string.downloads_detail_queue_pos), "#${task.queueOrder}")
+        ConduitKeyValueRow(stringResource(R.string.downloads_detail_retries), "${task.retryCount} / ${task.maxRetries}")
         if (totalChunks > 0) {
-          ConduitKeyValueRow("Chunks", "$doneChunks / $totalChunks completed")
+          ConduitKeyValueRow(
+            stringResource(R.string.downloads_detail_chunks),
+            stringResource(R.string.downloads_detail_chunks_value, doneChunks, totalChunks)
+          )
         }
         ConduitKeyValueRow(
-          "Account",
-          account?.let { a -> a.displayName?.takeIf { it.isNotBlank() } ?: a.label } ?: "Unlinked"
+          stringResource(R.string.downloads_detail_account),
+          account?.let { a -> a.displayName?.takeIf { it.isNotBlank() } ?: a.label }
+            ?: stringResource(R.string.downloads_detail_unlinked)
         )
         if (task.sourceReference.isNotBlank()) {
-          ConduitKeyValueRow("Source", task.sourceReference)
+          ConduitKeyValueRow(stringResource(R.string.downloads_detail_source), task.sourceReference)
         }
         if (task.chatId != null && task.messageId != null) {
-          ConduitKeyValueRow("Telegram Ref", "chat ${task.chatId} · msg ${task.messageId}")
+          ConduitKeyValueRow(
+            stringResource(R.string.downloads_detail_tg_ref),
+            stringResource(R.string.downloads_detail_tg_ref_value, task.chatId, task.messageId)
+          )
         }
-        ConduitKeyValueRow("MIME Type", task.mimeType)
-        ConduitKeyValueRow("Destination", "Download/ConduitDM/${task.destinationRelativePath.ifBlank { task.fileName }}")
+        ConduitKeyValueRow(stringResource(R.string.downloads_detail_mime), task.mimeType)
+        ConduitKeyValueRow(
+          stringResource(R.string.downloads_detail_destination),
+          "Download/ConduitDM/${task.destinationRelativePath.ifBlank { task.fileName }}"
+        )
       }
 
       if (!task.sha256Checksum.isNullOrBlank()) {
         HorizontalDivider()
-        Text("Local Checksum Verification", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.downloads_detail_checksum_title), style = MaterialTheme.typography.titleSmall)
         Text(
           text = task.sha256Checksum,
           style = MonoDataStyle,
           color = semantic.success
         )
         Text(
-          text = task.integrityNote ?: "Size & range verified · Local SHA-256 (no source hash provided by Telegram)",
+          text = task.integrityNote ?: stringResource(R.string.downloads_detail_checksum_note),
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )
@@ -175,11 +210,11 @@ fun DownloadDetailsSheet(
 
       if (task.status != DownloadStatus.COMPLETED && task.status != DownloadStatus.CANCELLED) {
         HorizontalDivider()
-        Text("Task Concurrency", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.downloads_detail_concurrency_title), style = MaterialTheme.typography.titleSmall)
         val ceiling = maxChunkCeiling.coerceAtLeast(1)
         Text(
-          text = "Per-task chunks: ${chunkSlider.toInt()} (max $ceiling)",
-          style = MaterialTheme.typography.bodySmall,
+          text = stringResource(R.string.downloads_detail_per_task_chunks, chunkSlider.toInt(), ceiling),
+          style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
           color = semantic.mutedText
         )
         Slider(
@@ -199,7 +234,7 @@ fun DownloadDetailsSheet(
               .heightIn(min = 48.dp)
               .testTag("detail_apply_chunks_button")
           ) {
-            Text("Update Chunks")
+            Text(stringResource(R.string.downloads_detail_update_chunks))
           }
         }
       }
@@ -212,7 +247,7 @@ fun DownloadDetailsSheet(
           .heightIn(min = 48.dp)
           .testTag("detail_close_button")
       ) {
-        Text("Close")
+        Text(stringResource(R.string.action_close))
       }
       Spacer(Modifier.height(8.dp))
     }

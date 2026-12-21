@@ -62,13 +62,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.R
 import com.example.domain.model.DownloadPriority
 import com.example.domain.model.ResolvedTelegramFile
 import com.example.domain.model.SavedMediaItem
@@ -96,6 +99,7 @@ fun AddTelegramDownloadDialog(
   onQueueManualNote: (String, String, String, DownloadPriority, Int, Int) -> Unit,
   onDismiss: () -> Unit
 ) {
+  val resources = LocalResources.current
   val focusManager = LocalFocusManager.current
   var selectedTab by remember { mutableIntStateOf(0) } // 0 = t.me Link, 1 = Saved, 2 = Manual Note
   var linkText by remember { mutableStateOf("") }
@@ -129,9 +133,9 @@ fun AddTelegramDownloadDialog(
 
   val resolveLinkNow = {
     if (activeAccount == null) {
-      linkInputError = "Sign in to a Telegram account in Accounts first."
+      linkInputError = resources.getString(R.string.downloads_add_link_error_account)
     } else if (linkText.isBlank()) {
-      linkInputError = "Paste a Telegram message link (https://t.me/...)."
+      linkInputError = resources.getString(R.string.downloads_add_link_error_empty)
     } else {
       linkInputError = null
       submitError = null
@@ -163,7 +167,9 @@ fun AddTelegramDownloadDialog(
           TopAppBar(
             title = {
               Text(
-                text = if (isManualNote) "Manual Queue Note" else "New Telegram Download",
+                text = stringResource(
+                  if (isManualNote) R.string.downloads_add_manual_title else R.string.downloads_add_title
+                ),
                 style = MaterialTheme.typography.titleLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -174,13 +180,15 @@ fun AddTelegramDownloadDialog(
                 onClick = onDismiss,
                 modifier = Modifier.testTag("add_download_close_button")
               ) {
-                Icon(Icons.Filled.Close, contentDescription = "Close")
+                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_close_sheet))
               }
             },
             actions = {
               if (!isManualNote) {
                 StatusPill(
-                  text = if (activeAccount != null) "CONNECTED" else "SIGNED OUT",
+                  text = stringResource(
+                    if (activeAccount != null) R.string.downloads_badge_connected else R.string.downloads_badge_signed_out
+                  ),
                   tone = if (activeAccount != null) PillTone.SUCCESS else PillTone.WARNING,
                   modifier = Modifier.padding(end = 12.dp)
                 )
@@ -220,7 +228,7 @@ fun AddTelegramDownloadDialog(
                   Button(
                     onClick = {
                       if (manualName.isBlank()) {
-                        manualError = "Enter a file name."
+                        manualError = resources.getString(R.string.downloads_add_manual_name_error)
                       } else {
                         focusManager.clearFocus()
                         onQueueManualNote(
@@ -238,7 +246,7 @@ fun AddTelegramDownloadDialog(
                       .heightIn(min = 48.dp)
                       .testTag("add_task_confirm")
                   ) {
-                    Text("Save Note")
+                    Text(stringResource(R.string.downloads_save_note_action))
                   }
                 } else {
                   Button(
@@ -246,9 +254,9 @@ fun AddTelegramDownloadDialog(
                       val file = readyFile
                       if (file == null) {
                         submitError = if (selectedTab == 0) {
-                          "Resolve a Telegram message link above before downloading."
+                          resources.getString(R.string.downloads_add_link_need_resolve)
                         } else {
-                          "Select a file from Saved Messages above."
+                          resources.getString(R.string.downloads_add_saved_need_select)
                         }
                       } else {
                         focusManager.clearFocus()
@@ -260,7 +268,7 @@ fun AddTelegramDownloadDialog(
                       .heightIn(min = 48.dp)
                       .testTag("add_task_confirm")
                   ) {
-                    Text("Download Now")
+                    Text(stringResource(R.string.downloads_start_action))
                   }
                 }
               }
@@ -286,21 +294,21 @@ fun AddTelegramDownloadDialog(
                 Tab(
                   selected = selectedTab == 0,
                   onClick = { selectedTab = 0 },
-                  text = { Text("t.me Link", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                  text = { Text(stringResource(R.string.downloads_tab_link), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                   icon = { Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp)) },
                   modifier = Modifier.testTag("download_tab_link")
                 )
                 Tab(
                   selected = selectedTab == 1,
                   onClick = { selectedTab = 1 },
-                  text = { Text("Saved", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                  text = { Text(stringResource(R.string.downloads_tab_saved), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                   icon = { Icon(Icons.Filled.Bookmark, contentDescription = null, modifier = Modifier.size(18.dp)) },
                   modifier = Modifier.testTag("download_tab_saved")
                 )
                 Tab(
                   selected = selectedTab == 2,
                   onClick = { selectedTab = 2 },
-                  text = { Text("Note", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                  text = { Text(stringResource(R.string.downloads_add_note_tab), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                   icon = { Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(18.dp)) },
                   modifier = Modifier.testTag("toggle_manual_queue_note")
                 )
@@ -326,7 +334,7 @@ fun AddTelegramDownloadDialog(
                       modifier = Modifier.size(20.dp)
                     )
                     Text(
-                      text = "Sign in to a Telegram account in the Accounts tab to resolve links or browse Saved Messages.",
+                      text = stringResource(R.string.downloads_add_account_warning),
                       style = MaterialTheme.typography.bodySmall,
                       color = MaterialTheme.colorScheme.onSurface
                     )
@@ -346,8 +354,8 @@ fun AddTelegramDownloadDialog(
                       submitError = null
                       if (resolveState !is LinkResolveState.Idle) onClearLinkPreview()
                     },
-                    label = { Text("Telegram message link") },
-                    placeholder = { Text("https://t.me/channel/1234") },
+                    label = { Text(stringResource(R.string.downloads_add_link_label)) },
+                    placeholder = { Text(stringResource(R.string.downloads_add_link_placeholder)) },
                     isError = linkInputError != null,
                     supportingText = linkInputError?.let { msg -> { Text(msg) } },
                     singleLine = true,
@@ -373,11 +381,11 @@ fun AddTelegramDownloadDialog(
                     if (resolveState is LinkResolveState.Loading) {
                       CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                       Spacer(Modifier.width(8.dp))
-                      Text("Resolving via TDLib…")
+                      Text(stringResource(R.string.downloads_resolving))
                     } else {
                       Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                       Spacer(Modifier.width(8.dp))
-                      Text("Resolve File Metadata")
+                      Text(stringResource(R.string.downloads_add_resolve_btn))
                     }
                   }
                 }
@@ -406,7 +414,7 @@ fun AddTelegramDownloadDialog(
                     verticalAlignment = Alignment.CenterVertically
                   ) {
                     Text(
-                      text = "Recent downloadable media",
+                      text = stringResource(R.string.downloads_add_saved_header),
                       style = MaterialTheme.typography.labelLarge,
                       color = semantic.mutedText
                     )
@@ -415,7 +423,7 @@ fun AddTelegramDownloadDialog(
                       enabled = activeAccount != null && savedMediaState !is SavedMediaState.Loading,
                       modifier = Modifier.testTag("saved_media_refresh")
                     ) {
-                      Icon(Icons.Filled.Refresh, contentDescription = "Refresh Saved Messages")
+                      Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.downloads_add_saved_refresh_cd))
                     }
                   }
                 }
@@ -432,7 +440,7 @@ fun AddTelegramDownloadDialog(
                       ) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(10.dp))
-                        Text("Loading Saved Messages…", style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.downloads_add_saved_loading), style = MaterialTheme.typography.bodyMedium)
                       }
                     }
                   }
@@ -449,7 +457,7 @@ fun AddTelegramDownloadDialog(
                     if (savedMediaState.items.isEmpty()) {
                       item {
                         Text(
-                          text = "No downloadable files found in your recent Saved Messages.",
+                          text = stringResource(R.string.downloads_add_saved_empty),
                           style = MaterialTheme.typography.bodyMedium,
                           color = semantic.mutedText
                         )
@@ -493,7 +501,11 @@ fun AddTelegramDownloadDialog(
                                 overflow = TextOverflow.Ellipsis
                               )
                               Text(
-                                text = "${Formatters.formatBytes(item.resolvedFile.totalBytes)} · ${item.resolvedFile.mimeType}",
+                                text = stringResource(
+                                  R.string.downloads_add_size_mime,
+                                  Formatters.formatBytes(item.resolvedFile.totalBytes),
+                                  item.resolvedFile.mimeType
+                                ),
                                 style = MonoDataStyle,
                                 color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else semantic.mutedText,
                                 maxLines = 1,
@@ -508,7 +520,7 @@ fun AddTelegramDownloadDialog(
                   SavedMediaState.Idle -> {
                     item {
                       Text(
-                        text = "Tap Refresh to fetch files from Saved Messages.",
+                        text = stringResource(R.string.downloads_add_saved_prompt),
                         style = MaterialTheme.typography.bodyMedium,
                         color = semantic.mutedText
                       )
@@ -520,7 +532,7 @@ fun AddTelegramDownloadDialog(
               else -> {
                 item {
                   Text(
-                    text = "Queue a metadata reminder without a resolved TDLib file. No bytes transfer until linked to a Telegram source.",
+                    text = stringResource(R.string.downloads_manual_helper),
                     style = MaterialTheme.typography.bodySmall,
                     color = semantic.mutedText
                   )
@@ -529,7 +541,7 @@ fun AddTelegramDownloadDialog(
                   OutlinedTextField(
                     value = manualName,
                     onValueChange = { manualName = it; manualError = null },
-                    label = { Text("File name *") },
+                    label = { Text(stringResource(R.string.downloads_add_manual_name_label)) },
                     singleLine = true,
                     isError = manualError != null,
                     supportingText = manualError?.let { msg -> { Text(msg) } },
@@ -543,7 +555,7 @@ fun AddTelegramDownloadDialog(
                   OutlinedTextField(
                     value = manualRef,
                     onValueChange = { manualRef = it },
-                    label = { Text("Source note or link") },
+                    label = { Text(stringResource(R.string.downloads_add_manual_ref_label)) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth()
@@ -553,7 +565,7 @@ fun AddTelegramDownloadDialog(
                   OutlinedTextField(
                     value = manualSizeMb,
                     onValueChange = { manualSizeMb = it },
-                    label = { Text("Expected size (MB)") },
+                    label = { Text(stringResource(R.string.downloads_add_manual_size_label)) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                       keyboardType = KeyboardType.Decimal,
@@ -568,7 +580,7 @@ fun AddTelegramDownloadDialog(
 
             item {
               HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-              Text("Queue Options", style = MaterialTheme.typography.titleSmall)
+              Text(stringResource(R.string.downloads_add_options_title), style = MaterialTheme.typography.titleSmall)
               Spacer(Modifier.height(6.dp))
               LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(DownloadPriority.entries) { p ->
@@ -581,8 +593,8 @@ fun AddTelegramDownloadDialog(
               }
               Spacer(Modifier.height(8.dp))
               Text(
-                text = "Parallel chunks: ${chunks.toInt()}",
-                style = MaterialTheme.typography.bodyMedium,
+                text = stringResource(R.string.downloads_add_parallel_chunks, chunks.toInt()),
+                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                 color = MaterialTheme.colorScheme.onSurface
               )
               Slider(
@@ -629,7 +641,11 @@ private fun ResolvedFilePreviewCard(file: ResolvedTelegramFile) {
         )
         Spacer(Modifier.height(2.dp))
         Text(
-          text = "${Formatters.formatBytes(file.totalBytes)} · ${file.mimeType}",
+          text = stringResource(
+            R.string.downloads_add_size_mime,
+            Formatters.formatBytes(file.totalBytes),
+            file.mimeType
+          ),
           style = MonoDataStyle,
           color = semantic.mutedText
         )

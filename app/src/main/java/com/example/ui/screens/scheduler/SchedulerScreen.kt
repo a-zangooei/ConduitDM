@@ -40,10 +40,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.domain.model.AutomationRuleModel
 import com.example.domain.model.ScheduleRuleModel
 import com.example.domain.model.ScheduleType
@@ -69,6 +72,7 @@ fun SchedulerScreen(
   onMessage: (String) -> Unit,
   modifier: Modifier = Modifier
 ) {
+  val resources = LocalResources.current
   val rules by viewModel.rules.collectAsStateWithLifecycle()
   val automationRules by viewModel.automationRules.collectAsStateWithLifecycle()
   val executionHistory by viewModel.executionHistory.collectAsStateWithLifecycle()
@@ -107,7 +111,9 @@ fun SchedulerScreen(
         ) {
           Icon(
             imageVector = Icons.Filled.Add,
-            contentDescription = if (selectedTab == 0) "Add schedule" else "Add automation rule"
+            contentDescription = stringResource(
+              if (selectedTab == 0) R.string.scheduler_cd_add_schedule else R.string.scheduler_cd_add_rule
+            )
           )
         }
       }
@@ -122,19 +128,19 @@ fun SchedulerScreen(
         Tab(
           selected = selectedTab == 0,
           onClick = { selectedTab = 0 },
-          text = { Text("Schedules (${rules.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+          text = { Text(stringResource(R.string.scheduler_tab_schedules, rules.size), maxLines = 1, overflow = TextOverflow.Ellipsis) },
           modifier = Modifier.testTag("scheduler_tab_schedules")
         )
         Tab(
           selected = selectedTab == 1,
           onClick = { selectedTab = 1 },
-          text = { Text("Rules (${automationRules.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+          text = { Text(stringResource(R.string.scheduler_tab_rules, automationRules.size), maxLines = 1, overflow = TextOverflow.Ellipsis) },
           modifier = Modifier.testTag("scheduler_tab_rules")
         )
         Tab(
           selected = selectedTab == 2,
           onClick = { selectedTab = 2 },
-          text = { Text("History", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+          text = { Text(stringResource(R.string.scheduler_tab_history), maxLines = 1, overflow = TextOverflow.Ellipsis) },
           modifier = Modifier.testTag("scheduler_tab_history")
         )
       }
@@ -157,8 +163,8 @@ fun SchedulerScreen(
           0 -> {
             item {
               PhaseNoticeBanner(
-                badge = "WORKMANAGER · BEST EFFORT",
-                message = "Schedules run through WorkManager and respect Android Doze, battery restrictions, and timezone changes. Exact alarm timing is not requested or guaranteed. Missed runs skip to the next occurrence.",
+                badge = stringResource(R.string.scheduler_badge_workmanager),
+                message = stringResource(R.string.scheduler_banner),
                 tone = PillTone.PRIMARY
               )
             }
@@ -166,9 +172,9 @@ fun SchedulerScreen(
               item {
                 EmptyStatePanel(
                   icon = Icons.Filled.Schedule,
-                  title = "No schedules configured",
-                  description = "Create one-time, daily, weekly, or repeating download windows with Wi-Fi, charging, storage, and daily limit policies.",
-                  actionLabel = "Add Schedule",
+                  title = stringResource(R.string.scheduler_empty_title),
+                  description = stringResource(R.string.scheduler_empty_desc),
+                  actionLabel = stringResource(R.string.scheduler_empty_add),
                   actionTestTag = "scheduler_empty_add_button",
                   onAction = {
                     editingSchedule = null
@@ -198,9 +204,9 @@ fun SchedulerScreen(
               item {
                 EmptyStatePanel(
                   icon = Icons.Filled.AutoAwesome,
-                  title = "No automation rules",
-                  description = "Define Trigger -> Conditions -> Action rules, such as starting queued downloads when Wi-Fi connects and storage is sufficient.",
-                  actionLabel = "Add Rule",
+                  title = stringResource(R.string.scheduler_empty_rules_title),
+                  description = stringResource(R.string.scheduler_empty_rules_desc),
+                  actionLabel = stringResource(R.string.scheduler_empty_add_rule),
                   actionTestTag = "rule_empty_add_button",
                   onAction = {
                     editingAutomationRule = null
@@ -241,7 +247,7 @@ fun SchedulerScreen(
                     FilterChip(
                       selected = historyFilter == null,
                       onClick = { historyFilter = null },
-                      label = { Text("All") }
+                      label = { Text(stringResource(R.string.scheduler_tab_all)) }
                     )
                   }
                   items(SchedulerEventSource.entries) { src ->
@@ -257,7 +263,7 @@ fun SchedulerScreen(
                     onClick = { pendingClearHistory = true },
                     modifier = Modifier.testTag("scheduler_clear_history_button")
                   ) {
-                    Icon(Icons.Filled.Delete, contentDescription = "Clear scheduler history")
+                    Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.scheduler_cd_clear_history))
                   }
                 }
               }
@@ -267,8 +273,8 @@ fun SchedulerScreen(
               item {
                 EmptyStatePanel(
                   icon = Icons.Filled.History,
-                  title = "No execution events yet",
-                  description = "Schedule triggers, skipped conditions, daily-limit pauses, Battery Saver pauses, reboot reconciliations, and rule actions appear here."
+                  title = stringResource(R.string.scheduler_empty_history_title),
+                  description = stringResource(R.string.scheduler_empty_history_desc)
                 )
               }
             } else {
@@ -294,9 +300,9 @@ fun SchedulerScreen(
           result.onSuccess {
             showScheduleDialog = false
             editingSchedule = null
-            onMessage("Schedule saved")
+            onMessage(resources.getString(R.string.scheduler_msg_saved))
           }.onFailure { err ->
-            onMessage(err.message ?: "Invalid schedule")
+            onMessage(err.message ?: resources.getString(R.string.scheduler_msg_invalid))
           }
         }
       }
@@ -316,9 +322,9 @@ fun SchedulerScreen(
           result.onSuccess {
             showRuleDialog = false
             editingAutomationRule = null
-            onMessage("Automation rule saved")
+            onMessage(resources.getString(R.string.scheduler_msg_rule_saved))
           }.onFailure { err ->
-            onMessage(err.message ?: "Invalid rule")
+            onMessage(err.message ?: resources.getString(R.string.scheduler_msg_rule_invalid))
           }
         }
       }
@@ -327,13 +333,13 @@ fun SchedulerScreen(
 
   pendingDeleteSchedule?.let { rule ->
     ConfirmActionDialog(
-      title = "Delete schedule?",
-      message = "Remove '${rule.label}'?",
-      confirmLabel = "Delete",
+      title = stringResource(R.string.scheduler_delete_schedule_title),
+      message = stringResource(R.string.scheduler_delete_item_msg, rule.label),
+      confirmLabel = stringResource(R.string.action_delete),
       onConfirm = {
         viewModel.deleteRule(rule)
         pendingDeleteSchedule = null
-        onMessage("Schedule deleted")
+        onMessage(resources.getString(R.string.scheduler_msg_deleted))
       },
       onDismiss = { pendingDeleteSchedule = null }
     )
@@ -341,13 +347,13 @@ fun SchedulerScreen(
 
   pendingDeleteRule?.let { rule ->
     ConfirmActionDialog(
-      title = "Delete automation rule?",
-      message = "Remove '${rule.label}'?",
-      confirmLabel = "Delete",
+      title = stringResource(R.string.scheduler_delete_rule_title),
+      message = stringResource(R.string.scheduler_delete_item_msg, rule.label),
+      confirmLabel = stringResource(R.string.action_delete),
       onConfirm = {
         viewModel.deleteAutomationRule(rule)
         pendingDeleteRule = null
-        onMessage("Rule deleted")
+        onMessage(resources.getString(R.string.scheduler_msg_rule_deleted))
       },
       onDismiss = { pendingDeleteRule = null }
     )
@@ -355,13 +361,13 @@ fun SchedulerScreen(
 
   if (pendingClearHistory) {
     ConfirmActionDialog(
-      title = "Clear execution history?",
-      message = "Remove all logged scheduler and automation events?",
-      confirmLabel = "Clear",
+      title = stringResource(R.string.scheduler_clear_history_title),
+      message = stringResource(R.string.scheduler_clear_history_msg),
+      confirmLabel = stringResource(R.string.action_clear),
       onConfirm = {
         viewModel.clearHistory()
         pendingClearHistory = false
-        onMessage("History cleared")
+        onMessage(resources.getString(R.string.scheduler_msg_history_cleared))
       },
       onDismiss = { pendingClearHistory = false }
     )
@@ -385,20 +391,28 @@ private fun SchedulerStatusHeaderCard(
       verticalAlignment = Alignment.CenterVertically
     ) {
       Column(modifier = Modifier.weight(1f)) {
-        Text("Next Scheduled Run", style = MaterialTheme.typography.labelMedium, color = semantic.mutedText)
+        Text(
+          text = stringResource(R.string.scheduler_next_run_title),
+          style = MaterialTheme.typography.labelMedium,
+          color = semantic.mutedText
+        )
         Text(
           text = when {
-            nextRun == null -> "None scheduled"
-            nextRun.isActiveNow -> "${nextRun.label} · Active now"
+            nextRun == null -> stringResource(R.string.scheduler_none_scheduled)
+            nextRun.isActiveNow -> stringResource(R.string.scheduler_active_now_suffix, nextRun.label)
             else -> "${nextRun.label} (${ScheduleCalculator.formatApproximateEta(nextRun.triggerAtMillis, now)})"
           },
-          style = MaterialTheme.typography.titleSmall,
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
           maxLines = 2,
           overflow = TextOverflow.Ellipsis
         )
         if (nextRun != null && !nextRun.isActiveNow) {
           Text(
-            text = "${Formatters.formatDateTime(nextRun.triggerAtMillis)} · ${nextRun.timezoneId}",
+            text = stringResource(
+              R.string.scheduler_timezone_meta,
+              Formatters.formatDateTime(nextRun.triggerAtMillis),
+              nextRun.timezoneId
+            ),
             style = MonoDataStyle,
             color = semantic.mutedText
           )
@@ -408,7 +422,7 @@ private fun SchedulerStatusHeaderCard(
         onClick = onEvaluateNow,
         modifier = Modifier.testTag("scheduler_evaluate_now_button")
       ) {
-        Icon(Icons.Filled.Refresh, contentDescription = "Evaluate conditions now")
+        Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.scheduler_cd_evaluate))
       }
     }
 
@@ -416,23 +430,32 @@ private fun SchedulerStatusHeaderCard(
     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       item {
         StatusPill(
-          text = conditions.network.transportLabel.uppercase(),
+          text = conditions.network.transportLabel,
           tone = if (conditions.network.isConnected) PillTone.SUCCESS else PillTone.DANGER,
           showDot = true
         )
       }
       item {
         StatusPill(
-          text = if (conditions.battery.isCharging) "CHARGING ${conditions.battery.levelPercent}%" else "BATTERY ${conditions.battery.levelPercent}%",
+          text = stringResource(
+            if (conditions.battery.isCharging) R.string.scheduler_charging_pct else R.string.scheduler_battery_pct,
+            conditions.battery.levelPercent
+          ),
           tone = if (conditions.battery.isCharging) PillTone.SUCCESS else PillTone.NEUTRAL
         )
       }
       if (conditions.battery.isPowerSaveMode) {
-        item { StatusPill(text = "BATTERY SAVER", tone = PillTone.WARNING, showDot = true) }
+        item {
+          StatusPill(
+            text = stringResource(R.string.scheduler_battery_saver),
+            tone = PillTone.WARNING,
+            showDot = true
+          )
+        }
       }
       item {
         StatusPill(
-          text = "${conditions.availableStorageMb} MB FREE",
+          text = stringResource(R.string.scheduler_free_mb, conditions.availableStorageMb),
           tone = if (conditions.availableStorageMb in 1..511) PillTone.WARNING else PillTone.PRIMARY
         )
       }
@@ -441,7 +464,7 @@ private fun SchedulerStatusHeaderCard(
         val capMb = conditions.dailyLimitBytes / (1024L * 1024L)
         item {
           StatusPill(
-            text = "TODAY $usedMb/$capMb MB",
+            text = stringResource(R.string.scheduler_today_mb, usedMb, capMb),
             tone = if (conditions.isDailyLimitReached) PillTone.DANGER else PillTone.NEUTRAL
           )
         }
@@ -465,10 +488,25 @@ private fun ScheduleRuleCard(
 ) {
   val semantic = ConduitThemeExtras.colors
   val timingLabel = when (rule.scheduleType) {
-    ScheduleType.ONE_TIME -> rule.oneTimeTriggerMillis?.let { Formatters.formatDateTime(it) } ?: "No time set"
-    ScheduleType.REPEATING -> "Every ${rule.repeatIntervalMinutes} min · Window ${Formatters.formatMinuteOfDay(rule.startMinuteOfDay)}–${Formatters.formatMinuteOfDay(rule.endMinuteOfDay)}"
-    ScheduleType.DAILY -> "${Formatters.formatMinuteOfDay(rule.startMinuteOfDay)} → ${Formatters.formatMinuteOfDay(rule.endMinuteOfDay)} · Daily"
-    ScheduleType.WEEKLY -> "${Formatters.formatMinuteOfDay(rule.startMinuteOfDay)} → ${Formatters.formatMinuteOfDay(rule.endMinuteOfDay)} · ${Formatters.formatDaysMask(rule.daysOfWeekMask)}"
+    ScheduleType.ONE_TIME -> rule.oneTimeTriggerMillis?.let { Formatters.formatDateTime(it) }
+      ?: stringResource(R.string.scheduler_timing_no_time)
+    ScheduleType.REPEATING -> stringResource(
+      R.string.scheduler_timing_repeating,
+      rule.repeatIntervalMinutes,
+      Formatters.formatMinuteOfDay(rule.startMinuteOfDay),
+      Formatters.formatMinuteOfDay(rule.endMinuteOfDay)
+    )
+    ScheduleType.DAILY -> stringResource(
+      R.string.scheduler_timing_daily,
+      Formatters.formatMinuteOfDay(rule.startMinuteOfDay),
+      Formatters.formatMinuteOfDay(rule.endMinuteOfDay)
+    )
+    ScheduleType.WEEKLY -> stringResource(
+      R.string.scheduler_timing_weekly,
+      Formatters.formatMinuteOfDay(rule.startMinuteOfDay),
+      Formatters.formatMinuteOfDay(rule.endMinuteOfDay),
+      Formatters.formatDaysMask(rule.daysOfWeekMask)
+    )
   }
 
   TelemetryCard {
@@ -490,9 +528,9 @@ private fun ScheduleRuleCard(
       item {
         StatusPill(
           text = when {
-            !rule.isEnabled -> "DISABLED"
-            isActiveNow -> "ACTIVE NOW"
-            else -> rule.scheduleType.label.uppercase()
+            !rule.isEnabled -> stringResource(R.string.status_disabled)
+            isActiveNow -> stringResource(R.string.status_active_now)
+            else -> rule.scheduleType.label
           },
           tone = when {
             !rule.isEnabled -> PillTone.NEUTRAL
@@ -502,10 +540,10 @@ private fun ScheduleRuleCard(
           showDot = true
         )
       }
-      item { StatusPill(text = rule.networkMode.label.uppercase(), tone = PillTone.NEUTRAL) }
-      if (rule.requireCharging) item { StatusPill(text = "CHARGING", tone = PillTone.NEUTRAL) }
-      if (rule.autoPauseOutsideWindow) item { StatusPill(text = "AUTO-PAUSE", tone = PillTone.WARNING) }
-      if (rule.maxDailyTransferMb > 0) item { StatusPill(text = "CAP ${rule.maxDailyTransferMb} MB", tone = PillTone.NEUTRAL) }
+      item { StatusPill(text = rule.networkMode.label, tone = PillTone.NEUTRAL) }
+      if (rule.requireCharging) item { StatusPill(text = stringResource(R.string.scheduler_rule_charging), tone = PillTone.NEUTRAL) }
+      if (rule.autoPauseOutsideWindow) item { StatusPill(text = stringResource(R.string.scheduler_rule_auto_pause), tone = PillTone.WARNING) }
+      if (rule.maxDailyTransferMb > 0) item { StatusPill(text = stringResource(R.string.scheduler_rule_cap_mb, rule.maxDailyTransferMb), tone = PillTone.NEUTRAL) }
     }
 
     Spacer(modifier = Modifier.height(6.dp))
@@ -515,17 +553,22 @@ private fun ScheduleRuleCard(
       verticalAlignment = Alignment.CenterVertically
     ) {
       Text(
-        text = "Parallel ${rule.maxConcurrent} · Speed ${Formatters.formatSpeedKbps(rule.speedCapKbps)} · Min ${rule.minStorageMb} MB",
-        style = MaterialTheme.typography.bodySmall,
+        text = stringResource(
+          R.string.scheduler_card_meta,
+          rule.maxConcurrent,
+          Formatters.formatSpeedKbps(rule.speedCapKbps),
+          rule.minStorageMb
+        ),
+        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
         color = semantic.mutedText,
         modifier = Modifier.weight(1f)
       )
       Row {
         IconButton(onClick = onEdit) {
-          Icon(Icons.Filled.Edit, contentDescription = "Edit schedule")
+          Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.scheduler_cd_edit_schedule))
         }
         IconButton(onClick = onDelete) {
-          Icon(Icons.Filled.Delete, contentDescription = "Delete schedule", tint = semantic.danger)
+          Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.scheduler_cd_delete_schedule), tint = semantic.danger)
         }
       }
     }
@@ -550,7 +593,7 @@ private fun AutomationRuleCard(
       Column(modifier = Modifier.weight(1f)) {
         Text(rule.label, style = MaterialTheme.typography.titleSmall)
         Text(
-          text = "WHEN ${rule.triggerType.label} → ${rule.actionType.label}",
+          text = stringResource(R.string.scheduler_when_arrow, rule.triggerType.label, rule.actionType.label),
           style = MonoDataStyle,
           color = MaterialTheme.colorScheme.primary
         )
@@ -560,11 +603,11 @@ private fun AutomationRuleCard(
 
     Spacer(modifier = Modifier.height(8.dp))
     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-      item { StatusPill(text = rule.networkMode.label.uppercase(), tone = PillTone.PRIMARY) }
-      if (rule.requireCharging) item { StatusPill(text = "CHARGING", tone = PillTone.NEUTRAL) }
-      if (rule.pauseInBatterySaver) item { StatusPill(text = "NO BATTERY SAVER", tone = PillTone.NEUTRAL) }
-      if (rule.requireActiveScheduleWindow) item { StatusPill(text = "IN WINDOW", tone = PillTone.WARNING) }
-      item { StatusPill(text = "MIN ${rule.minStorageMb} MB", tone = PillTone.NEUTRAL) }
+      item { StatusPill(text = rule.networkMode.label, tone = PillTone.PRIMARY) }
+      if (rule.requireCharging) item { StatusPill(text = stringResource(R.string.scheduler_rule_charging), tone = PillTone.NEUTRAL) }
+      if (rule.pauseInBatterySaver) item { StatusPill(text = stringResource(R.string.scheduler_rule_no_battery_saver), tone = PillTone.NEUTRAL) }
+      if (rule.requireActiveScheduleWindow) item { StatusPill(text = stringResource(R.string.scheduler_rule_in_window), tone = PillTone.WARNING) }
+      item { StatusPill(text = stringResource(R.string.scheduler_rule_min_mb, rule.minStorageMb), tone = PillTone.NEUTRAL) }
     }
 
     Spacer(modifier = Modifier.height(6.dp))
@@ -574,20 +617,22 @@ private fun AutomationRuleCard(
       verticalAlignment = Alignment.CenterVertically
     ) {
       Text(
-        text = rule.lastExecutedAtMillis?.let { "Last run: ${Formatters.formatDateTime(it)}" } ?: "Never executed",
-        style = MaterialTheme.typography.bodySmall,
+        text = rule.lastExecutedAtMillis?.let {
+          stringResource(R.string.scheduler_rule_last_run, Formatters.formatDateTime(it))
+        } ?: stringResource(R.string.scheduler_rule_never_run),
+        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
         color = semantic.mutedText,
         modifier = Modifier.weight(1f)
       )
       Row {
         IconButton(onClick = onRunNow) {
-          Icon(Icons.Filled.PlayArrow, contentDescription = "Run rule now", tint = semantic.success)
+          Icon(Icons.Filled.PlayArrow, contentDescription = stringResource(R.string.scheduler_cd_run_now), tint = semantic.success)
         }
         IconButton(onClick = onEdit) {
-          Icon(Icons.Filled.Edit, contentDescription = "Edit rule")
+          Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.scheduler_cd_edit_rule))
         }
         IconButton(onClick = onDelete) {
-          Icon(Icons.Filled.Delete, contentDescription = "Delete rule", tint = semantic.danger)
+          Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.scheduler_cd_delete_rule), tint = semantic.danger)
         }
       }
     }
@@ -617,7 +662,7 @@ private fun ExecutionHistoryCard(event: SchedulerExecutionEventModel) {
           color = semantic.mutedText
         )
       }
-      StatusPill(text = event.eventType.label.uppercase(), tone = tone, showDot = true)
+      StatusPill(text = event.eventType.label, tone = tone, showDot = true)
     }
     Spacer(modifier = Modifier.height(6.dp))
     Text(event.detail, style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)

@@ -45,11 +45,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.domain.model.AppSettings
 import com.example.domain.model.ParsedProxyConfig
 import com.example.domain.model.ProxyCategory
@@ -76,10 +80,12 @@ internal fun AddEditProxyDialog(
   onDismiss: () -> Unit,
   onSave: (Long, ParsedProxyConfig, Int) -> Unit
 ) {
+  val resources = LocalResources.current
+  val defaultGroup = stringResource(R.string.proxies_group_default)
   val protocols = remember(category) { ProxyProtocol.entries.filter { it.category == category } }
   var selectedProtocol by remember { mutableStateOf(initialConfig?.protocol ?: protocols.first()) }
   var label by remember { mutableStateOf(initialConfig?.label.orEmpty()) }
-  var groupName by remember { mutableStateOf(initialConfig?.groupName.orEmpty().ifBlank { "Default" }) }
+  var groupName by remember { mutableStateOf(initialConfig?.groupName.orEmpty().ifBlank { defaultGroup }) }
   var host by remember { mutableStateOf(initialConfig?.host.orEmpty()) }
   var port by remember { mutableStateOf((initialConfig?.port ?: selectedProtocol.defaultPort).toString()) }
   var priority by remember { mutableStateOf(initialPriority.toString()) }
@@ -120,10 +126,10 @@ internal fun AddEditProxyDialog(
     onDismissRequest = onDismiss,
     title = {
       Text(
-        when {
-          editingId > 0L -> "Edit ${selectedProtocol.label}"
-          category == ProxyCategory.TELEGRAM_PROXY -> "Add Telegram Proxy"
-          else -> "Add Tunnel Profile"
+        text = when {
+          editingId > 0L -> stringResource(R.string.proxies_add_edit_title, selectedProtocol.label)
+          category == ProxyCategory.TELEGRAM_PROXY -> stringResource(R.string.proxies_add_tg_title)
+          else -> stringResource(R.string.proxies_add_tunnel_title)
         },
         style = MaterialTheme.typography.headlineSmall
       )
@@ -155,14 +161,14 @@ internal fun AddEditProxyDialog(
           OutlinedTextField(
             value = label,
             onValueChange = { label = it },
-            label = { Text("Label") },
+            label = { Text(stringResource(R.string.proxies_field_label)) },
             singleLine = true,
             modifier = Modifier.weight(1.2f).testTag("proxy_label_input")
           )
           OutlinedTextField(
             value = groupName,
             onValueChange = { groupName = it },
-            label = { Text("Group") },
+            label = { Text(stringResource(R.string.proxies_field_group)) },
             singleLine = true,
             modifier = Modifier.weight(1f).testTag("proxy_group_input")
           )
@@ -171,14 +177,14 @@ internal fun AddEditProxyDialog(
           OutlinedTextField(
             value = host,
             onValueChange = { host = it; error = null },
-            label = { Text("Host / IP *") },
+            label = { Text(stringResource(R.string.proxies_field_host)) },
             singleLine = true,
             modifier = Modifier.weight(2f).testTag("proxy_host_input")
           )
           OutlinedTextField(
             value = port,
             onValueChange = { port = it; error = null },
-            label = { Text("Port *") },
+            label = { Text(stringResource(R.string.proxies_field_port)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f).testTag("proxy_port_input")
@@ -190,7 +196,7 @@ internal fun AddEditProxyDialog(
             OutlinedTextField(
               value = secret,
               onValueChange = { secret = it; error = null },
-              label = { Text("MTProto Hex Secret *") },
+              label = { Text(stringResource(R.string.proxies_field_secret)) },
               singleLine = true,
               visualTransformation = PasswordVisualTransformation(),
               modifier = Modifier.fillMaxWidth().testTag("proxy_secret_input")
@@ -200,14 +206,14 @@ internal fun AddEditProxyDialog(
             OutlinedTextField(
               value = username,
               onValueChange = { username = it },
-              label = { Text("Username (optional)") },
+              label = { Text(stringResource(R.string.proxies_field_username)) },
               singleLine = true,
               modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
               value = password,
               onValueChange = { password = it },
-              label = { Text("Password (optional)") },
+              label = { Text(stringResource(R.string.proxies_field_password_opt)) },
               singleLine = true,
               visualTransformation = PasswordVisualTransformation(),
               modifier = Modifier.fillMaxWidth()
@@ -217,7 +223,7 @@ internal fun AddEditProxyDialog(
             OutlinedTextField(
               value = uuid,
               onValueChange = { uuid = it; error = null },
-              label = { Text("UUID *") },
+              label = { Text(stringResource(R.string.proxies_field_uuid)) },
               singleLine = true,
               modifier = Modifier.fillMaxWidth().testTag("proxy_uuid_input")
             )
@@ -225,14 +231,14 @@ internal fun AddEditProxyDialog(
               OutlinedTextField(
                 value = transportType,
                 onValueChange = { transportType = it },
-                label = { Text("Transport (tcp/ws/grpc)") },
+                label = { Text(stringResource(R.string.proxies_field_transport)) },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
               )
               OutlinedTextField(
                 value = serverName,
                 onValueChange = { serverName = it },
-                label = { Text("SNI") },
+                label = { Text(stringResource(R.string.proxies_field_sni)) },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
               )
@@ -240,14 +246,14 @@ internal fun AddEditProxyDialog(
             OutlinedTextField(
               value = flow,
               onValueChange = { flow = it },
-              label = { Text("Flow (e.g. xtls-rprx-vision)") },
+              label = { Text(stringResource(R.string.proxies_field_flow)) },
               singleLine = true,
               modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
               value = realityPubKey,
               onValueChange = { realityPubKey = it },
-              label = { Text("Reality Public Key (optional)") },
+              label = { Text(stringResource(R.string.proxies_field_reality_pub)) },
               singleLine = true,
               modifier = Modifier.fillMaxWidth()
             )
@@ -255,7 +261,7 @@ internal fun AddEditProxyDialog(
               OutlinedTextField(
                 value = realityShortId,
                 onValueChange = { realityShortId = it },
-                label = { Text("Reality Short ID") },
+                label = { Text(stringResource(R.string.proxies_field_reality_sid)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
               )
@@ -264,14 +270,14 @@ internal fun AddEditProxyDialog(
               OutlinedTextField(
                 value = transportPath,
                 onValueChange = { transportPath = it },
-                label = { Text("WS Path (e.g. /ws)") },
+                label = { Text(stringResource(R.string.proxies_field_ws_path)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
               )
               OutlinedTextField(
                 value = transportHost,
                 onValueChange = { transportHost = it },
-                label = { Text("WS Host Header") },
+                label = { Text(stringResource(R.string.proxies_field_ws_host)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
               )
@@ -280,7 +286,7 @@ internal fun AddEditProxyDialog(
               OutlinedTextField(
                 value = serviceName,
                 onValueChange = { serviceName = it },
-                label = { Text("gRPC Service Name") },
+                label = { Text(stringResource(R.string.proxies_field_grpc_service)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
               )
@@ -290,7 +296,7 @@ internal fun AddEditProxyDialog(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically
             ) {
-              Text("Enable TLS", style = MaterialTheme.typography.bodyMedium)
+              Text(stringResource(R.string.proxies_field_enable_tls), style = MaterialTheme.typography.bodyMedium)
               Switch(checked = tlsEnabled, onCheckedChange = { tlsEnabled = it })
             }
           }
@@ -298,7 +304,7 @@ internal fun AddEditProxyDialog(
             OutlinedTextField(
               value = uuid,
               onValueChange = { uuid = it; error = null },
-              label = { Text("UUID *") },
+              label = { Text(stringResource(R.string.proxies_field_uuid)) },
               singleLine = true,
               modifier = Modifier.fillMaxWidth()
             )
@@ -306,14 +312,14 @@ internal fun AddEditProxyDialog(
               OutlinedTextField(
                 value = cipher,
                 onValueChange = { cipher = it },
-                label = { Text("Security (auto)") },
+                label = { Text(stringResource(R.string.proxies_field_security)) },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
               )
               OutlinedTextField(
                 value = transportType,
                 onValueChange = { transportType = it },
-                label = { Text("Transport") },
+                label = { Text(stringResource(R.string.proxies_field_transport_short)) },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
               )
@@ -321,7 +327,7 @@ internal fun AddEditProxyDialog(
             OutlinedTextField(
               value = serverName,
               onValueChange = { serverName = it },
-              label = { Text("SNI") },
+              label = { Text(stringResource(R.string.proxies_field_sni)) },
               singleLine = true,
               modifier = Modifier.fillMaxWidth()
             )
@@ -329,7 +335,7 @@ internal fun AddEditProxyDialog(
               OutlinedTextField(
                 value = transportPath,
                 onValueChange = { transportPath = it },
-                label = { Text("WS Path") },
+                label = { Text(stringResource(R.string.proxies_field_ws_path_short)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
               )
@@ -339,7 +345,7 @@ internal fun AddEditProxyDialog(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically
             ) {
-              Text("Enable TLS", style = MaterialTheme.typography.bodyMedium)
+              Text(stringResource(R.string.proxies_field_enable_tls), style = MaterialTheme.typography.bodyMedium)
               Switch(checked = tlsEnabled, onCheckedChange = { tlsEnabled = it })
             }
           }
@@ -347,14 +353,14 @@ internal fun AddEditProxyDialog(
             OutlinedTextField(
               value = cipher,
               onValueChange = { cipher = it; error = null },
-              label = { Text("Cipher Method *") },
+              label = { Text(stringResource(R.string.proxies_field_cipher)) },
               singleLine = true,
               modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
               value = password,
               onValueChange = { password = it; secret = it; error = null },
-              label = { Text("Password *") },
+              label = { Text(stringResource(R.string.proxies_field_password_req)) },
               singleLine = true,
               visualTransformation = PasswordVisualTransformation(),
               modifier = Modifier.fillMaxWidth()
@@ -364,7 +370,7 @@ internal fun AddEditProxyDialog(
             OutlinedTextField(
               value = password,
               onValueChange = { password = it; error = null },
-              label = { Text("Password *") },
+              label = { Text(stringResource(R.string.proxies_field_password_req)) },
               singleLine = true,
               visualTransformation = PasswordVisualTransformation(),
               modifier = Modifier.fillMaxWidth()
@@ -372,7 +378,7 @@ internal fun AddEditProxyDialog(
             OutlinedTextField(
               value = serverName,
               onValueChange = { serverName = it },
-              label = { Text("SNI") },
+              label = { Text(stringResource(R.string.proxies_field_sni)) },
               singleLine = true,
               modifier = Modifier.fillMaxWidth()
             )
@@ -381,7 +387,7 @@ internal fun AddEditProxyDialog(
             OutlinedTextField(
               value = password,
               onValueChange = { password = it; error = null },
-              label = { Text("Auth Password *") },
+              label = { Text(stringResource(R.string.proxies_field_auth_password)) },
               singleLine = true,
               visualTransformation = PasswordVisualTransformation(),
               modifier = Modifier.fillMaxWidth()
@@ -389,7 +395,7 @@ internal fun AddEditProxyDialog(
             OutlinedTextField(
               value = serverName,
               onValueChange = { serverName = it },
-              label = { Text("SNI") },
+              label = { Text(stringResource(R.string.proxies_field_sni)) },
               singleLine = true,
               modifier = Modifier.fillMaxWidth()
             )
@@ -397,14 +403,14 @@ internal fun AddEditProxyDialog(
               OutlinedTextField(
                 value = obfsType,
                 onValueChange = { obfsType = it },
-                label = { Text("Obfs (salamander)") },
+                label = { Text(stringResource(R.string.proxies_field_obfs)) },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
               )
               OutlinedTextField(
                 value = obfsPassword,
                 onValueChange = { obfsPassword = it },
-                label = { Text("Obfs Password") },
+                label = { Text(stringResource(R.string.proxies_field_obfs_password)) },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
               )
@@ -414,14 +420,14 @@ internal fun AddEditProxyDialog(
             OutlinedTextField(
               value = uuid,
               onValueChange = { uuid = it; error = null },
-              label = { Text("UUID *") },
+              label = { Text(stringResource(R.string.proxies_field_uuid)) },
               singleLine = true,
               modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
               value = password,
               onValueChange = { password = it; error = null },
-              label = { Text("Password *") },
+              label = { Text(stringResource(R.string.proxies_field_password_req)) },
               singleLine = true,
               visualTransformation = PasswordVisualTransformation(),
               modifier = Modifier.fillMaxWidth()
@@ -430,14 +436,14 @@ internal fun AddEditProxyDialog(
               OutlinedTextField(
                 value = congestionControl,
                 onValueChange = { congestionControl = it },
-                label = { Text("CC (bbr/cubic)") },
+                label = { Text(stringResource(R.string.proxies_field_cc)) },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
               )
               OutlinedTextField(
                 value = udpRelayMode,
                 onValueChange = { udpRelayMode = it },
-                label = { Text("UDP (native/quic)") },
+                label = { Text(stringResource(R.string.proxies_field_udp)) },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
               )
@@ -447,7 +453,7 @@ internal fun AddEditProxyDialog(
             OutlinedTextField(
               value = wgPrivateKey,
               onValueChange = { wgPrivateKey = it; error = null },
-              label = { Text("Private Key *") },
+              label = { Text(stringResource(R.string.proxies_field_wg_private)) },
               singleLine = true,
               visualTransformation = PasswordVisualTransformation(),
               modifier = Modifier.fillMaxWidth()
@@ -455,14 +461,14 @@ internal fun AddEditProxyDialog(
             OutlinedTextField(
               value = wgPeerPublicKey,
               onValueChange = { wgPeerPublicKey = it; error = null },
-              label = { Text("Peer Public Key *") },
+              label = { Text(stringResource(R.string.proxies_field_wg_public)) },
               singleLine = true,
               modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
               value = wgPreSharedKey,
               onValueChange = { wgPreSharedKey = it },
-              label = { Text("Pre-Shared Key (optional)") },
+              label = { Text(stringResource(R.string.proxies_field_wg_psk)) },
               singleLine = true,
               visualTransformation = PasswordVisualTransformation(),
               modifier = Modifier.fillMaxWidth()
@@ -471,14 +477,14 @@ internal fun AddEditProxyDialog(
               OutlinedTextField(
                 value = wgLocalAddress,
                 onValueChange = { wgLocalAddress = it },
-                label = { Text("Local Address CIDR") },
+                label = { Text(stringResource(R.string.proxies_field_wg_cidr)) },
                 singleLine = true,
                 modifier = Modifier.weight(1.5f)
               )
               OutlinedTextField(
                 value = wgMtu,
                 onValueChange = { wgMtu = it },
-                label = { Text("MTU") },
+                label = { Text(stringResource(R.string.proxies_field_wg_mtu)) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.weight(1f)
@@ -490,7 +496,7 @@ internal fun AddEditProxyDialog(
         OutlinedTextField(
           value = priority,
           onValueChange = { priority = it },
-          label = { Text("Sort priority (lower = first)") },
+          label = { Text(stringResource(R.string.proxies_field_priority)) },
           singleLine = true,
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
           isError = error != null,
@@ -504,7 +510,7 @@ internal fun AddEditProxyDialog(
         onClick = {
           val portNum = port.trim().toIntOrNull()
           if (portNum == null || portNum !in 1..65535) {
-            error = "Enter a valid port between 1 and 65535."
+            error = resources.getString(R.string.proxies_err_invalid_port)
             return@Button
           }
           val cfg = ParsedProxyConfig(
@@ -535,22 +541,22 @@ internal fun AddEditProxyDialog(
             wgPreSharedKey = wgPreSharedKey.trim(),
             wgLocalAddress = wgLocalAddress.trim().ifBlank { "10.0.0.2/32" },
             wgMtu = wgMtu.trim().toIntOrNull()?.coerceIn(1280, 1500) ?: 1420,
-            groupName = groupName.trim().ifBlank { "Default" },
+            groupName = groupName.trim().ifBlank { defaultGroup },
             sourceType = initialConfig?.sourceType ?: ProxySourceType.MANUAL
           )
           val check = ProxyConfigCodec.validate(cfg)
           if (check.isFailure) {
-            error = check.exceptionOrNull()?.message ?: "Invalid configuration."
+            error = check.exceptionOrNull()?.message ?: resources.getString(R.string.proxies_err_invalid_config)
             return@Button
           }
           onSave(editingId, cfg, priority.toIntOrNull() ?: 100)
         },
         modifier = Modifier.testTag("save_proxy_button")
       ) {
-        Text("Save")
+        Text(stringResource(R.string.action_save))
       }
     },
-    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } }
   )
 }
 
@@ -568,15 +574,16 @@ internal fun ImportProxyDialog(
   onToggleSubItem: (Int) -> Unit,
   onCommitSubscription: (String) -> Unit
 ) {
+  val importedDefault = stringResource(R.string.proxies_group_imported)
   var mode by remember { mutableIntStateOf(0) } // 0 = Link/Paste, 1 = Subscription
   var rawText by remember { mutableStateOf("") }
   var subUrl by remember { mutableStateOf("") }
-  var groupName by remember { mutableStateOf("Imported") }
+  var groupName by remember { mutableStateOf(importedDefault) }
   val semantic = ConduitThemeExtras.colors
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Import Proxy / Tunnel", style = MaterialTheme.typography.headlineSmall) },
+    title = { Text(stringResource(R.string.proxies_import_title), style = MaterialTheme.typography.headlineSmall) },
     text = {
       Column(
         modifier = Modifier
@@ -588,13 +595,13 @@ internal fun ImportProxyDialog(
           FilterChip(
             selected = mode == 0,
             onClick = { mode = 0 },
-            label = { Text("Link / QR / File") },
+            label = { Text(stringResource(R.string.proxies_import_mode_direct)) },
             modifier = Modifier.testTag("import_mode_direct")
           )
           FilterChip(
             selected = mode == 1,
             onClick = { mode = 1 },
-            label = { Text("Subscription") },
+            label = { Text(stringResource(R.string.proxies_import_mode_sub)) },
             modifier = Modifier.testTag("import_mode_subscription")
           )
         }
@@ -602,21 +609,21 @@ internal fun ImportProxyDialog(
         OutlinedTextField(
           value = groupName,
           onValueChange = { groupName = it },
-          label = { Text("Target Group") },
+          label = { Text(stringResource(R.string.proxies_import_group_label)) },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("import_group_input")
         )
 
         if (mode == 0) {
           Text(
-            "Supports tg://proxy, socks5://, http://, https://, vless://, vmess://, ss://, trojan://, hysteria2://, tuic://, wireguard://, WireGuard .conf, and sing-box JSON.",
+            text = stringResource(R.string.proxies_import_supported_desc),
             style = MaterialTheme.typography.bodySmall,
             color = semantic.mutedText
           )
           OutlinedTextField(
             value = rawText,
             onValueChange = { rawText = it },
-            label = { Text("Paste link(s) or JSON") },
+            label = { Text(stringResource(R.string.proxies_import_paste_label)) },
             maxLines = 4,
             modifier = Modifier.fillMaxWidth().testTag("import_uri_input")
           )
@@ -633,7 +640,7 @@ internal fun ImportProxyDialog(
             ) {
               Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
-              Text("Paste", maxLines = 1, overflow = TextOverflow.Ellipsis)
+              Text(stringResource(R.string.proxies_import_paste_btn), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             OutlinedButton(
               onClick = { onPickQrImage(groupName) },
@@ -644,7 +651,7 @@ internal fun ImportProxyDialog(
             ) {
               Icon(Icons.Filled.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
-              Text("QR", maxLines = 1, overflow = TextOverflow.Ellipsis)
+              Text(stringResource(R.string.proxies_import_qr_btn), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             OutlinedButton(
               onClick = { onPickConfigFile(groupName) },
@@ -655,12 +662,12 @@ internal fun ImportProxyDialog(
             ) {
               Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
-              Text("File", maxLines = 1, overflow = TextOverflow.Ellipsis)
+              Text(stringResource(R.string.proxies_import_file_btn), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
           }
         } else {
           Text(
-            "HTTPS subscriptions only (max 1 MiB, validated data only, no script execution).",
+            text = stringResource(R.string.proxies_import_sub_desc),
             style = MaterialTheme.typography.bodySmall,
             color = semantic.mutedText
           )
@@ -672,7 +679,7 @@ internal fun ImportProxyDialog(
             OutlinedTextField(
               value = subUrl,
               onValueChange = { subUrl = it },
-              label = { Text("https:// Subscription URL") },
+              label = { Text(stringResource(R.string.proxies_import_sub_url)) },
               singleLine = true,
               modifier = Modifier.weight(1f).testTag("import_sub_url_input")
             )
@@ -686,7 +693,7 @@ internal fun ImportProxyDialog(
               if (subscriptionLoading) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
               } else {
-                Text("Fetch")
+                Text(stringResource(R.string.proxies_import_sub_fetch))
               }
             }
           }
@@ -698,7 +705,7 @@ internal fun ImportProxyDialog(
           if (subscriptionItems.isNotEmpty()) {
             val validCount = subscriptionItems.count { it.isValid }
             Text(
-              "$validCount valid / ${subscriptionItems.size - validCount} rejected",
+              text = stringResource(R.string.proxies_import_sub_counts, validCount, subscriptionItems.size - validCount),
               style = MaterialTheme.typography.labelMedium,
               color = semantic.mutedText
             )
@@ -753,7 +760,7 @@ internal fun ImportProxyDialog(
           enabled = rawText.isNotBlank(),
           modifier = Modifier.heightIn(min = 48.dp).testTag("import_uri_confirm")
         ) {
-          Text("Import")
+          Text(stringResource(R.string.action_import))
         }
       } else {
         val selectedCount = subscriptionItems.count { it.isValid && it.isSelected }
@@ -762,11 +769,11 @@ internal fun ImportProxyDialog(
           enabled = selectedCount > 0,
           modifier = Modifier.heightIn(min = 48.dp).testTag("import_sub_commit_button")
         ) {
-          Text("Import ($selectedCount)")
+          Text(stringResource(R.string.proxies_import_count_btn, selectedCount))
         }
       }
     },
-    dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) } }
   )
 }
 
@@ -783,7 +790,7 @@ internal fun ExportProxyDialog(
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Export '$label'", style = MaterialTheme.typography.headlineSmall) },
+    title = { Text(stringResource(R.string.proxies_export_title, label), style = MaterialTheme.typography.headlineSmall) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -802,7 +809,7 @@ internal fun ExportProxyDialog(
           ) {
             Icon(Icons.Filled.Warning, contentDescription = null, tint = semantic.warning, modifier = Modifier.size(18.dp))
             Text(
-              "Contains unencrypted passwords, keys, or UUIDs. Share only with trusted devices.",
+              text = stringResource(R.string.proxies_export_warning),
               style = MaterialTheme.typography.bodySmall,
               color = semantic.warning
             )
@@ -822,10 +829,10 @@ internal fun ExportProxyDialog(
       Button(onClick = { onCopy(content) }, modifier = Modifier.testTag("export_copy_button")) {
         Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
-        Text("Copy")
+        Text(stringResource(R.string.action_copy))
       }
     },
-    dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) } }
   )
 }
 
@@ -844,7 +851,7 @@ internal fun TunnelNetworkDialog(
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Tunnel DNS & IPv6", style = MaterialTheme.typography.headlineSmall) },
+    title = { Text(stringResource(R.string.proxies_tunnel_dialog_title), style = MaterialTheme.typography.headlineSmall) },
     text = {
       Column(
         modifier = Modifier
@@ -853,7 +860,7 @@ internal fun TunnelNetworkDialog(
         verticalArrangement = Arrangement.spacedBy(10.dp)
       ) {
         Text(
-          "Routing scope: Conduit DM traffic only (per-app allowlist). Changes apply on next tunnel start.",
+          text = stringResource(R.string.proxies_tunnel_dialog_scope),
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )
@@ -863,8 +870,8 @@ internal fun TunnelNetworkDialog(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Dual-stack IPv4 + IPv6", style = MaterialTheme.typography.bodyMedium)
-            Text("Assign IPv6 TUN address and default route", style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)
+            Text(stringResource(R.string.proxies_tunnel_ipv6_title), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.proxies_tunnel_ipv6_sub), style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)
           }
           Switch(
             checked = ipv6,
@@ -875,21 +882,24 @@ internal fun TunnelNetworkDialog(
         OutlinedTextField(
           value = primaryDns,
           onValueChange = { primaryDns = it; error = null },
-          label = { Text("Primary DNS (IP or https:// DoH)") },
+          label = { Text(stringResource(R.string.proxies_tunnel_primary_dns)) },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("tunnel_primary_dns_input")
         )
         OutlinedTextField(
           value = fallbackDns,
           onValueChange = { fallbackDns = it; error = null },
-          label = { Text("Fallback DNS (optional)") },
+          label = { Text(stringResource(R.string.proxies_tunnel_fallback_dns)) },
           singleLine = true,
           isError = error != null,
           supportingText = error?.let { msg -> { Text(msg) } },
           modifier = Modifier.fillMaxWidth().testTag("tunnel_fallback_dns_input")
         )
         Spacer(modifier = Modifier.height(2.dp))
-        Text("TUN MTU: $mtu", style = MaterialTheme.typography.titleSmall)
+        Text(
+          text = stringResource(R.string.proxies_tunnel_mtu, mtu),
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+        )
         Slider(
           value = mtu.toFloat(),
           onValueChange = { mtu = (it.toInt() / 10) * 10 },
@@ -917,10 +927,10 @@ internal fun TunnelNetworkDialog(
         },
         modifier = Modifier.testTag("tunnel_dns_save_button")
       ) {
-        Text("Save")
+        Text(stringResource(R.string.action_save))
       }
     },
-    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } }
   )
 }
 
@@ -932,13 +942,20 @@ internal fun ProxyHealthHistoryDialog(
   onDismiss: () -> Unit
 ) {
   val semantic = ConduitThemeExtras.colors
-  val avgLatencyLabel = (proxy.averageLatencyMs ?: proxy.lastLatencyMs)?.let { "${it} ms" } ?: "--"
+  val avgLatencyLabel = (proxy.averageLatencyMs ?: proxy.lastLatencyMs)?.let {
+    stringResource(R.string.proxies_latency_ms, it)
+  } ?: "--"
+  val samplesLabel = pluralStringResource(
+    R.plurals.proxies_latency_samples,
+    proxy.latencySamplesCount,
+    proxy.latencySamplesCount
+  )
 
   AlertDialog(
     onDismissRequest = onDismiss,
     title = {
       Text(
-        "Health & Stats · ${proxy.label}",
+        text = stringResource(R.string.proxies_history_title, proxy.label),
         style = MaterialTheme.typography.headlineSmall,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis
@@ -950,22 +967,32 @@ internal fun ProxyHealthHistoryDialog(
         verticalArrangement = Arrangement.spacedBy(8.dp)
       ) {
         Text(
-          text = "Connections: ${proxy.successfulConnections}/${proxy.totalConnections} (${proxy.successRatePercent}%) · " +
-            "Failures: ${proxy.failedConnections} · Timeouts streak: ${proxy.consecutiveTimeouts}",
-          style = MaterialTheme.typography.bodySmall,
+          text = stringResource(
+            R.string.proxies_history_connections,
+            proxy.successfulConnections,
+            proxy.totalConnections,
+            proxy.successRatePercent,
+            proxy.failedConnections,
+            proxy.consecutiveTimeouts
+          ),
+          style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
           color = MaterialTheme.colorScheme.onSurface
         )
         Text(
-          text = "Smoothed RTT: $avgLatencyLabel (${proxy.latencySamplesCount} sample${if (proxy.latencySamplesCount == 1) "" else "s"}) · " +
-            "Transferred: ${Formatters.formatBytes(proxy.totalTransferredBytes)} · " +
-            "Uptime: ${Formatters.formatDurationShort(proxy.totalUptimeMillis)}",
+          text = stringResource(
+            R.string.proxies_history_rtt,
+            avgLatencyLabel,
+            samplesLabel,
+            Formatters.formatBytes(proxy.totalTransferredBytes),
+            Formatters.formatDurationShort(proxy.totalUptimeMillis)
+          ),
           style = MaterialTheme.typography.labelSmall,
           color = semantic.mutedText
         )
         HorizontalDivider()
         if (events.isEmpty()) {
           Text(
-            "No health checks or failover events recorded for this profile yet.",
+            text = stringResource(R.string.proxies_history_empty),
             style = MaterialTheme.typography.bodySmall,
             color = semantic.mutedText
           )
@@ -993,15 +1020,19 @@ internal fun ProxyHealthHistoryDialog(
                   verticalAlignment = Alignment.CenterVertically
                 ) {
                   StatusPill(
-                    text = if (ev.reachabilityOk) "PROXY OK" else "UNREACHABLE",
+                    text = stringResource(if (ev.reachabilityOk) R.string.status_proxy_reachable else R.string.status_unreachable),
                     tone = if (ev.reachabilityOk) PillTone.SUCCESS else PillTone.DANGER
                   )
                   StatusPill(
-                    text = if (ev.telegramOk) "TG OK" else if (ev.failureKind == ProxyFailureKind.NONE) "TG UNCHECKED" else ev.failureKind.label.uppercase(),
+                    text = when {
+                      ev.telegramOk -> stringResource(R.string.status_telegram_verified)
+                      ev.failureKind == ProxyFailureKind.NONE -> stringResource(R.string.status_not_checked)
+                      else -> ev.failureKind.label
+                    },
                     tone = if (ev.telegramOk) PillTone.SUCCESS else if (ev.failureKind == ProxyFailureKind.NONE) PillTone.NEUTRAL else PillTone.WARNING
                   )
                   ev.latencyMs?.let { lat ->
-                    Text("${lat} ms", style = MonoDataStyle, color = semantic.mutedText)
+                    Text(stringResource(R.string.proxies_latency_ms, lat), style = MonoDataStyle, color = semantic.mutedText)
                   }
                 }
                 if (ev.detail.isNotBlank()) {
@@ -1021,11 +1052,11 @@ internal fun ProxyHealthHistoryDialog(
       }
     },
     confirmButton = {
-      TextButton(onClick = onDismiss) { Text("Close") }
+      TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
     },
     dismissButton = {
       if (events.isNotEmpty()) {
-        TextButton(onClick = onClearHistory) { Text("Clear") }
+        TextButton(onClick = onClearHistory) { Text(stringResource(R.string.action_clear)) }
       }
     }
   )

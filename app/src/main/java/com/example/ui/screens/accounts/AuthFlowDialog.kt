@@ -69,7 +69,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -81,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.R
 import com.example.domain.model.TelegramAccountModel
 import com.example.domain.model.TelegramAccountSessionSnapshot
 import com.example.domain.model.TelegramAuthStep
@@ -115,6 +118,7 @@ fun TelegramAuthDialog(
   onDismiss: () -> Unit
 ) {
   val context = LocalContext.current
+  val resources = LocalResources.current
   val semantic = ConduitThemeExtras.colors
 
   var rateLimitSecondsLeft by remember(session.rateLimitUntilMillis) { mutableIntStateOf(0) }
@@ -132,7 +136,7 @@ fun TelegramAuthDialog(
   LaunchedEffect(session.authStep) {
     val step = session.authStep
     if (step is TelegramAuthStep.Authorized) {
-      onMessage("Signed in as ${step.profile.displayName}")
+      onMessage(resources.getString(R.string.accounts_auth_authorized_msg, step.profile.displayName))
       onDismiss()
     }
   }
@@ -161,7 +165,7 @@ fun TelegramAuthDialog(
             title = {
               Column {
                 Text(
-                  text = "Sign In · ${account.label}",
+                  text = stringResource(R.string.accounts_auth_title, account.label),
                   style = MaterialTheme.typography.titleLarge,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis
@@ -175,7 +179,7 @@ fun TelegramAuthDialog(
               ) {
                 Icon(
                   imageVector = Icons.Filled.Close,
-                  contentDescription = "Close sign-in"
+                  contentDescription = stringResource(R.string.accounts_auth_close_cd)
                 )
               }
             },
@@ -204,27 +208,27 @@ fun TelegramAuthDialog(
               verticalAlignment = Alignment.CenterVertically
             ) {
               StatusPill(
-                text = session.connectionState.label.uppercase(),
+                text = session.connectionState.label,
                 tone = PillTone.PRIMARY,
                 showDot = true
               )
               StatusPill(
-                text = if (account.useTestDc) "TEST DC" else "PROD DC",
+                text = stringResource(if (account.useTestDc) R.string.accounts_dc_test else R.string.accounts_dc_standard),
                 tone = if (account.useTestDc) PillTone.WARNING else PillTone.NEUTRAL
               )
             }
 
             session.activeError?.let { err ->
               val msg = if (rateLimitSecondsLeft > 0) {
-                "Rate limited by Telegram. Retry in ${rateLimitSecondsLeft}s."
+                stringResource(R.string.accounts_auth_rate_limit_msg, rateLimitSecondsLeft)
               } else err.message
-              PhaseNoticeBanner(badge = err.kind.label.uppercase(), message = msg, tone = PillTone.DANGER)
+              PhaseNoticeBanner(badge = err.kind.label, message = msg, tone = PillTone.DANGER)
             }
 
             if (rateLimitSecondsLeft > 0 && session.activeError == null) {
               PhaseNoticeBanner(
-                badge = "COOLDOWN",
-                message = "Please wait ${rateLimitSecondsLeft}s before submitting again.",
+                badge = stringResource(R.string.accounts_auth_cooldown_badge),
+                message = stringResource(R.string.accounts_auth_cooldown_msg, rateLimitSecondsLeft),
                 tone = PillTone.WARNING
               )
             }
@@ -240,7 +244,7 @@ fun TelegramAuthDialog(
                 ) {
                   CircularProgressIndicator(modifier = Modifier.size(36.dp), strokeWidth = 3.dp)
                   Text(
-                    "Initializing isolated TDLib session…",
+                    stringResource(R.string.accounts_auth_connecting),
                     style = MaterialTheme.typography.bodyMedium,
                     color = semantic.mutedText,
                     textAlign = TextAlign.Center
@@ -273,7 +277,7 @@ fun TelegramAuthDialog(
                   onCopyLink = {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("Telegram Login Link", step.link))
-                    onMessage("Login link copied")
+                    onMessage(resources.getString(R.string.accounts_auth_qr_copied))
                   },
                   onCancel = onCancelQr
                 )
@@ -314,20 +318,20 @@ fun TelegramAuthDialog(
                 ) {
                   Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                   Spacer(Modifier.width(6.dp))
-                  Text("Retry Connection")
+                  Text(stringResource(R.string.accounts_auth_retry_conn))
                 }
               }
 
               is TelegramAuthStep.Authorized -> {
                 Text(
-                  "Authorized as ${step.profile.displayName}.",
+                  stringResource(R.string.accounts_auth_authorized_body, step.profile.displayName),
                   style = MaterialTheme.typography.bodyMedium
                 )
               }
 
               TelegramAuthStep.LoggingOut, TelegramAuthStep.Closed -> {
                 Text(
-                  "Session closed.",
+                  stringResource(R.string.accounts_auth_closed_body),
                   style = MaterialTheme.typography.bodyMedium,
                   color = semantic.mutedText
                 )
@@ -346,6 +350,7 @@ private fun PhoneEntryContent(
   onSubmitPhone: (String) -> Unit,
   onRequestQr: () -> Unit
 ) {
+  val resources = LocalResources.current
   val focusManager = LocalFocusManager.current
   var selectedCountry by remember { mutableStateOf(CountryCodeCatalog.entries.first()) }
   var showCountryPicker by remember { mutableStateOf(false) }
@@ -361,14 +366,14 @@ private fun PhoneEntryContent(
           onSubmitPhone(e164)
         }
         .onFailure { err ->
-          phoneError = err.message ?: "Enter a valid phone number."
+          phoneError = err.message ?: resources.getString(R.string.accounts_auth_phone_invalid)
         }
     }
   }
 
   Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
     Text(
-      "Choose your country code and enter your Telegram phone number, or switch to QR code sign-in.",
+      stringResource(R.string.accounts_auth_phone_intro),
       style = MaterialTheme.typography.bodyMedium,
       color = ConduitThemeExtras.colors.mutedText
     )
@@ -387,12 +392,12 @@ private fun PhoneEntryContent(
         localNumber = it.filter { ch -> ch.isDigit() || ch == ' ' || ch == '-' }
         phoneError = null
       },
-      label = { Text("Phone number") },
-      placeholder = { Text("555 123 4567") },
+      label = { Text(stringResource(R.string.accounts_auth_phone_label)) },
+      placeholder = { Text(stringResource(R.string.accounts_auth_phone_placeholder)) },
       leadingIcon = { Icon(Icons.Filled.Phone, contentDescription = null) },
       isError = phoneError != null,
       supportingText = {
-        Text(phoneError ?: "Include area code without the leading country code.")
+        Text(phoneError ?: stringResource(R.string.accounts_auth_phone_helper))
       },
       singleLine = true,
       keyboardOptions = KeyboardOptions(
@@ -413,7 +418,7 @@ private fun PhoneEntryContent(
         .testTag("auth_send_code_button")
     ) {
       if (isBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-      else Text("Continue with Phone")
+      else Text(stringResource(R.string.accounts_auth_continue_phone))
     }
     OutlinedButton(
       onClick = onRequestQr,
@@ -425,7 +430,7 @@ private fun PhoneEntryContent(
     ) {
       Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
       Spacer(Modifier.width(6.dp))
-      Text("Sign In with QR Code")
+      Text(stringResource(R.string.accounts_auth_sign_in_qr))
     }
   }
 
@@ -475,13 +480,13 @@ private fun CountryCodePickerSheet(
           .imePadding(),
         topBar = {
           TopAppBar(
-            title = { Text("Select Country", style = MaterialTheme.typography.titleLarge) },
+            title = { Text(stringResource(R.string.accounts_auth_select_country), style = MaterialTheme.typography.titleLarge) },
             navigationIcon = {
               IconButton(
                 onClick = onDismiss,
                 modifier = Modifier.testTag("country_picker_close_button")
               ) {
-                Icon(Icons.Filled.Close, contentDescription = "Close country picker")
+                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.accounts_auth_close_country_cd))
               }
             },
             colors = TopAppBarDefaults.topAppBarColors(
@@ -500,12 +505,12 @@ private fun CountryCodePickerSheet(
           OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            label = { Text("Search country or dial code") },
+            label = { Text(stringResource(R.string.accounts_auth_search_country)) },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {
               if (query.isNotEmpty()) {
                 IconButton(onClick = { query = "" }) {
-                  Icon(Icons.Filled.Close, contentDescription = "Clear country search")
+                  Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.accounts_auth_clear_country_cd))
                 }
               }
             },
@@ -585,7 +590,7 @@ private fun CodeEntryContent(
 
   Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
     PhaseNoticeBanner(
-      badge = step.deliveryChannel.label.uppercase(),
+      badge = step.deliveryChannel.label,
       message = "${step.deliveryChannel.instruction} (${step.maskedPhone})",
       tone = PillTone.PRIMARY
     )
@@ -595,10 +600,10 @@ private fun CodeEntryContent(
         code = input.filter { it.isDigit() }.take(8)
         codeError = null
       },
-      label = { Text("Verification code (${step.codeLength} digits)") },
+      label = { Text(stringResource(R.string.accounts_auth_code_label, step.codeLength)) },
       isError = codeError != null,
       supportingText = {
-        Text(codeError ?: "Digits stay visible so you can verify or paste your code.")
+        Text(codeError ?: stringResource(R.string.accounts_auth_code_helper))
       },
       singleLine = true,
       keyboardOptions = KeyboardOptions(
@@ -619,7 +624,7 @@ private fun CodeEntryContent(
         .testTag("auth_verify_code_button")
     ) {
       if (isBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-      else Text("Verify Code")
+      else Text(stringResource(R.string.accounts_auth_verify_code))
     }
     if (step.nextDeliveryChannel != null || resendLeft > 0) {
       OutlinedButton(
@@ -631,8 +636,15 @@ private fun CodeEntryContent(
           .testTag("auth_resend_code_button")
       ) {
         Text(
-          if (resendLeft > 0) "Resend available in ${resendLeft}s"
-          else "Resend via ${step.nextDeliveryChannel?.label ?: "alternate channel"}"
+          text = if (resendLeft > 0) {
+            stringResource(R.string.accounts_auth_resend_in, resendLeft)
+          } else {
+            stringResource(
+              R.string.accounts_auth_resend_via,
+              step.nextDeliveryChannel?.label ?: stringResource(R.string.accounts_auth_alt_channel)
+            )
+          },
+          style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
         )
       }
     }
@@ -665,12 +677,13 @@ private fun QrLoginContent(
     verticalArrangement = Arrangement.spacedBy(12.dp)
   ) {
     Text(
-      "On another logged-in Telegram device, open Settings → Devices → Link Desktop Device and scan this code.",
+      stringResource(R.string.accounts_auth_qr_intro),
       style = MaterialTheme.typography.bodyMedium,
       color = ConduitThemeExtras.colors.mutedText,
       textAlign = TextAlign.Center
     )
 
+    val qrContentDesc = stringResource(R.string.accounts_auth_qr_cd)
     // Always render QR on pure white quiet zone for reliable scanning in dark and light themes
     Box(
       modifier = Modifier
@@ -678,7 +691,7 @@ private fun QrLoginContent(
         .clip(RoundedCornerShape(14.dp))
         .background(Color.White)
         .padding(12.dp)
-        .semantics { contentDescription = "Telegram login QR code" },
+        .semantics { contentDescription = qrContentDesc },
       contentAlignment = Alignment.Center
     ) {
       val matrix = qrResult.getOrNull()
@@ -698,12 +711,16 @@ private fun QrLoginContent(
           }
         }
       } else {
-        Text("Unable to render QR", style = MaterialTheme.typography.bodySmall, color = Color.Black)
+        Text(stringResource(R.string.accounts_auth_qr_error), style = MaterialTheme.typography.bodySmall, color = Color.Black)
       }
     }
 
     StatusPill(
-      text = if (secondsLeft > 0) "EXPIRES IN ${secondsLeft}S" else "QR EXPIRED — REFRESH",
+      text = if (secondsLeft > 0) {
+        stringResource(R.string.accounts_auth_qr_expires, secondsLeft)
+      } else {
+        stringResource(R.string.accounts_auth_qr_expired)
+      },
       tone = if (secondsLeft > 5) PillTone.PRIMARY else PillTone.WARNING
     )
 
@@ -721,7 +738,7 @@ private fun QrLoginContent(
       ) {
         Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(4.dp))
-        Text("Refresh")
+        Text(stringResource(R.string.action_refresh))
       }
       OutlinedButton(
         onClick = onCopyLink,
@@ -732,7 +749,7 @@ private fun QrLoginContent(
       ) {
         Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(4.dp))
-        Text("Copy")
+        Text(stringResource(R.string.action_copy))
       }
     }
     OutlinedButton(
@@ -742,7 +759,7 @@ private fun QrLoginContent(
         .heightIn(min = 48.dp)
         .testTag("auth_qr_cancel_button")
     ) {
-      Text("Use Phone Number Instead")
+      Text(stringResource(R.string.accounts_auth_qr_use_phone))
     }
   }
 }
@@ -773,12 +790,12 @@ private fun PasswordEntryContent(
 
   Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
     Text(
-      "Two-step verification is enabled on this Telegram account.",
+      stringResource(R.string.accounts_auth_2fa_intro),
       style = MaterialTheme.typography.bodyMedium,
       color = ConduitThemeExtras.colors.mutedText
     )
     if (step.passwordHint.isNotBlank()) {
-      StatusPill(text = "HINT: ${step.passwordHint}", tone = PillTone.NEUTRAL)
+      StatusPill(text = stringResource(R.string.accounts_auth_2fa_hint, step.passwordHint), tone = PillTone.NEUTRAL)
     }
     OutlinedTextField(
       value = password,
@@ -786,7 +803,7 @@ private fun PasswordEntryContent(
         password = it
         passwordError = null
       },
-      label = { Text("2FA Cloud Password") },
+      label = { Text(stringResource(R.string.accounts_auth_2fa_label)) },
       leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
       trailingIcon = {
         IconButton(
@@ -795,13 +812,15 @@ private fun PasswordEntryContent(
         ) {
           Icon(
             imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-            contentDescription = if (passwordVisible) "Hide password" else "Show password"
+            contentDescription = stringResource(
+              if (passwordVisible) R.string.accounts_auth_2fa_hide_cd else R.string.accounts_auth_2fa_show_cd
+            )
           )
         }
       },
       isError = passwordError != null,
       supportingText = {
-        Text(passwordError ?: "Your cloud password is sent directly to Telegram via TDLib.")
+        Text(passwordError ?: stringResource(R.string.accounts_auth_2fa_helper))
       },
       singleLine = true,
       visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -823,7 +842,7 @@ private fun PasswordEntryContent(
         .testTag("auth_verify_password_button")
     ) {
       if (isBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-      else Text("Unlock Account")
+      else Text(stringResource(R.string.accounts_auth_2fa_unlock))
     }
   }
 }
@@ -852,8 +871,8 @@ private fun EmailAddressEntryContent(
 
   Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
     PhaseNoticeBanner(
-      badge = "EMAIL REQUIRED",
-      message = "Telegram requires linking or confirming an accessible email address to receive your login code.",
+      badge = stringResource(R.string.accounts_auth_email_badge),
+      message = stringResource(R.string.accounts_auth_email_intro),
       tone = PillTone.PRIMARY
     )
     OutlinedTextField(
@@ -862,12 +881,12 @@ private fun EmailAddressEntryContent(
         email = it
         emailError = null
       },
-      label = { Text("Email address") },
-      placeholder = { Text("name@example.com") },
+      label = { Text(stringResource(R.string.accounts_auth_email_label)) },
+      placeholder = { Text(stringResource(R.string.accounts_auth_email_placeholder)) },
       leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
       isError = emailError != null,
       supportingText = {
-        Text(emailError ?: "Leading or trailing spaces are trimmed when you submit.")
+        Text(emailError ?: stringResource(R.string.accounts_auth_email_helper))
       },
       singleLine = true,
       keyboardOptions = KeyboardOptions(
@@ -888,7 +907,7 @@ private fun EmailAddressEntryContent(
         .testTag("auth_submit_email_button")
     ) {
       if (isBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-      else Text("Send Verification Code")
+      else Text(stringResource(R.string.accounts_auth_email_send))
     }
   }
 }
@@ -929,10 +948,10 @@ private fun EmailCodeEntryContent(
   }
 
   Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-    val targetLabel = step.emailPattern.ifBlank { "your email address" }
+    val targetLabel = step.emailPattern.ifBlank { stringResource(R.string.accounts_auth_email_code_fallback) }
     PhaseNoticeBanner(
-      badge = "EMAIL CODE",
-      message = "Enter the ${step.codeLength}-digit verification code sent to $targetLabel.",
+      badge = stringResource(R.string.accounts_auth_email_code_badge),
+      message = stringResource(R.string.accounts_auth_email_code_intro, step.codeLength, targetLabel),
       tone = PillTone.PRIMARY
     )
     OutlinedTextField(
@@ -941,11 +960,11 @@ private fun EmailCodeEntryContent(
         code = input.filter { !it.isWhitespace() }.take(step.codeLength.coerceIn(6, 12))
         codeError = null
       },
-      label = { Text("Email verification code (${step.codeLength} digits)") },
+      label = { Text(stringResource(R.string.accounts_auth_email_code_label, step.codeLength)) },
       leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
       isError = codeError != null,
       supportingText = {
-        Text(codeError ?: "Digits stay visible so you can check or paste the code.")
+        Text(codeError ?: stringResource(R.string.accounts_auth_email_code_helper))
       },
       singleLine = true,
       keyboardOptions = KeyboardOptions(
@@ -966,7 +985,7 @@ private fun EmailCodeEntryContent(
         .testTag("auth_verify_email_code_button")
     ) {
       if (isBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-      else Text("Verify Email Code")
+      else Text(stringResource(R.string.accounts_auth_email_code_verify))
     }
     OutlinedButton(
       onClick = onResendCode,
@@ -976,7 +995,7 @@ private fun EmailCodeEntryContent(
         .heightIn(min = 48.dp)
         .testTag("auth_resend_email_code_button")
     ) {
-      Text("Resend Email Code")
+      Text(stringResource(R.string.accounts_auth_email_code_resend))
     }
     OutlinedButton(
       onClick = onResetEmail,
@@ -987,12 +1006,13 @@ private fun EmailCodeEntryContent(
         .testTag("auth_reset_email_button")
     ) {
       Text(
-        when {
-          !step.canResetEmail && resetLeft > 0 -> "Reset email available in ${resetLeft}s"
+        text = when {
+          !step.canResetEmail && resetLeft > 0 -> stringResource(R.string.accounts_auth_email_reset_in, resetLeft)
           step.canResetEmail && step.resetAvailableInSeconds > 0 ->
-            "Change / Reset Email (${step.resetAvailableInSeconds}s reset wait)"
-          else -> "Change / Reset Email"
-        }
+            stringResource(R.string.accounts_auth_email_reset_wait, step.resetAvailableInSeconds)
+          else -> stringResource(R.string.accounts_auth_email_reset)
+        },
+        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
       )
     }
   }

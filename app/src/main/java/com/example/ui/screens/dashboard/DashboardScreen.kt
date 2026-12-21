@@ -47,9 +47,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.domain.model.AccountAuthState
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.DownloadTaskModel
@@ -187,6 +190,50 @@ fun DashboardScreen(
         "QUEUED" -> PillTone.PRIMARY
         else -> PillTone.NEUTRAL
       }
+      val heroBadgeLabel = when (headline.badge) {
+        "ACTIVE" -> stringResource(R.string.status_active)
+        "PAUSED" -> stringResource(R.string.status_paused)
+        "QUEUED" -> stringResource(R.string.status_queued)
+        else -> stringResource(R.string.status_idle)
+      }
+      val localizedHeadline = when {
+        activeDownloads > 0 -> pluralStringResource(R.plurals.home_downloading_files, activeDownloads, activeDownloads)
+        isQueuePaused && (queuedCount + pausedCount > 0) -> stringResource(R.string.home_headline_queue_paused)
+        queuedCount > 0 -> pluralStringResource(R.plurals.home_queued_downloads, queuedCount, queuedCount)
+        pausedCount > 0 -> pluralStringResource(R.plurals.home_paused_downloads, pausedCount, pausedCount)
+        else -> stringResource(R.string.home_headline_idle)
+      }
+      val localizedBaseSupport = when {
+        activeDownloads > 0 -> {
+          val speedText = if (aggregateSpeedBps > 0L) {
+            Formatters.formatBytesPerSecond(aggregateSpeedBps)
+          } else {
+            stringResource(R.string.home_starting_ellipsis)
+          }
+          if (queuedCount > 0) {
+            "$speedText · ${pluralStringResource(R.plurals.home_queued_downloads, queuedCount, queuedCount)}"
+          } else {
+            speedText
+          }
+        }
+        isQueuePaused && (queuedCount + pausedCount > 0) -> {
+          val totalWaiting = queuedCount + pausedCount
+          pluralStringResource(R.plurals.home_waiting_downloads, totalWaiting, totalWaiting)
+        }
+        queuedCount > 0 || pausedCount > 0 -> {
+          val waiting = queuedCount + pausedCount
+          pluralStringResource(R.plurals.home_waiting_tasks, waiting, waiting)
+        }
+        else -> {
+          val totalText = if (stats.totalTransferredBytes > 0L) {
+            stringResource(R.string.home_total_suffix, Formatters.formatBytes(stats.totalTransferredBytes))
+          } else {
+            ""
+          }
+          "$completedCount ${stringResource(R.string.home_stat_completed).lowercase()}$totalText"
+        }
+      }
+
       Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -208,9 +255,9 @@ fun DashboardScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp),
               verticalAlignment = Alignment.CenterVertically
             ) {
-              StatusPill(text = headline.badge, tone = heroTone, showDot = activeDownloads > 0)
+              StatusPill(text = heroBadgeLabel, tone = heroTone, showDot = activeDownloads > 0)
               StatusPill(
-                text = network.transportLabel.uppercase(),
+                text = network.transportLabel,
                 tone = if (network.isConnected) PillTone.PRIMARY else PillTone.DANGER
               )
             }
@@ -220,7 +267,7 @@ fun DashboardScreen(
             ) {
               Icon(
                 imageVector = Icons.Filled.Refresh,
-                contentDescription = "Refresh status",
+                contentDescription = stringResource(R.string.cd_refresh),
                 tint = MaterialTheme.colorScheme.onSurface
               )
             }
@@ -228,15 +275,17 @@ fun DashboardScreen(
 
           Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-              text = headline.headline,
+              text = localizedHeadline,
               style = MaterialTheme.typography.headlineSmall,
               color = MaterialTheme.colorScheme.onSurface
             )
+            val offlineSuffix = stringResource(R.string.home_offline_suffix)
+            val meteredSuffix = stringResource(R.string.home_metered_suffix)
             Text(
               text = buildString {
-                append(headline.supportingText)
-                if (!network.isConnected) append(" · Offline")
-                else if (network.isMetered) append(" · Metered network")
+                append(localizedBaseSupport)
+                if (!network.isConnected) append(offlineSuffix)
+                else if (network.isMetered) append(meteredSuffix)
               },
               style = MaterialTheme.typography.bodyMedium,
               color = semantic.mutedText
@@ -256,14 +305,14 @@ fun DashboardScreen(
             ) {
               Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
-              Text("Open Downloads", maxLines = 1, overflow = TextOverflow.Ellipsis)
+              Text(stringResource(R.string.home_open_downloads), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             val secondaryDest = if (activeAccount == null || activeAccount.authState != AccountAuthState.AUTHORIZED) {
               ConduitDestination.ACCOUNTS
             } else {
               ConduitDestination.FILE_MANAGER
             }
-            val secondaryLabel = if (secondaryDest == ConduitDestination.ACCOUNTS) "Accounts" else "Files"
+            val secondaryLabel = stringResource(secondaryDest.labelRes)
             val secondaryIcon = if (secondaryDest == ConduitDestination.ACCOUNTS) Icons.Filled.AccountCircle else Icons.Filled.Folder
             OutlinedButton(
               onClick = { onNavigate(secondaryDest) },
@@ -284,7 +333,7 @@ fun DashboardScreen(
     if (attentionItems.isNotEmpty()) {
       item {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          SectionHeader(title = "Needs Attention")
+          SectionHeader(title = stringResource(R.string.home_needs_attention))
           TelemetryCard(modifier = Modifier.testTag("home_attention_card")) {
             attentionItems.forEachIndexed { index, item ->
               AttentionRow(
@@ -308,8 +357,12 @@ fun DashboardScreen(
       item {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           SectionHeader(
-            title = if (activeDownloads > 0) "Active Transfers" else "Up Next in Queue",
-            actionLabel = "View All",
+            title = if (activeDownloads > 0) {
+              stringResource(R.string.home_active_transfers)
+            } else {
+              stringResource(R.string.home_up_next)
+            },
+            actionLabel = stringResource(R.string.home_view_all),
             onActionClick = { onNavigate(ConduitDestination.DOWNLOADS) }
           )
           TelemetryCard(modifier = Modifier.testTag("home_active_transfers_card")) {
@@ -335,8 +388,8 @@ fun DashboardScreen(
     item {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionHeader(
-          title = "Queue & System Overview",
-          actionLabel = "Statistics",
+          title = stringResource(R.string.home_queue_overview),
+          actionLabel = stringResource(R.string.nav_statistics),
           onActionClick = { onNavigate(ConduitDestination.STATISTICS) }
         )
         TelemetryCard {
@@ -345,17 +398,17 @@ fun DashboardScreen(
             horizontalArrangement = Arrangement.SpaceBetween
           ) {
             OverviewStatColumn(
-              label = "Queued",
+              label = stringResource(R.string.home_stat_queued),
               value = "$queuedCount",
               modifier = Modifier.weight(1f)
             )
             OverviewStatColumn(
-              label = "Completed",
+              label = stringResource(R.string.home_stat_completed),
               value = "$completedCount",
               modifier = Modifier.weight(1f)
             )
             OverviewStatColumn(
-              label = "Today",
+              label = stringResource(R.string.home_stat_today),
               value = Formatters.formatBytes(stats.todayBytes),
               modifier = Modifier.weight(1f)
             )
@@ -367,11 +420,11 @@ fun DashboardScreen(
           )
 
           val accountValue = when {
-            activeAccount == null -> "Not configured"
+            activeAccount == null -> stringResource(R.string.home_account_not_configured)
             activeAccount.authState == AccountAuthState.AUTHORIZED -> {
               activeAccount.displayName?.takeIf { it.isNotBlank() } ?: activeAccount.label
             }
-            else -> "${activeAccount.label} (sign in)"
+            else -> stringResource(R.string.home_account_sign_in_short, activeAccount.label)
           }
           val accountTone = when (activeConnection) {
             TelegramConnectionState.CONNECTED -> PillTone.SUCCESS
@@ -381,9 +434,9 @@ fun DashboardScreen(
           }
           OverviewNavRow(
             icon = Icons.Filled.AccountCircle,
-            title = "Account",
+            title = stringResource(R.string.home_row_account),
             subtitle = accountValue,
-            badgeText = (activeConnection ?: TelegramConnectionState.DISCONNECTED).label.uppercase(),
+            badgeText = (activeConnection ?: TelegramConnectionState.DISCONNECTED).label,
             badgeTone = accountTone,
             onClick = { onNavigate(ConduitDestination.ACCOUNTS) }
           )
@@ -395,9 +448,18 @@ fun DashboardScreen(
 
           OverviewNavRow(
             icon = Icons.Filled.Folder,
-            title = "Storage",
-            subtitle = "${Formatters.formatBytes(storage.availableBytes)} free · ${storage.fileCount} files",
-            badgeText = if (storage.isLowSpace) "LOW" else "READY",
+            title = stringResource(R.string.home_row_storage),
+            subtitle = pluralStringResource(
+              R.plurals.home_storage_summary,
+              storage.fileCount,
+              Formatters.formatBytes(storage.availableBytes),
+              storage.fileCount
+            ),
+            badgeText = if (storage.isLowSpace) {
+              stringResource(R.string.status_low)
+            } else {
+              stringResource(R.string.status_ready)
+            },
             badgeTone = if (storage.isLowSpace) PillTone.WARNING else PillTone.NEUTRAL,
             onClick = { onNavigate(ConduitDestination.FILE_MANAGER) }
           )
@@ -411,14 +473,14 @@ fun DashboardScreen(
             tunnelState is TunnelState.Connected ->
               "${(tunnelState as TunnelState.Connected).protocol.label} · ${proxyFailoverState.verificationStatus.label}"
             !proxyFailoverState.activeProxyLabel.isNullOrBlank() -> proxyFailoverState.activeProxyLabel!!
-            tgProxies == 0 -> "Direct connection"
-            else -> "$reachableProxies / $tgProxies reachable"
+            tgProxies == 0 -> stringResource(R.string.home_direct_connection)
+            else -> stringResource(R.string.home_proxies_reachable, reachableProxies, tgProxies)
           }
           val proxyBadge = when {
-            proxyFailoverState.phase == ProxyFailoverPhase.EXHAUSTED -> "ALERT"
-            tunnelState is TunnelState.Connected -> "TUNNEL"
-            proxyFailoverState.telegramVerified -> "VERIFIED"
-            else -> "$reachableProxies/$tgProxies"
+            proxyFailoverState.phase == ProxyFailoverPhase.EXHAUSTED -> stringResource(R.string.status_alert)
+            tunnelState is TunnelState.Connected -> stringResource(R.string.status_tunnel)
+            proxyFailoverState.telegramVerified -> stringResource(R.string.status_verified)
+            else -> stringResource(R.string.home_proxy_count_badge, reachableProxies, tgProxies)
           }
           val proxyTone = when {
             proxyFailoverState.phase == ProxyFailoverPhase.EXHAUSTED -> PillTone.DANGER
@@ -427,7 +489,7 @@ fun DashboardScreen(
           }
           OverviewNavRow(
             icon = Icons.Filled.Lan,
-            title = "Proxies",
+            title = stringResource(R.string.home_row_proxies),
             subtitle = proxySubtitle,
             badgeText = proxyBadge,
             badgeTone = proxyTone,
@@ -443,15 +505,15 @@ fun DashboardScreen(
           val nextRun = schedulerState.nextRun
           val scheduleSubtitle = when {
             schedulerState.activeHoldReason != null -> schedulerState.activeHoldReason!!
-            activeScheduleNow -> "Window active now"
+            activeScheduleNow -> stringResource(R.string.home_schedule_active_now)
             nextRun != null -> "${nextRun.label} · ${ScheduleCalculator.formatApproximateEta(nextRun.triggerAtMillis, System.currentTimeMillis())}"
-            else -> "No active windows"
+            else -> stringResource(R.string.home_schedule_none)
           }
           OverviewNavRow(
             icon = Icons.Filled.Schedule,
-            title = "Scheduler",
+            title = stringResource(R.string.home_row_scheduler),
             subtitle = scheduleSubtitle,
-            badgeText = "${schedules.count { it.isEnabled }} ON",
+            badgeText = stringResource(R.string.home_schedule_enabled_badge, schedules.count { it.isEnabled }),
             badgeTone = if (activeScheduleNow) PillTone.SUCCESS else PillTone.NEUTRAL,
             onClick = { onNavigate(ConduitDestination.SCHEDULER) }
           )
@@ -474,7 +536,7 @@ fun DashboardScreen(
         ) {
           Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(6.dp))
-          Text("Logs", maxLines = 1)
+          Text(stringResource(R.string.nav_logs), maxLines = 1)
         }
         OutlinedButton(
           onClick = { onNavigate(ConduitDestination.SETTINGS) },
@@ -485,7 +547,7 @@ fun DashboardScreen(
         ) {
           Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(6.dp))
-          Text("Settings & Diagnostics", maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text(stringResource(R.string.home_settings_diagnostics), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
       }
     }
@@ -584,7 +646,7 @@ private fun HighlightTaskRow(
         modifier = Modifier.weight(1f)
       )
       Spacer(Modifier.width(8.dp))
-      StatusPill(text = task.status.label.uppercase(), tone = tone)
+      StatusPill(text = task.status.label, tone = tone)
     }
 
     if (progressState.isIndeterminate || progressState.progressFraction == null) {
@@ -622,7 +684,11 @@ private fun HighlightTaskRow(
       if (task.status == DownloadStatus.ACTIVE && speedBps > 0L) {
         Spacer(Modifier.width(8.dp))
         Text(
-          text = "${Formatters.formatBytesPerSecond(speedBps)} · ETA ${Formatters.formatEta(metrics?.etaSeconds)}",
+          text = stringResource(
+            R.string.home_eta_format,
+            Formatters.formatBytesPerSecond(speedBps),
+            Formatters.formatEta(metrics?.etaSeconds)
+          ),
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.primary
         )
@@ -645,7 +711,7 @@ private fun OverviewStatColumn(
     )
     Text(
       text = value,
-      style = MaterialTheme.typography.titleMedium,
+      style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
       color = MaterialTheme.colorScheme.onSurface,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis

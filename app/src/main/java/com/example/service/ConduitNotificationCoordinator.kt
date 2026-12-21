@@ -1,6 +1,7 @@
 package com.example.service
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -12,6 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
+import com.example.R
 import com.example.domain.contracts.StorageAccessState
 import com.example.domain.contracts.StorageErrorKind
 import com.example.domain.model.AppSettings
@@ -53,6 +55,7 @@ class AndroidNotificationDispatcher(private val context: Context) : Notification
     ensureChannels(context)
   }
 
+  @SuppressLint("MissingPermission")
   override fun dispatch(payload: ConduitNotificationPayload): Boolean {
     if (!hasNotificationPermission(context)) return false
     ensureChannels(context)
@@ -73,13 +76,13 @@ class AndroidNotificationDispatcher(private val context: Context) : Notification
     )
 
     val iconRes = when (payload.eventType) {
-      NotificationEventType.DOWNLOAD_STARTED -> android.R.drawable.stat_sys_download
+      NotificationEventType.DOWNLOAD_STARTED -> R.drawable.ic_stat_conduit_download
       NotificationEventType.DOWNLOAD_COMPLETED,
-      NotificationEventType.QUEUE_COMPLETED -> android.R.drawable.stat_sys_download_done
+      NotificationEventType.QUEUE_COMPLETED -> R.drawable.ic_stat_conduit_done
       NotificationEventType.DOWNLOAD_FAILED,
-      NotificationEventType.PROXY_DISCONNECTED -> android.R.drawable.stat_notify_error
-      NotificationEventType.PROXY_SWITCHED -> android.R.drawable.stat_notify_sync
-      NotificationEventType.SCHEDULED_DOWNLOAD_STARTED -> android.R.drawable.ic_lock_idle_alarm
+      NotificationEventType.PROXY_DISCONNECTED -> R.drawable.ic_stat_conduit_alert
+      NotificationEventType.PROXY_SWITCHED -> R.drawable.ic_stat_conduit_sync
+      NotificationEventType.SCHEDULED_DOWNLOAD_STARTED -> R.drawable.ic_stat_conduit_schedule
     }
 
     val notification = NotificationCompat.Builder(context, payload.eventType.channelId)
@@ -105,6 +108,7 @@ class AndroidNotificationDispatcher(private val context: Context) : Notification
     }.getOrDefault(false)
   }
 
+  @SuppressLint("MissingPermission")
   override fun dispatchStorageAlert(title: String, body: String, token: String): Boolean {
     if (!hasNotificationPermission(context)) return false
     ensureChannels(context)
@@ -121,7 +125,7 @@ class AndroidNotificationDispatcher(private val context: Context) : Notification
     )
 
     val notification = NotificationCompat.Builder(context, CHANNEL_STORAGE_ALERTS)
-      .setSmallIcon(android.R.drawable.stat_notify_error)
+      .setSmallIcon(R.drawable.ic_stat_conduit_alert)
       .setContentTitle(title)
       .setContentText(body)
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -215,31 +219,31 @@ class AndroidNotificationDispatcher(private val context: Context) : Notification
       val channels = listOf(
         NotificationChannel(
           CHANNEL_DOWNLOAD_EVENTS,
-          "Download Events",
+          context.getString(R.string.notif_channel_events_downloads_name),
           NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-          description = "Alerts when downloads start, finish, fail, or complete the queue."
+          description = context.getString(R.string.notif_channel_downloads_alert_desc)
         },
         NotificationChannel(
           CHANNEL_PROXY_EVENTS,
-          "Proxy Alerts",
+          context.getString(R.string.notif_channel_events_proxy_name),
           NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-          description = "Alerts when the active proxy disconnects or fails over to a backup."
+          description = context.getString(R.string.notif_channel_proxy_alert_desc)
         },
         NotificationChannel(
           CHANNEL_SCHEDULER_EVENTS,
-          "Scheduler Alerts",
+          context.getString(R.string.notif_channel_events_scheduler_name),
           NotificationManager.IMPORTANCE_LOW
         ).apply {
-          description = "Alerts when a scheduled download window starts queued transfers."
+          description = context.getString(R.string.notif_channel_scheduler_alert_desc)
         },
         NotificationChannel(
           CHANNEL_STORAGE_ALERTS,
-          "Storage Recovery Alerts",
+          context.getString(R.string.notif_channel_events_storage_name),
           NotificationManager.IMPORTANCE_HIGH
         ).apply {
-          description = "Persistent alerts when downloads stop due to revoked or unavailable storage."
+          description = context.getString(R.string.notif_channel_storage_alert_desc)
         }
       )
       channels.forEach { manager.createNotificationChannel(it) }
@@ -256,7 +260,8 @@ class ConduitNotificationCoordinator(
   private val dispatcher: NotificationDispatcher,
   private val logger: ConduitLogger? = null,
   private val nowMillisProvider: () -> Long = { System.currentTimeMillis() },
-  private val throttleMillis: Long = 10_000L
+  private val throttleMillis: Long = 10_000L,
+  private val context: Context? = null
 ) {
   private val lastSentAt = ConcurrentHashMap<String, Long>()
 
@@ -264,7 +269,7 @@ class ConduitNotificationCoordinator(
     emit(
       NotificationEventType.DOWNLOAD_STARTED,
       id = (4100 + (taskId % 400).toInt()),
-      title = "Download started",
+      title = context?.getString(R.string.notif_download_started) ?: "Download started",
       body = LogRedactor.redact(fileName),
       dedupeKey = "dl_start_$taskId",
       taskId = taskId
@@ -274,7 +279,7 @@ class ConduitNotificationCoordinator(
     emit(
       NotificationEventType.DOWNLOAD_COMPLETED,
       id = (4500 + (taskId % 400).toInt()),
-      title = "Download completed",
+      title = context?.getString(R.string.notif_download_completed) ?: "Download completed",
       body = "${LogRedactor.redact(fileName)} (${Formatters.formatBytes(totalBytes)})",
       dedupeKey = "dl_done_$taskId",
       taskId = taskId
@@ -284,77 +289,124 @@ class ConduitNotificationCoordinator(
     emit(
       NotificationEventType.DOWNLOAD_FAILED,
       id = (4900 + (taskId % 400).toInt()),
-      title = "Download failed",
+      title = context?.getString(R.string.notif_download_failed) ?: "Download failed",
       body = "${LogRedactor.redact(fileName)}: ${LogRedactor.redact(reason).take(140)}",
       dedupeKey = "dl_fail_$taskId",
       taskId = taskId
     )
 
-  fun notifyQueueCompleted(completedCount: Int): Boolean =
-    emit(
+  fun notifyQueueCompleted(completedCount: Int): Boolean {
+    val title = context?.getString(R.string.notif_queue_completed_title) ?: "Queue completed"
+    val body = if (completedCount > 0) {
+      context?.resources?.getQuantityString(
+        R.plurals.notif_queue_completed_body,
+        completedCount,
+        completedCount
+      ) ?: "All queued transfers finished ($completedCount completed)."
+    } else {
+      context?.getString(R.string.notif_queue_completed_idle) ?: "All queued transfers are complete."
+    }
+    return emit(
       NotificationEventType.QUEUE_COMPLETED,
       id = 5401,
-      title = "Queue completed",
-      body = if (completedCount > 0) {
-        "All queued transfers finished ($completedCount completed)."
-      } else {
-        "All queued transfers are complete."
-      },
+      title = title,
+      body = body,
       dedupeKey = "queue_done"
     )
+  }
 
-  fun notifyProxyDisconnected(proxyLabel: String, reason: String): Boolean =
-    emit(
+  fun notifyProxyDisconnected(proxyLabel: String, reason: String): Boolean {
+    val cleanLabel = LogRedactor.redact(proxyLabel)
+    val cleanReason = LogRedactor.redact(reason).take(120)
+    return emit(
       NotificationEventType.PROXY_DISCONNECTED,
       id = 5501,
-      title = "Proxy disconnected",
-      body = "${LogRedactor.redact(proxyLabel)} lost connection: ${LogRedactor.redact(reason).take(120)}",
+      title = context?.getString(R.string.notif_proxy_disconnected) ?: "Proxy disconnected",
+      body = context?.getString(R.string.notif_proxy_disconnected_body, cleanLabel, cleanReason)
+        ?: "$cleanLabel lost connection: $cleanReason",
       dedupeKey = "proxy_disc_$proxyLabel"
     )
+  }
 
-  fun notifyProxySwitched(fromLabel: String?, toLabel: String, reason: String): Boolean =
-    emit(
+  fun notifyProxySwitched(fromLabel: String?, toLabel: String, reason: String): Boolean {
+    val cleanTo = LogRedactor.redact(toLabel)
+    val cleanReason = LogRedactor.redact(reason).take(80)
+    val body = if (!fromLabel.isNullOrBlank()) {
+      val cleanFrom = LogRedactor.redact(fromLabel)
+      context?.getString(R.string.notif_proxy_switched_body, cleanFrom, cleanTo, cleanReason)
+        ?: "Switched from $cleanFrom to $cleanTo ($cleanReason)."
+    } else {
+      context?.getString(R.string.notif_proxy_connected_body, cleanTo, cleanReason)
+        ?: "Connected via $cleanTo ($cleanReason)."
+    }
+    return emit(
       NotificationEventType.PROXY_SWITCHED,
       id = 5502,
-      title = "Proxy switched",
-      body = if (!fromLabel.isNullOrBlank()) {
-        "Switched from ${LogRedactor.redact(fromLabel)} to ${LogRedactor.redact(toLabel)} (${LogRedactor.redact(reason).take(80)})."
-      } else {
-        "Connected via ${LogRedactor.redact(toLabel)} (${LogRedactor.redact(reason).take(80)})."
-      },
+      title = context?.getString(R.string.notif_proxy_switched) ?: "Proxy switched",
+      body = body,
       dedupeKey = "proxy_switch_$toLabel"
     )
+  }
 
-  fun notifyScheduledDownloadStarted(scheduleLabel: String, pendingCount: Int): Boolean =
-    emit(
+  fun notifyScheduledDownloadStarted(scheduleLabel: String, pendingCount: Int): Boolean {
+    val cleanLabel = LogRedactor.redact(scheduleLabel)
+    val body = if (pendingCount > 0) {
+      context?.resources?.getQuantityString(
+        R.plurals.notif_scheduled_started_body,
+        pendingCount,
+        cleanLabel,
+        pendingCount
+      ) ?: if (pendingCount == 1) {
+        "$cleanLabel started 1 queued download."
+      } else {
+        "$cleanLabel started $pendingCount queued downloads."
+      }
+    } else {
+      context?.getString(R.string.notif_scheduled_window_active, cleanLabel)
+        ?: "$cleanLabel window is active."
+    }
+    return emit(
       NotificationEventType.SCHEDULED_DOWNLOAD_STARTED,
       id = 5601,
-      title = "Scheduled download started",
-      body = if (pendingCount > 0) {
-        "${LogRedactor.redact(scheduleLabel)} started $pendingCount queued download(s)."
-      } else {
-        "${LogRedactor.redact(scheduleLabel)} window is active."
-      },
+      title = context?.getString(R.string.notif_scheduled_started_title) ?: "Scheduled download started",
+      body = body,
       dedupeKey = "sched_start_$scheduleLabel"
     )
+  }
 
   fun notifyStorageAccessLost(state: StorageAccessState, hadActiveDownloads: Boolean): Boolean {
     val (title, body) = when (state) {
       is StorageAccessState.Ready -> return false
       is StorageAccessState.PermissionRequired -> {
-        val label = if (state.requiresAllFilesSettings) "All Files Access" else "Storage write permission"
-        val heading = if (hadActiveDownloads) "Downloads paused — $label needed" else "$label required"
-        heading to "Tap to restore access for Download/ConduitDM. Cached data is kept and eligible tasks resume once ready."
+        val label = if (state.requiresAllFilesSettings) {
+          context?.getString(R.string.notif_storage_perm_all_files) ?: "All Files Access"
+        } else {
+          context?.getString(R.string.notif_storage_perm_legacy) ?: "Storage write permission"
+        }
+        val heading = if (hadActiveDownloads) {
+          context?.getString(R.string.notif_storage_heading_active, label) ?: "Downloads paused — $label needed"
+        } else {
+          context?.getString(R.string.notif_storage_heading_idle, label) ?: "$label required"
+        }
+        val permBody = context?.getString(R.string.notif_storage_body_perm)
+          ?: "Tap to restore access for Download/ConduitDM. Cached data is kept and eligible tasks resume once ready."
+        heading to permBody
       }
       is StorageAccessState.Error -> {
         val heading = when (state.errorKind) {
-          StorageErrorKind.VOLUME_UNAVAILABLE -> "Downloads paused — storage unavailable"
-          StorageErrorKind.DIRECTORY_ACCESS_FAILED -> "Downloads paused — folder inaccessible"
-          StorageErrorKind.WRITE_PROBE_FAILED -> "Downloads paused — write test failed"
-          StorageErrorKind.UNKNOWN -> "Downloads paused — storage error"
+          StorageErrorKind.VOLUME_UNAVAILABLE ->
+            context?.getString(R.string.notif_storage_heading_unavailable) ?: "Downloads paused — storage unavailable"
+          StorageErrorKind.DIRECTORY_ACCESS_FAILED ->
+            context?.getString(R.string.notif_storage_heading_folder) ?: "Downloads paused — folder inaccessible"
+          StorageErrorKind.WRITE_PROBE_FAILED ->
+            context?.getString(R.string.notif_storage_heading_write) ?: "Downloads paused — write test failed"
+          StorageErrorKind.UNKNOWN ->
+            context?.getString(R.string.notif_storage_heading_error) ?: "Downloads paused — storage error"
         }
         val cleanReason = LogRedactor.redact(state.message).take(140)
-        heading to "$cleanReason Tap to check Storage Access."
+        val errBody = context?.getString(R.string.notif_storage_body_error, cleanReason)
+          ?: "$cleanReason Tap to check Storage Access."
+        heading to errBody
       }
     }
 

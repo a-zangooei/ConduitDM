@@ -63,11 +63,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.domain.model.ParsedProxyConfig
 import com.example.domain.model.ProxyCategory
 import com.example.domain.model.ProxyFailoverPhase
@@ -100,6 +104,7 @@ fun ProxiesScreen(
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
+  val resources = LocalResources.current
   val clipboard = LocalClipboardManager.current
   val scope = rememberCoroutineScope()
 
@@ -113,9 +118,13 @@ fun ProxiesScreen(
   val subLoading by viewModel.subscriptionLoading.collectAsStateWithLifecycle()
   val subError by viewModel.subscriptionError.collectAsStateWithLifecycle()
 
+  val allGroupFilter = stringResource(R.string.proxies_group_all)
+  val defaultGroupName = stringResource(R.string.proxies_group_default)
+  val importedGroupName = stringResource(R.string.proxies_group_imported)
+
   var activeTab by remember { mutableIntStateOf(0) }
   var searchQuery by remember { mutableStateOf("") }
-  var selectedGroup by remember { mutableStateOf("All") }
+  var selectedGroup by remember { mutableStateOf(allGroupFilter) }
 
   var showAddEditDialog by remember { mutableStateOf(false) }
   var editingProxy by remember { mutableStateOf<ProxyProfileModel?>(null) }
@@ -126,7 +135,7 @@ fun ProxiesScreen(
   var exportTarget by remember { mutableStateOf<ProxyProfileModel?>(null) }
   var pendingDelete by remember { mutableStateOf<ProxyProfileModel?>(null) }
   var pendingTunnelProfile by remember { mutableStateOf<ProxyProfileModel?>(null) }
-  var pendingImportGroup by remember { mutableStateOf("Imported") }
+  var pendingImportGroup by remember { mutableStateOf(importedGroupName) }
 
   val vpnConsentLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.StartActivityForResult()
@@ -135,11 +144,11 @@ fun ProxiesScreen(
     pendingTunnelProfile = null
     if (result.resultCode == Activity.RESULT_OK && target != null) {
       viewModel.startTunnel(target) { startRes ->
-        startRes.onSuccess { onMessage("Starting ${target.label}…") }
-          .onFailure { err -> onMessage(err.message ?: "Tunnel start failed") }
+        startRes.onSuccess { onMessage(resources.getString(R.string.proxies_starting_tunnel, target.label)) }
+          .onFailure { err -> onMessage(err.message ?: resources.getString(R.string.proxies_msg_tunnel_failed)) }
       }
     } else if (target != null) {
-      onMessage("VPN permission declined")
+      onMessage(resources.getString(R.string.proxies_msg_vpn_declined))
     }
   }
 
@@ -152,7 +161,7 @@ fun ProxiesScreen(
           showImportDialog = false
           onMessage(msg)
         }.onFailure { err ->
-          onMessage(err.message ?: "Could not decode QR code")
+          onMessage(err.message ?: resources.getString(R.string.proxies_msg_qr_failed))
         }
       }
     }
@@ -169,14 +178,14 @@ fun ProxiesScreen(
           }.getOrDefault("")
         }
         if (text.isBlank()) {
-          onMessage("Selected file was empty or unreadable")
+          onMessage(resources.getString(R.string.proxies_msg_file_empty))
         } else {
           viewModel.importFromRaw(text, ProxySourceType.FILE_IMPORT, pendingImportGroup) { res ->
             res.onSuccess { msg ->
               showImportDialog = false
               onMessage(msg)
             }.onFailure { err ->
-              onMessage(err.message ?: "Invalid configuration file")
+              onMessage(err.message ?: resources.getString(R.string.proxies_msg_config_invalid))
             }
           }
         }
@@ -186,13 +195,13 @@ fun ProxiesScreen(
 
   val category = if (activeTab == 0) ProxyCategory.TELEGRAM_PROXY else ProxyCategory.TUNNEL
   val categoryProxies = remember(allProxies, category) { allProxies.filter { it.category == category } }
-  val availableGroups = remember(categoryProxies) {
-    listOf("All") + categoryProxies.map { it.groupName.ifBlank { "Default" } }.distinct().sorted()
+  val availableGroups = remember(categoryProxies, allGroupFilter, defaultGroupName) {
+    listOf(allGroupFilter) + categoryProxies.map { it.groupName.ifBlank { defaultGroupName } }.distinct().sorted()
   }
-  val filtered = remember(categoryProxies, selectedGroup, searchQuery) {
+  val filtered = remember(categoryProxies, selectedGroup, searchQuery, allGroupFilter) {
     val q = searchQuery.trim().lowercase()
     categoryProxies.filter { p ->
-      val groupOk = selectedGroup == "All" || p.groupName.equals(selectedGroup, ignoreCase = true)
+      val groupOk = selectedGroup == allGroupFilter || p.groupName.equals(selectedGroup, ignoreCase = true)
       val searchOk = q.isEmpty() ||
         p.label.lowercase().contains(q) ||
         p.host.lowercase().contains(q) ||
@@ -209,8 +218,8 @@ fun ProxiesScreen(
       vpnConsentLauncher.launch(consent)
     } else {
       viewModel.startTunnel(profile) { res ->
-        res.onSuccess { onMessage("Starting ${profile.label}…") }
-          .onFailure { err -> onMessage(err.message ?: "Tunnel start failed") }
+        res.onSuccess { onMessage(resources.getString(R.string.proxies_starting_tunnel, profile.label)) }
+          .onFailure { err -> onMessage(err.message ?: resources.getString(R.string.proxies_msg_tunnel_failed)) }
       }
     }
   }
@@ -226,7 +235,7 @@ fun ProxiesScreen(
         },
         modifier = Modifier.testTag("proxies_add_fab")
       ) {
-        Icon(Icons.Filled.Add, contentDescription = "Add proxy profile")
+        Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.proxies_cd_add))
       }
     }
   ) { innerPadding ->
@@ -234,14 +243,14 @@ fun ProxiesScreen(
       PrimaryTabRow(selectedTabIndex = activeTab) {
         Tab(
           selected = activeTab == 0,
-          onClick = { activeTab = 0; selectedGroup = "All" },
-          text = { Text("Telegram Proxies") },
+          onClick = { activeTab = 0; selectedGroup = allGroupFilter },
+          text = { Text(stringResource(R.string.proxies_tab_telegram)) },
           modifier = Modifier.testTag("proxies_tab_telegram")
         )
         Tab(
           selected = activeTab == 1,
-          onClick = { activeTab = 1; selectedGroup = "All" },
-          text = { Text("Tunnels") },
+          onClick = { activeTab = 1; selectedGroup = allGroupFilter },
+          text = { Text(stringResource(R.string.proxies_tab_tunnels)) },
           modifier = Modifier.testTag("proxies_tab_tunnels")
         )
       }
@@ -261,7 +270,7 @@ fun ProxiesScreen(
             onRotateNow = {
               viewModel.rotateNow { res ->
                 res.onSuccess { onMessage(it) }
-                  .onFailure { err -> onMessage(err.message ?: "Rotation failed") }
+                  .onFailure { err -> onMessage(err.message ?: resources.getString(R.string.proxies_msg_rotation_failed)) }
               }
             },
             onSelectStrategy = viewModel::updateSelectionStrategy,
@@ -282,7 +291,7 @@ fun ProxiesScreen(
               ipv6Enabled = settings.tunnelIpv6Enabled,
               dnsSummary = listOf(settings.tunnelPrimaryDns, settings.tunnelFallbackDns)
                 .filter { it.isNotBlank() }.joinToString(", "),
-              onStop = { viewModel.stopTunnel { onMessage("Tunnel stopped") } },
+              onStop = { viewModel.stopTunnel { onMessage(resources.getString(R.string.proxies_msg_tunnel_stopped)) } },
               onOpenDns = { showDnsDialog = true }
             )
           }
@@ -300,20 +309,20 @@ fun ProxiesScreen(
             ) {
               Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
-              Text("Import", maxLines = 1)
+              Text(stringResource(R.string.action_import), maxLines = 1)
             }
             if (category == ProxyCategory.TELEGRAM_PROXY) {
               OutlinedButton(
                 onClick = {
                   viewModel.testAllTelegramProxies()
-                  onMessage("Running two-stage health probes…")
+                  onMessage(resources.getString(R.string.proxies_msg_checking_all))
                 },
                 enabled = categoryProxies.isNotEmpty(),
                 modifier = Modifier.weight(1f).testTag("proxies_test_all_button")
               ) {
                 Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Test All", maxLines = 1)
+                Text(stringResource(R.string.proxies_test_all), maxLines = 1)
               }
             } else {
               OutlinedButton(
@@ -322,7 +331,7 @@ fun ProxiesScreen(
               ) {
                 Icon(Icons.Filled.Dns, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("DNS & IPv6", maxLines = 1)
+                Text(stringResource(R.string.proxies_dns_ipv6), maxLines = 1)
               }
             }
           }
@@ -334,7 +343,7 @@ fun ProxiesScreen(
             OutlinedTextField(
               value = searchQuery,
               onValueChange = { searchQuery = it },
-              placeholder = { Text("Search name, host, protocol, or group") },
+              placeholder = { Text(stringResource(R.string.proxies_search_placeholder)) },
               leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
               singleLine = true,
               modifier = Modifier.fillMaxWidth().testTag("proxies_search_input")
@@ -360,14 +369,17 @@ fun ProxiesScreen(
             EmptyStatePanel(
               icon = if (category == ProxyCategory.TELEGRAM_PROXY) Icons.Filled.Lan else Icons.Filled.VpnLock,
               title = if (categoryProxies.isEmpty()) {
-                if (category == ProxyCategory.TELEGRAM_PROXY) "No Telegram proxies yet" else "No tunnel profiles yet"
-              } else "No matching profiles",
-              description = if (category == ProxyCategory.TELEGRAM_PROXY) {
-                "Add or import MTProto, SOCKS5, HTTP, or HTTPS endpoints to verify connectivity directly against Telegram."
+                if (category == ProxyCategory.TELEGRAM_PROXY) stringResource(R.string.proxies_empty_tg_title)
+                else stringResource(R.string.proxies_empty_tunnel_title)
               } else {
-                "Add or import VLESS, VMess, Shadowsocks, Trojan, Hysteria2, TUIC, or WireGuard profiles to run inside Conduit DM's embedded libbox tunnel."
+                stringResource(R.string.proxies_empty_filtered_title)
               },
-              actionLabel = "Add Manually",
+              description = if (category == ProxyCategory.TELEGRAM_PROXY) {
+                stringResource(R.string.proxies_empty_tg_desc)
+              } else {
+                stringResource(R.string.proxies_empty_tunnel_desc)
+              },
+              actionLabel = stringResource(R.string.proxies_add_manual),
               onAction = {
                 editingProxy = null
                 editingConfig = null
@@ -392,7 +404,7 @@ fun ProxiesScreen(
               onTest = { viewModel.testProxy(proxy) },
               onToggle = { enabled -> viewModel.toggleEnabled(proxy, enabled, onMessage) },
               onStartTunnel = { requestTunnelStart(proxy) },
-              onStopTunnel = { viewModel.stopTunnel { onMessage("Tunnel stopped") } },
+              onStopTunnel = { viewModel.stopTunnel { onMessage(resources.getString(R.string.proxies_msg_tunnel_stopped)) } },
               onEdit = {
                 editingProxy = proxy
                 editingConfig = viewModel.decodeProfileForEdit(proxy)
@@ -428,9 +440,13 @@ fun ProxiesScreen(
             showAddEditDialog = false
             editingProxy = null
             editingConfig = null
-            onMessage(if (id > 0L) "Profile updated" else "Profile saved securely")
+            onMessage(
+              resources.getString(
+                if (id > 0L) R.string.proxies_msg_profile_updated else R.string.proxies_msg_profile_saved
+              )
+            )
           }.onFailure { err ->
-            onMessage(err.message ?: "Invalid configuration")
+            onMessage(err.message ?: resources.getString(R.string.proxies_msg_profile_invalid))
           }
         }
       }
@@ -448,11 +464,11 @@ fun ProxiesScreen(
       },
       onReadClipboard = { clipboard.getText()?.text.orEmpty() },
       onPickQrImage = { grp ->
-        pendingImportGroup = grp.ifBlank { "Imported" }
+        pendingImportGroup = grp.ifBlank { importedGroupName }
         qrPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
       },
       onPickConfigFile = { grp ->
-        pendingImportGroup = grp.ifBlank { "Imported" }
+        pendingImportGroup = grp.ifBlank { importedGroupName }
         configFilePicker.launch(arrayOf("application/json", "text/plain", "*/*"))
       },
       onImportRaw = { raw, src, grp ->
@@ -461,7 +477,7 @@ fun ProxiesScreen(
             showImportDialog = false
             onMessage(msg)
           }.onFailure { err ->
-            onMessage(err.message ?: "Could not import configuration")
+            onMessage(err.message ?: resources.getString(R.string.proxies_msg_import_failed))
           }
         }
       },
@@ -473,7 +489,7 @@ fun ProxiesScreen(
             showImportDialog = false
             onMessage(msg)
           }.onFailure { err ->
-            onMessage(err.message ?: "Could not import selected profiles")
+            onMessage(err.message ?: resources.getString(R.string.proxies_msg_sub_import_failed))
           }
         }
       }
@@ -487,7 +503,7 @@ fun ProxiesScreen(
       onCopy = { text ->
         clipboard.setText(AnnotatedString(text))
         exportTarget = null
-        onMessage("Copied to clipboard")
+        onMessage(resources.getString(R.string.proxies_msg_copied))
       },
       onDismiss = { exportTarget = null }
     )
@@ -501,9 +517,9 @@ fun ProxiesScreen(
         viewModel.saveTunnelNetworkSettings(ipv6, primary, fallback, mtu) { res ->
           res.onSuccess {
             showDnsDialog = false
-            onMessage("Tunnel DNS & IPv6 settings saved")
+            onMessage(resources.getString(R.string.proxies_msg_dns_saved))
           }.onFailure { err ->
-            onMessage(err.message ?: "Invalid DNS settings")
+            onMessage(err.message ?: resources.getString(R.string.proxies_msg_dns_invalid))
           }
         }
       }
@@ -512,13 +528,13 @@ fun ProxiesScreen(
 
   pendingDelete?.let { proxy ->
     ConfirmActionDialog(
-      title = "Delete profile?",
-      message = "Remove '${proxy.label}' (${proxy.host}:${proxy.port}) and stop it if active?",
-      confirmLabel = "Delete",
+      title = stringResource(R.string.proxies_delete_title),
+      message = stringResource(R.string.proxies_delete_message, proxy.label, proxy.host, proxy.port),
+      confirmLabel = stringResource(R.string.action_delete),
       onConfirm = {
         viewModel.deleteProxy(proxy)
         pendingDelete = null
-        onMessage("Profile deleted")
+        onMessage(resources.getString(R.string.proxies_msg_profile_deleted))
       },
       onDismiss = { pendingDelete = null }
     )
@@ -531,7 +547,7 @@ fun ProxiesScreen(
       events = events,
       onClearHistory = {
         viewModel.clearHealthHistory(target.id)
-        onMessage("Cleared history for '${target.label}'")
+        onMessage(resources.getString(R.string.proxies_msg_history_cleared, target.label))
       },
       onDismiss = { historyTarget = null }
     )
@@ -569,7 +585,7 @@ private fun IntelligentFailoverBanner(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.weight(1f)
       ) {
-        StatusPill(text = failoverState.phase.label.uppercase(), tone = tone, showDot = true)
+        StatusPill(text = failoverState.phase.label, tone = tone, showDot = true)
         if (failoverState.activeProxyId != null) {
           val verifyTone = when {
             failoverState.telegramVerified -> PillTone.SUCCESS
@@ -580,10 +596,10 @@ private fun IntelligentFailoverBanner(
           }
           val verifyText = when {
             failoverState.activeCategory == ProxyCategory.TUNNEL ->
-              failoverState.verificationStatus.label.uppercase()
-            failoverState.telegramVerified -> "TG OK"
-            failoverState.reachabilityOk -> "PROXY ONLY"
-            else -> "UNVERIFIED"
+              failoverState.verificationStatus.label
+            failoverState.telegramVerified -> stringResource(R.string.status_telegram_verified)
+            failoverState.reachabilityOk -> stringResource(R.string.status_proxy_reachable)
+            else -> stringResource(R.string.status_not_checked)
           }
           StatusPill(
             text = verifyText,
@@ -598,27 +614,39 @@ private fun IntelligentFailoverBanner(
       ) {
         Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(4.dp))
-        Text("Rotate", maxLines = 1)
+        Text(stringResource(R.string.action_rotate), maxLines = 1)
       }
     }
     Spacer(modifier = Modifier.height(6.dp))
+    val switchSuffix = if (failoverState.rotationCount > 0) {
+      " · " + pluralStringResource(
+        R.plurals.proxies_rotation_switches,
+        failoverState.rotationCount,
+        failoverState.rotationCount
+      )
+    } else ""
+    val latencySuffix = failoverState.smoothedLatencyMs?.let {
+      stringResource(R.string.proxies_avg_latency_suffix, it)
+    }.orEmpty()
     val routeLine = if (failoverState.activeProxyLabel != null) {
-      buildString {
-        append("Active: ${failoverState.activeProxyLabel}")
-        failoverState.smoothedLatencyMs?.let { append(" · avg ${it} ms") }
-        if (failoverState.rotationCount > 0) append(" · ${failoverState.rotationCount} switch(es)")
-      }
+      stringResource(R.string.proxies_active_route_line, failoverState.activeProxyLabel) +
+        latencySuffix +
+        switchSuffix
     } else {
-      "Direct mode · Enable multiple proxies for automatic failover and health monitoring."
+      stringResource(R.string.proxies_direct_mode)
     }
-    Text(routeLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+    Text(
+      text = routeLine,
+      style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+      color = MaterialTheme.colorScheme.onSurface
+    )
     if (!failoverState.lastError.isNullOrBlank()) {
       Spacer(modifier = Modifier.height(2.dp))
       Text(failoverState.lastError, style = MaterialTheme.typography.labelSmall, color = semantic.danger)
     } else if (!failoverState.lastRotationReason.isNullOrBlank()) {
       Spacer(modifier = Modifier.height(2.dp))
       Text(
-        "Last switch: ${failoverState.lastRotationReason}",
+        text = stringResource(R.string.proxies_last_switch, failoverState.lastRotationReason),
         style = MaterialTheme.typography.labelSmall,
         color = semantic.mutedText
       )
@@ -629,7 +657,14 @@ private fun IntelligentFailoverBanner(
         FilterChip(
           selected = autoFailoverEnabled,
           onClick = { onToggleAutoFailover(!autoFailoverEnabled) },
-          label = { Text(if (autoFailoverEnabled) "Auto-Failover On" else "Auto-Failover Off") },
+          label = {
+            Text(
+              stringResource(
+                if (autoFailoverEnabled) R.string.proxies_autofailover_on
+                else R.string.proxies_autofailover_off
+              )
+            )
+          },
           modifier = Modifier.testTag("proxies_autofailover_chip")
         )
       }
@@ -664,37 +699,42 @@ private fun TunnelLiveBanner(
     ) {
       val (badge, tone) = when (tunnelState) {
         is TunnelState.Connected -> when (verificationStatus) {
-          TunnelVerificationStatus.VERIFIED -> "TUNNEL · TG VERIFIED" to PillTone.SUCCESS
-          TunnelVerificationStatus.TUNNEL_CONNECTED_VERIFYING -> "TUNNEL · VERIFYING TG…" to PillTone.WARNING
-          TunnelVerificationStatus.TELEGRAM_UNREACHABLE -> "TUNNEL · TG UNREACHABLE" to PillTone.DANGER
-          TunnelVerificationStatus.TIMED_OUT -> "TUNNEL · TG TIMED OUT" to PillTone.DANGER
-          TunnelVerificationStatus.FAILED -> "TUNNEL · VERIFY FAILED" to PillTone.DANGER
-          else -> "TUNNEL CONNECTED" to PillTone.WARNING
+          TunnelVerificationStatus.VERIFIED -> stringResource(R.string.status_tunnel_telegram_verified) to PillTone.SUCCESS
+          TunnelVerificationStatus.TUNNEL_CONNECTED_VERIFYING -> stringResource(R.string.status_tunnel_checking_telegram) to PillTone.WARNING
+          TunnelVerificationStatus.TELEGRAM_UNREACHABLE -> stringResource(R.string.status_tunnel_telegram_unreachable) to PillTone.DANGER
+          TunnelVerificationStatus.TIMED_OUT -> stringResource(R.string.status_tunnel_timed_out) to PillTone.DANGER
+          TunnelVerificationStatus.FAILED -> stringResource(R.string.status_tunnel_check_failed) to PillTone.DANGER
+          else -> stringResource(R.string.status_tunnel_connected) to PillTone.WARNING
         }
-        is TunnelState.Starting -> "STARTING TUNNEL…" to PillTone.PRIMARY
-        is TunnelState.Stopping -> "STOPPING…" to PillTone.WARNING
-        is TunnelState.PreparingPermission -> "VPN CONSENT" to PillTone.WARNING
-        is TunnelState.Error -> "TUNNEL ERROR" to PillTone.DANGER
+        is TunnelState.Starting -> stringResource(R.string.status_tunnel_starting) to PillTone.PRIMARY
+        is TunnelState.Stopping -> stringResource(R.string.status_tunnel_stopping) to PillTone.WARNING
+        is TunnelState.PreparingPermission -> stringResource(R.string.status_tunnel_vpn_permission) to PillTone.WARNING
+        is TunnelState.Error -> stringResource(R.string.status_tunnel_error) to PillTone.DANGER
         TunnelState.Stopped -> when (verificationStatus) {
-          TunnelVerificationStatus.TELEGRAM_UNREACHABLE -> "TG UNREACHABLE" to PillTone.DANGER
-          TunnelVerificationStatus.TIMED_OUT -> "VERIFY TIMED OUT" to PillTone.DANGER
-          TunnelVerificationStatus.FAILED -> "VERIFY FAILED" to PillTone.DANGER
-          else -> "TUNNEL STOPPED" to PillTone.NEUTRAL
+          TunnelVerificationStatus.TELEGRAM_UNREACHABLE -> TunnelVerificationStatus.TELEGRAM_UNREACHABLE.label to PillTone.DANGER
+          TunnelVerificationStatus.TIMED_OUT -> TunnelVerificationStatus.TIMED_OUT.label to PillTone.DANGER
+          TunnelVerificationStatus.FAILED -> TunnelVerificationStatus.FAILED.label to PillTone.DANGER
+          else -> stringResource(R.string.status_tunnel_stopped) to PillTone.NEUTRAL
         }
       }
       StatusPill(text = badge, tone = tone, showDot = true)
       Text(
-        text = if (ipv6Enabled) "IPv4+IPv6" else "IPv4 only",
+        text = stringResource(if (ipv6Enabled) R.string.status_ipv4_ipv6 else R.string.status_ipv4_only),
         style = MonoDataStyle,
         color = semantic.mutedText
       )
     }
     Spacer(modifier = Modifier.height(6.dp))
     val detail = when (tunnelState) {
-      is TunnelState.Connected -> "${tunnelState.label} (${tunnelState.protocol.label}) · DNS ${tunnelState.dnsSummary} · Conduit DM traffic only"
-      is TunnelState.Starting -> "Starting libbox for ${tunnelState.label}…"
+      is TunnelState.Connected -> stringResource(
+        R.string.proxies_tunnel_banner_connected,
+        tunnelState.label,
+        tunnelState.protocol.label,
+        tunnelState.dnsSummary
+      )
+      is TunnelState.Starting -> stringResource(R.string.proxies_tunnel_starting, tunnelState.label)
       is TunnelState.Error -> tunnelState.reason
-      else -> "$readinessPhase · DNS $dnsSummary · Per-app routing (Conduit DM only)"
+      else -> stringResource(R.string.proxies_tunnel_banner_idle, readinessPhase, dnsSummary)
     }
     Text(
       text = detail,
@@ -707,11 +747,11 @@ private fun TunnelLiveBanner(
         Button(onClick = onStop, modifier = Modifier.testTag("tunnel_banner_stop_button")) {
           Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(Modifier.width(4.dp))
-          Text("Stop Tunnel")
+          Text(stringResource(R.string.proxies_stop_tunnel))
         }
       }
       TextButton(onClick = onOpenDns) {
-        Text("Configure DNS / IPv6")
+        Text(stringResource(R.string.proxies_configure_dns))
       }
     }
   }
@@ -764,9 +804,9 @@ private fun ProxyProfileCard(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-          StatusPill(text = proxy.protocol.label.uppercase(), tone = PillTone.PRIMARY)
+          StatusPill(text = proxy.protocol.label, tone = PillTone.PRIMARY)
           if (isActiveRoute) {
-            StatusPill(text = "ACTIVE", tone = PillTone.SUCCESS, showDot = true)
+            StatusPill(text = stringResource(R.string.status_active), tone = PillTone.SUCCESS, showDot = true)
           }
           Text(
             text = proxy.label,
@@ -805,27 +845,27 @@ private fun ProxyProfileCard(
       val displayLatency = proxy.averageLatencyMs ?: proxy.lastLatencyMs
       val statusLabel = when {
         isTunnelConnected -> when (verificationStatus) {
-          TunnelVerificationStatus.VERIFIED -> "TUN · TG VERIFIED"
-          TunnelVerificationStatus.TUNNEL_CONNECTED_VERIFYING -> "TUN · VERIFYING TG…"
-          TunnelVerificationStatus.TELEGRAM_UNREACHABLE -> "TUN · TG UNREACHABLE"
-          TunnelVerificationStatus.TIMED_OUT -> "TUN · TIMED OUT"
-          TunnelVerificationStatus.FAILED -> "TUN · VERIFY FAILED"
-          else -> "TUNNEL CONNECTED"
+          TunnelVerificationStatus.VERIFIED -> stringResource(R.string.status_tunnel_telegram_verified)
+          TunnelVerificationStatus.TUNNEL_CONNECTED_VERIFYING -> stringResource(R.string.status_tunnel_checking_telegram)
+          TunnelVerificationStatus.TELEGRAM_UNREACHABLE -> stringResource(R.string.status_tunnel_telegram_unreachable)
+          TunnelVerificationStatus.TIMED_OUT -> stringResource(R.string.status_tunnel_timed_out)
+          TunnelVerificationStatus.FAILED -> stringResource(R.string.status_tunnel_check_failed)
+          else -> stringResource(R.string.status_tunnel_connected)
         }
-        isTunnelStarting -> "STARTING TUNNEL…"
+        isTunnelStarting -> stringResource(R.string.status_tunnel_starting)
         proxy.healthStatus == ProxyHealthStatus.TELEGRAM_VERIFIED && displayLatency != null ->
-          "TG VERIFIED · ${displayLatency} ms"
+          stringResource(R.string.proxies_verified_with_latency, displayLatency)
         proxy.healthStatus == ProxyHealthStatus.REACHABLE && displayLatency != null ->
-          "PROXY ONLY · ${displayLatency} ms"
+          stringResource(R.string.proxies_reachable_with_latency, displayLatency)
         proxy.healthStatus == ProxyHealthStatus.CONFIG_VALID && displayLatency != null ->
-          "VALID · ${displayLatency} ms"
+          stringResource(R.string.proxies_valid_with_latency, displayLatency)
         proxy.healthStatus == ProxyHealthStatus.UNREACHABLE && proxy.lastFailureKind != ProxyFailureKind.NONE ->
-          proxy.lastFailureKind.label.uppercase()
-        else -> proxy.healthStatus.label.uppercase()
+          proxy.lastFailureKind.label
+        else -> proxy.healthStatus.label
       }
       StatusPill(text = statusLabel, tone = tone, showDot = true)
       Text(
-        text = "${proxy.groupName} · #${proxy.failoverPriority}",
+        text = stringResource(R.string.proxies_card_group_priority, proxy.groupName, proxy.failoverPriority),
         style = MaterialTheme.typography.labelSmall,
         color = semantic.mutedText
       )
@@ -834,9 +874,14 @@ private fun ProxyProfileCard(
     if (proxy.totalConnections > 0 || proxy.totalTransferredBytes > 0L || proxy.totalUptimeMillis > 0L) {
       Spacer(modifier = Modifier.height(4.dp))
       Text(
-        text = "Rel ${proxy.successRatePercent}% (${proxy.successfulConnections}/${proxy.totalConnections}) · " +
-          "Data ${Formatters.formatBytes(proxy.totalTransferredBytes)} · " +
-          "Up ${Formatters.formatDurationShort(proxy.totalUptimeMillis)}",
+        text = stringResource(
+          R.string.proxies_card_telemetry,
+          proxy.successRatePercent,
+          proxy.successfulConnections,
+          proxy.totalConnections,
+          Formatters.formatBytes(proxy.totalTransferredBytes),
+          Formatters.formatDurationShort(proxy.totalUptimeMillis)
+        ),
         style = MaterialTheme.typography.labelSmall,
         color = semantic.mutedText,
         maxLines = 1,
@@ -863,29 +908,29 @@ private fun ProxyProfileCard(
     ) {
       Row {
         IconButton(onClick = onMoveUp) {
-          Icon(Icons.Filled.ArrowUpward, contentDescription = "Move priority up")
+          Icon(Icons.Filled.ArrowUpward, contentDescription = stringResource(R.string.proxies_cd_move_up))
         }
         IconButton(onClick = onMoveDown) {
-          Icon(Icons.Filled.ArrowDownward, contentDescription = "Move priority down")
+          Icon(Icons.Filled.ArrowDownward, contentDescription = stringResource(R.string.proxies_cd_move_down))
         }
         IconButton(onClick = onEdit) {
-          Icon(Icons.Filled.Edit, contentDescription = "Edit profile")
+          Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.proxies_cd_edit))
         }
         IconButton(
           onClick = onHistory,
           modifier = Modifier.testTag("proxy_history_${proxy.id}")
         ) {
-          Icon(Icons.Filled.History, contentDescription = "Health and failure history")
+          Icon(Icons.Filled.History, contentDescription = stringResource(R.string.proxies_cd_history))
         }
         IconButton(onClick = onDuplicate) {
-          Icon(Icons.Filled.ContentCopy, contentDescription = "Duplicate profile")
+          Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.proxies_cd_duplicate))
         }
         IconButton(onClick = onExport) {
-          Icon(Icons.Filled.Share, contentDescription = "Export profile")
+          Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.proxies_cd_export))
         }
       }
       IconButton(onClick = onDelete) {
-        Icon(Icons.Filled.Delete, contentDescription = "Delete profile", tint = semantic.danger)
+        Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.proxies_cd_delete), tint = semantic.danger)
       }
     }
 
@@ -901,11 +946,11 @@ private fun ProxyProfileCard(
         if (isTesting) {
           CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
           Spacer(Modifier.width(6.dp))
-          Text("Testing…")
+          Text(stringResource(R.string.proxies_testing))
         } else {
           Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(4.dp))
-          Text(if (proxy.category == ProxyCategory.TELEGRAM_PROXY) "Test" else "Verify")
+          Text(stringResource(if (proxy.category == ProxyCategory.TELEGRAM_PROXY) R.string.action_test else R.string.action_verify))
         }
       }
       if (proxy.category == ProxyCategory.TUNNEL) {
@@ -916,7 +961,7 @@ private fun ProxyProfileCard(
           ) {
             Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Disconnect")
+            Text(stringResource(R.string.action_disconnect))
           }
         } else {
           Button(
@@ -925,7 +970,7 @@ private fun ProxyProfileCard(
           ) {
             Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Connect")
+            Text(stringResource(R.string.action_connect))
           }
         }
       }

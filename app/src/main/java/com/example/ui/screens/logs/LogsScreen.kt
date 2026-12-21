@@ -55,10 +55,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.domain.model.LogCategory
 import com.example.domain.model.LogDateFilter
 import com.example.domain.model.LogExportFormat
@@ -84,6 +88,7 @@ fun LogsScreen(
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
+  val resources = LocalResources.current
   val logs by viewModel.logs.collectAsStateWithLifecycle()
 
   var selectedSeverityName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -138,9 +143,21 @@ fun LogsScreen(
           out.write(content.toByteArray(Charsets.UTF_8))
         } ?: error("Unable to open destination file.")
       }.onSuccess {
-        onMessage("Exported ${targetEntries.size} redacted log(s) as ${pendingExportFormat.extension.uppercase()}")
+        onMessage(
+          resources.getQuantityString(
+            R.plurals.logs_exported_count,
+            targetEntries.size,
+            targetEntries.size,
+            pendingExportFormat.extension.uppercase()
+          )
+        )
       }.onFailure { err ->
-        onMessage("Log export failed: ${err.message ?: err.javaClass.simpleName}")
+        onMessage(
+          resources.getString(
+            R.string.logs_export_failed,
+            err.message ?: err.javaClass.simpleName
+          )
+        )
       }
     }
   }
@@ -154,8 +171,8 @@ fun LogsScreen(
   ) {
     item {
       PhaseNoticeBanner(
-        badge = "REDACTED",
-        message = "Secrets, API hashes, tokens, auth codes, hex keys, URL credentials, and phone numbers are scrubbed before storage, copy, and export.",
+        badge = stringResource(R.string.logs_redacted_badge),
+        message = stringResource(R.string.logs_redacted_banner),
         tone = PillTone.SUCCESS
       )
     }
@@ -165,12 +182,12 @@ fun LogsScreen(
         value = searchQuery,
         onValueChange = { searchQuery = it },
         modifier = Modifier.fillMaxWidth().testTag("logs_search_input"),
-        placeholder = { Text("Search message, component, event, error code") },
+        placeholder = { Text(stringResource(R.string.logs_search_placeholder)) },
         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
         trailingIcon = {
           if (searchQuery.isNotEmpty()) {
             IconButton(onClick = { searchQuery = "" }) {
-              Icon(Icons.Filled.Close, contentDescription = "Clear search")
+              Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_clear_search))
             }
           }
         },
@@ -186,7 +203,7 @@ fun LogsScreen(
           FilterChip(
             selected = selectedSeverity == null,
             onClick = { selectedSeverityName = null },
-            label = { Text("All levels") },
+            label = { Text(stringResource(R.string.logs_all_levels)) },
             modifier = Modifier.testTag("logs_severity_all")
           )
         }
@@ -208,7 +225,7 @@ fun LogsScreen(
           FilterChip(
             selected = selectedCategory == null,
             onClick = { selectedCategoryName = null },
-            label = { Text("All categories") },
+            label = { Text(stringResource(R.string.logs_all_categories)) },
             modifier = Modifier.testTag("logs_category_all")
           )
         }
@@ -259,16 +276,32 @@ fun LogsScreen(
             onClick = {
               val text = viewModel.formatExportSnapshot(targetEntries, LogExportFormat.PLAIN_TEXT)
               val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-              clipboard.setPrimaryClip(ClipData.newPlainText("Conduit DM Logs", text))
-              val label = if (selectionMode && selectedIds.isNotEmpty()) "selected" else "filtered"
-              onMessage("Copied ${targetEntries.size} $label redacted log line(s)")
+              clipboard.setPrimaryClip(ClipData.newPlainText(resources.getString(R.string.nav_logs), text))
+              val scopeLabel = resources.getString(
+                if (selectionMode && selectedIds.isNotEmpty()) R.string.logs_label_selected else R.string.logs_label_filtered
+              )
+              onMessage(
+                resources.getQuantityString(
+                  R.plurals.logs_copied_count,
+                  targetEntries.size,
+                  targetEntries.size,
+                  scopeLabel
+                )
+              )
             },
             enabled = targetEntries.isNotEmpty(),
             modifier = Modifier.weight(1f).testTag("logs_copy_button")
           ) {
             Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text(if (selectionMode && selectedIds.isNotEmpty()) "Copy (${selectedIds.size})" else "Copy", maxLines = 1)
+            Text(
+              if (selectionMode && selectedIds.isNotEmpty()) {
+                stringResource(R.string.logs_copy_count, selectedIds.size)
+              } else {
+                stringResource(R.string.action_copy)
+              },
+              maxLines = 1
+            )
           }
           OutlinedButton(
             onClick = { showExportFormatDialog = true },
@@ -277,7 +310,7 @@ fun LogsScreen(
           ) {
             Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Export", maxLines = 1)
+            Text(stringResource(R.string.action_export), maxLines = 1)
           }
         }
         Row(
@@ -298,7 +331,10 @@ fun LogsScreen(
           ) {
             Icon(Icons.Filled.SelectAll, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text(if (selectionMode) "Done" else "Select", maxLines = 1)
+            Text(
+              stringResource(if (selectionMode) R.string.action_done else R.string.action_select),
+              maxLines = 1
+            )
           }
           OutlinedButton(
             onClick = { showClearConfirm = true },
@@ -307,7 +343,7 @@ fun LogsScreen(
           ) {
             Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Clear", maxLines = 1)
+            Text(stringResource(R.string.action_clear), maxLines = 1)
           }
         }
         if (selectionMode && filtered.isNotEmpty()) {
@@ -317,16 +353,16 @@ fun LogsScreen(
             verticalAlignment = Alignment.CenterVertically
           ) {
             Text(
-              "${selectedIds.size} of ${filtered.size} selected",
-              style = MaterialTheme.typography.bodySmall,
+              stringResource(R.string.logs_selected_count, selectedIds.size, filtered.size),
+              style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
               color = semantic.mutedText
             )
             Row {
               TextButton(onClick = { selectedIds = filtered.map { it.id }.toSet() }) {
-                Text("Select all")
+                Text(stringResource(R.string.action_select_all))
               }
               TextButton(onClick = { selectedIds = emptySet() }) {
-                Text("Clear")
+                Text(stringResource(R.string.action_clear))
               }
             }
           }
@@ -338,8 +374,8 @@ fun LogsScreen(
       item {
         EmptyStatePanel(
           icon = Icons.Filled.Terminal,
-          title = "No matching log entries",
-          description = "Structured events across Application, Telegram, Authentication, Download Engine, Proxy Engine, Scheduler, Storage, Database, and Android Services appear here automatically."
+          title = stringResource(R.string.logs_empty_title),
+          description = stringResource(R.string.logs_empty_desc)
         )
       }
     } else {
@@ -379,7 +415,7 @@ fun LogsScreen(
                 if (selectionMode) {
                   Icon(
                     imageVector = if (isSelected) Icons.Filled.CheckBox else Icons.Filled.CheckBoxOutlineBlank,
-                    contentDescription = if (isSelected) "Selected log entry" else "Unselected log entry",
+                    contentDescription = stringResource(if (isSelected) R.string.logs_cd_selected else R.string.logs_cd_unselected),
                     tint = if (isSelected) MaterialTheme.colorScheme.primary else semantic.mutedText,
                     modifier = Modifier.size(18.dp)
                   )
@@ -445,12 +481,12 @@ fun LogsScreen(
           },
           enabled = pickerState.selectedStartDateMillis != null
         ) {
-          Text("Apply")
+          Text(stringResource(R.string.action_apply))
         }
       },
       dismissButton = {
         TextButton(onClick = { showDateRangeDialog = false }) {
-          Text("Cancel")
+          Text(stringResource(R.string.action_cancel))
         }
       }
     ) {
@@ -459,13 +495,16 @@ fun LogsScreen(
   }
 
   if (showExportFormatDialog) {
+    val scopeLabel = stringResource(
+      if (selectionMode && selectedIds.isNotEmpty()) R.string.logs_label_selected else R.string.logs_label_filtered
+    )
     AlertDialog(
       onDismissRequest = { showExportFormatDialog = false },
-      title = { Text("Export Redacted Logs", style = MaterialTheme.typography.headlineSmall) },
+      title = { Text(stringResource(R.string.logs_export_dialog_title), style = MaterialTheme.typography.headlineSmall) },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text(
-            "Choose an export format for ${targetEntries.size} ${if (selectionMode && selectedIds.isNotEmpty()) "selected" else "filtered"} log entry(ies). All sensitive data remains redacted.",
+            pluralStringResource(R.plurals.logs_export_prompt, targetEntries.size, targetEntries.size, scopeLabel),
             style = MaterialTheme.typography.bodyMedium
           )
           LogExportFormat.entries.forEach { format ->
@@ -488,23 +527,24 @@ fun LogsScreen(
       confirmButton = {},
       dismissButton = {
         TextButton(onClick = { showExportFormatDialog = false }) {
-          Text("Cancel")
+          Text(stringResource(R.string.action_cancel))
         }
       }
     )
   }
 
   if (showClearConfirm) {
+    val logsClearedMsg = stringResource(R.string.logs_cleared_msg)
     ConfirmActionDialog(
-      title = "Clear diagnostic logs?",
-      message = "Delete all stored log entries from the local Room database?",
-      confirmLabel = "Clear Logs",
+      title = stringResource(R.string.logs_clear_title),
+      message = stringResource(R.string.logs_clear_message),
+      confirmLabel = stringResource(R.string.logs_clear_confirm),
       onConfirm = {
         viewModel.clearLogs()
         selectedIds = emptySet()
         selectionMode = false
         showClearConfirm = false
-        onMessage("Logs cleared")
+        onMessage(logsClearedMsg)
       },
       onDismiss = { showClearConfirm = false }
     )

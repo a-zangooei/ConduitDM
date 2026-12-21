@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
+import com.example.R
 import com.example.domain.contracts.SecretCipher
 import com.example.domain.model.AccountAuthState
 import com.example.domain.model.ApiCredentialProfile
@@ -893,7 +894,7 @@ class ProxiesViewModel(private val container: AppContainer) : ViewModel() {
         saved++
       }
       container.logger.info(LogTag.PROXY, "Imported $saved profile(s) via ${sourceType.label} into '$cleanGroup'.")
-      onResult(Result.success("Imported $saved profile(s)"))
+      onResult(Result.success(container.appContext.resources.getQuantityString(R.plurals.proxies_imported_count, saved, saved)))
     }
   }
 
@@ -976,7 +977,7 @@ class ProxiesViewModel(private val container: AppContainer) : ViewModel() {
       }
       clearSubscriptionPreview()
       container.logger.info(LogTag.PROXY, "Imported ${selected.size} subscription profile(s) into '$cleanGroup'.")
-      onResult(Result.success("Imported ${selected.size} profile(s)"))
+      onResult(Result.success(container.appContext.resources.getQuantityString(R.plurals.proxies_imported_count, selected.size, selected.size)))
     }
   }
 

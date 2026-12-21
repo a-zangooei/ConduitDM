@@ -12,6 +12,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
+import com.example.R
 import com.example.domain.model.ProxyProtocol
 import com.example.domain.model.TunnelNetworkConfig
 import com.example.domain.model.TunnelState
@@ -150,7 +151,10 @@ class ConduitVpnService : VpnService(), CommandServerHandler, PlatformInterface 
           routeAllApps = false
         )
 
-        startForeground(NOTIFICATION_ID, buildNotification("Starting $label…", activeNetworkConfig))
+        startForeground(
+          NOTIFICATION_ID,
+          buildNotification(getString(R.string.notif_tunnel_starting, label), activeNetworkConfig)
+        )
         TunnelRuntimeBus.update(TunnelState.Starting(profileId, label, sessionToken))
 
         activeStartJob = serviceScope.launch {
@@ -230,7 +234,10 @@ class ConduitVpnService : VpnService(), CommandServerHandler, PlatformInterface 
       )
       if (TunnelRuntimeBus.updateIfCurrentToken(sessionToken, connectedState)) {
         val nm = getSystemService(NotificationManager::class.java)
-        nm?.notify(NOTIFICATION_ID, buildNotification("Connected: $label", activeNetworkConfig))
+        nm?.notify(
+          NOTIFICATION_ID,
+          buildNotification(getString(R.string.notif_tunnel_connected, label), activeNetworkConfig)
+        )
       } else {
         stopBoxResources()
       }
@@ -388,16 +395,20 @@ class ConduitVpnService : VpnService(), CommandServerHandler, PlatformInterface 
       stopIntent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
-    val stackLabel = if (net.ipv6Enabled) "IPv4+IPv6" else "IPv4"
+    val stackLabel = if (net.ipv6Enabled) {
+      getString(R.string.notif_tunnel_stack_dual)
+    } else {
+      getString(R.string.notif_tunnel_stack_ipv4)
+    }
     return NotificationCompat.Builder(this, CHANNEL_ID)
-      .setSmallIcon(android.R.drawable.ic_lock_lock)
-      .setContentTitle("Conduit DM Tunnel")
-      .setContentText("$statusText · $stackLabel · DNS ${net.dnsSummary()}")
-      .setSubText("Conduit DM traffic only")
+      .setSmallIcon(R.drawable.ic_stat_conduit_tunnel)
+      .setContentTitle(getString(R.string.notif_tunnel_title))
+      .setContentText(getString(R.string.notif_tunnel_content_format, statusText, stackLabel, net.dnsSummary()))
+      .setSubText(getString(R.string.notif_tunnel_subtext))
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setContentIntent(contentPending)
-      .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPending)
+      .addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.notif_tunnel_stop), stopPending)
       .build()
   }
 
@@ -433,10 +444,10 @@ class ConduitVpnService : VpnService(), CommandServerHandler, PlatformInterface 
       if (manager.getNotificationChannel(CHANNEL_ID) == null) {
         val channel = NotificationChannel(
           CHANNEL_ID,
-          "Embedded Tunnel",
+          context.getString(R.string.notif_channel_tunnel_name),
           NotificationManager.IMPORTANCE_LOW
         ).apply {
-          description = "Shows status of Conduit DM's per-app encrypted proxy tunnel."
+          description = context.getString(R.string.notif_channel_tunnel_desc)
         }
         manager.createNotificationChannel(channel)
       }

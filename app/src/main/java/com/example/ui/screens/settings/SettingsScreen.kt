@@ -38,19 +38,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
+import com.example.R
 import com.example.domain.model.AccentPreset
-import com.example.domain.model.DownloadCategory
 import com.example.domain.model.DuplicatePolicy
 import com.example.domain.model.NotificationEventType
 import com.example.domain.model.ProxyFailoverScope
 import com.example.domain.model.ProxySelectionStrategy
 import com.example.domain.model.RetryBackoffMode
 import com.example.domain.model.ThemeMode
-import com.example.domain.util.Formatters
 import com.example.service.AndroidNotificationDispatcher
 import com.example.ui.components.ConduitKeyValueRow
 import com.example.ui.components.PillTone
@@ -68,6 +69,7 @@ fun SettingsScreen(
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
+  val resources = LocalResources.current
   val settings by viewModel.settings.collectAsStateWithLifecycle()
   val vaultHealth by viewModel.vaultHealth.collectAsStateWithLifecycle()
   val dbReady by viewModel.dbReady.collectAsStateWithLifecycle()
@@ -85,8 +87,9 @@ fun SettingsScreen(
   ) { granted ->
     hasNotifPermission = granted
     onMessage(
-      if (granted) "Notification permission granted"
-      else "Notifications denied — enable in Android Settings to receive alerts"
+      resources.getString(
+        if (granted) R.string.settings_msg_notif_granted else R.string.settings_msg_notif_denied
+      )
     )
   }
 
@@ -97,10 +100,10 @@ fun SettingsScreen(
   ) {
     // Appearance
     item {
-      SectionHeader(title = "Appearance")
+      SectionHeader(title = stringResource(R.string.settings_appearance))
       Spacer(modifier = Modifier.height(6.dp))
       TelemetryCard {
-        Text("Theme mode", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.settings_theme_mode), style = MaterialTheme.typography.titleSmall)
         Spacer(modifier = Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           ThemeMode.entries.forEach { mode ->
@@ -113,7 +116,7 @@ fun SettingsScreen(
           }
         }
         Spacer(modifier = Modifier.height(10.dp))
-        Text("Accent color preset", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.settings_accent_preset), style = MaterialTheme.typography.titleSmall)
         Spacer(modifier = Modifier.height(6.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           items(AccentPreset.entries) { preset ->
@@ -142,8 +145,12 @@ fun SettingsScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Material You dynamic colors", style = MaterialTheme.typography.bodyMedium)
-            Text("Android 12+ wallpaper palette override", style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)
+            Text(stringResource(R.string.settings_dynamic_color), style = MaterialTheme.typography.bodyMedium)
+            Text(
+              stringResource(R.string.settings_dynamic_color_sub),
+              style = MaterialTheme.typography.bodySmall,
+              color = semantic.mutedText
+            )
           }
           Switch(
             checked = settings.dynamicColor,
@@ -156,7 +163,7 @@ fun SettingsScreen(
 
     // Notifications
     item {
-      SectionHeader(title = "Notifications")
+      SectionHeader(title = stringResource(R.string.settings_notifications))
       Spacer(modifier = Modifier.height(6.dp))
       TelemetryCard {
         Row(
@@ -165,9 +172,11 @@ fun SettingsScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("System permission", style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.settings_notif_perm_title), style = MaterialTheme.typography.bodyMedium)
             Text(
-              if (hasNotifPermission) "Allowed by Android" else "Required on Android 13+ for event alerts",
+              stringResource(
+                if (hasNotifPermission) R.string.settings_notif_perm_granted else R.string.settings_notif_perm_required
+              ),
               style = MaterialTheme.typography.bodySmall,
               color = semantic.mutedText
             )
@@ -177,11 +186,11 @@ fun SettingsScreen(
               onClick = { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
               modifier = Modifier.testTag("settings_request_notifications_button")
             ) {
-              Text("Allow")
+              Text(stringResource(R.string.action_allow))
             }
           } else {
             StatusPill(
-              text = if (hasNotifPermission) "GRANTED" else "OFF",
+              text = stringResource(if (hasNotifPermission) R.string.status_granted else R.string.status_off),
               tone = if (hasNotifPermission) PillTone.SUCCESS else PillTone.WARNING
             )
           }
@@ -195,8 +204,12 @@ fun SettingsScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Enable event notifications", style = MaterialTheme.typography.titleSmall)
-            Text("Master switch for all 7 alert types", style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)
+            Text(stringResource(R.string.settings_notif_master_title), style = MaterialTheme.typography.titleSmall)
+            Text(
+              stringResource(R.string.settings_notif_master_sub),
+              style = MaterialTheme.typography.bodySmall,
+              color = semantic.mutedText
+            )
           }
           Switch(
             checked = settings.notificationsEnabled,
@@ -251,10 +264,13 @@ fun SettingsScreen(
 
     // Download defaults & Concurrency
     item {
-      SectionHeader(title = "Concurrency, Speed & Fair Queue")
+      SectionHeader(title = stringResource(R.string.settings_concurrency_section))
       Spacer(modifier = Modifier.height(6.dp))
       TelemetryCard {
-        Text("Max simultaneous downloads: ${settings.maxConcurrentDownloads}", style = MaterialTheme.typography.titleSmall)
+        Text(
+          stringResource(R.string.settings_max_concurrent, settings.maxConcurrentDownloads),
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+        )
         Slider(
           value = settings.maxConcurrentDownloads.toFloat(),
           onValueChange = { value ->
@@ -267,13 +283,16 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(6.dp))
         val perAcctLabel = if (settings.maxConcurrentDownloadsPerAccount <= 0) {
-          "Unlimited"
+          stringResource(R.string.status_unlimited)
         } else {
           "${settings.maxConcurrentDownloadsPerAccount}"
         }
-        Text("Max concurrent downloads per account: $perAcctLabel", style = MaterialTheme.typography.titleSmall)
         Text(
-          "Caps active downloads per Telegram account so other accounts can continue without head-of-line blocking.",
+          stringResource(R.string.settings_max_per_account, perAcctLabel),
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+        )
+        Text(
+          stringResource(R.string.settings_max_per_account_desc),
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )
@@ -288,9 +307,12 @@ fun SettingsScreen(
         )
 
         Spacer(modifier = Modifier.height(6.dp))
-        Text("Global concurrent chunk requests: ${settings.globalMaxChunkRequests}", style = MaterialTheme.typography.titleSmall)
         Text(
-          "Caps total in-flight TDLib chunk reads across all active files.",
+          stringResource(R.string.settings_global_chunks, settings.globalMaxChunkRequests),
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+        )
+        Text(
+          stringResource(R.string.settings_global_chunks_desc),
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )
@@ -305,9 +327,12 @@ fun SettingsScreen(
         )
 
         Spacer(modifier = Modifier.height(6.dp))
-        Text("Default chunks per file: ${settings.defaultChunkCeiling}", style = MaterialTheme.typography.titleSmall)
         Text(
-          "Excessive chunks can trigger server rate limits without improving throughput.",
+          stringResource(R.string.settings_default_chunks, settings.defaultChunkCeiling),
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+        )
+        Text(
+          stringResource(R.string.settings_default_chunks_desc),
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )
@@ -332,21 +357,28 @@ fun SettingsScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
           ) {
-            Text("Speed limit", style = MaterialTheme.typography.titleSmall)
-            StatusPill(text = "UNLIMITED", tone = PillTone.NEUTRAL)
+            Text(stringResource(R.string.settings_speed_limit_title), style = MaterialTheme.typography.titleSmall)
+            StatusPill(text = stringResource(R.string.status_unlimited), tone = PillTone.NEUTRAL)
           }
           Text(
-            "Single-copy TDLib transfers run at native stream speed without manual KB/s throttling.",
+            stringResource(R.string.settings_speed_limit_desc),
             style = MaterialTheme.typography.bodySmall,
             color = semantic.mutedText
           )
         }
 
         Spacer(modifier = Modifier.height(6.dp))
-        val agingLabel = if (settings.priorityAgingMinutes <= 0) "Disabled" else "Every ${settings.priorityAgingMinutes} min"
-        Text("Priority aging boost (starvation prevention): $agingLabel", style = MaterialTheme.typography.titleSmall)
+        val agingLabel = if (settings.priorityAgingMinutes <= 0) {
+          stringResource(R.string.status_disabled)
+        } else {
+          stringResource(R.string.settings_every_minutes, settings.priorityAgingMinutes)
+        }
         Text(
-          "Low-priority queued tasks gain effective priority while waiting so they are not starved.",
+          stringResource(R.string.settings_priority_aging, agingLabel),
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+        )
+        Text(
+          stringResource(R.string.settings_priority_aging_desc),
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )
@@ -361,7 +393,10 @@ fun SettingsScreen(
         )
 
         Spacer(modifier = Modifier.height(6.dp))
-        Text("Max retries: ${settings.retryMaxAttempts}", style = MaterialTheme.typography.titleSmall)
+        Text(
+          stringResource(R.string.settings_max_retries, settings.retryMaxAttempts),
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+        )
         Slider(
           value = settings.retryMaxAttempts.toFloat(),
           onValueChange = { value ->
@@ -371,7 +406,7 @@ fun SettingsScreen(
           steps = 14
         )
 
-        Text("Retry backoff policy", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.settings_retry_backoff), style = MaterialTheme.typography.titleSmall)
         Spacer(modifier = Modifier.height(6.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           items(RetryBackoffMode.entries) { mode ->
@@ -387,12 +422,12 @@ fun SettingsScreen(
 
     // Duplicate Detection
     item {
-      SectionHeader(title = "Duplicate Detection")
+      SectionHeader(title = stringResource(R.string.settings_dup_section))
       Spacer(modifier = Modifier.height(6.dp))
       TelemetryCard {
-        Text("When queueing a matching file", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.settings_dup_heading), style = MaterialTheme.typography.titleSmall)
         Text(
-          "Identical filenames alone are never treated as duplicates.",
+          stringResource(R.string.settings_dup_sub),
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )
@@ -414,8 +449,12 @@ fun SettingsScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Match by local SHA-256", style = MaterialTheme.typography.bodyMedium)
-            Text("Compare against completed task hashes when available", style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)
+            Text(stringResource(R.string.settings_dup_hash_title), style = MaterialTheme.typography.bodyMedium)
+            Text(
+              stringResource(R.string.settings_dup_hash_sub),
+              style = MaterialTheme.typography.bodySmall,
+              color = semantic.mutedText
+            )
           }
           Switch(
             checked = settings.duplicateUseContentHash,
@@ -428,19 +467,19 @@ fun SettingsScreen(
 
     // Direct Public Storage Architecture
     item {
-      SectionHeader(title = "Direct Public Storage")
+      SectionHeader(title = stringResource(R.string.settings_storage_section))
       Spacer(modifier = Modifier.height(6.dp))
       TelemetryCard {
-        Text("Flat public root: Download/ConduitDM/", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.settings_storage_heading), style = MaterialTheme.typography.titleSmall)
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-          "TDLib writes directly inside Download/ConduitDM/.tdlib/ (hidden with .nomedia) and finalizes completed downloads straight into Download/ConduitDM/ by same-volume rename without creating format subfolders or duplicate copies.",
+          stringResource(R.string.settings_storage_body),
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-          "Encrypted TDLib session databases stay isolated inside internal app storage.",
+          stringResource(R.string.settings_storage_sessions),
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )
@@ -449,7 +488,7 @@ fun SettingsScreen(
 
     // Intelligent Proxy & Automatic Failover
     item {
-      SectionHeader(title = "Intelligent Proxy & Failover")
+      SectionHeader(title = stringResource(R.string.settings_proxy_section))
       Spacer(modifier = Modifier.height(6.dp))
       TelemetryCard {
         Row(
@@ -458,9 +497,9 @@ fun SettingsScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Automatic proxy failover", style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.settings_proxy_auto_title), style = MaterialTheme.typography.titleSmall)
             Text(
-              "Monitors active proxy & Telegram reachability and switches on failure or repeated timeouts.",
+              stringResource(R.string.settings_proxy_auto_sub),
               style = MaterialTheme.typography.bodySmall,
               color = semantic.mutedText
             )
@@ -475,7 +514,7 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        Text("Selection strategy", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.settings_proxy_strategy), style = MaterialTheme.typography.titleSmall)
         Text(
           settings.proxySelectionStrategy.summary,
           style = MaterialTheme.typography.bodySmall,
@@ -496,7 +535,7 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        Text("Failover routing scope", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.settings_proxy_scope), style = MaterialTheme.typography.titleSmall)
         Text(
           settings.proxyFailoverScope.summary,
           style = MaterialTheme.typography.bodySmall,
@@ -522,8 +561,8 @@ fun SettingsScreen(
           onValueChange = { group ->
             viewModel.updateSettings { it.copy(preferredProxyGroup = group.take(48)) }
           },
-          label = { Text("Preferred proxy group (optional)") },
-          placeholder = { Text("e.g. Fast-EU") },
+          label = { Text(stringResource(R.string.settings_proxy_group_label)) },
+          placeholder = { Text(stringResource(R.string.settings_proxy_group_hint)) },
           singleLine = true,
           modifier = Modifier
             .fillMaxWidth()
@@ -537,9 +576,9 @@ fun SettingsScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Rotate on connection failure", style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.settings_proxy_rotate_failure_title), style = MaterialTheme.typography.bodyMedium)
             Text(
-              "Switch immediately when DNS, proxy reachability, or Telegram verification fails.",
+              stringResource(R.string.settings_proxy_rotate_failure_sub),
               style = MaterialTheme.typography.bodySmall,
               color = semantic.mutedText
             )
@@ -555,8 +594,8 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-          "Repeated timeouts before rotation: ${settings.proxyTimeoutThreshold}",
-          style = MaterialTheme.typography.titleSmall
+          stringResource(R.string.settings_proxy_timeout_threshold, settings.proxyTimeoutThreshold),
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
         )
         Slider(
           value = settings.proxyTimeoutThreshold.toFloat(),
@@ -568,8 +607,15 @@ fun SettingsScreen(
           modifier = Modifier.testTag("settings_timeout_threshold_slider")
         )
 
-        val intervalLabel = if (settings.proxyRotationIntervalMinutes <= 0) "Disabled" else "Every ${settings.proxyRotationIntervalMinutes} min"
-        Text("Interval rotation (optional): $intervalLabel", style = MaterialTheme.typography.titleSmall)
+        val intervalLabel = if (settings.proxyRotationIntervalMinutes <= 0) {
+          stringResource(R.string.settings_proxy_rotation_disabled)
+        } else {
+          stringResource(R.string.settings_every_minutes, settings.proxyRotationIntervalMinutes)
+        }
+        Text(
+          stringResource(R.string.settings_proxy_interval_rotation, intervalLabel),
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+        )
         Slider(
           value = (settings.proxyRotationIntervalMinutes / 5).toFloat().coerceIn(0f, 24f),
           onValueChange = { step ->
@@ -581,8 +627,15 @@ fun SettingsScreen(
           modifier = Modifier.testTag("settings_rotation_interval_slider")
         )
 
-        val dataCapLabel = if (settings.proxyRotationDataMb <= 0) "Disabled" else "${settings.proxyRotationDataMb} MB"
-        Text("Data-volume rotation (optional): $dataCapLabel", style = MaterialTheme.typography.titleSmall)
+        val dataCapLabel = if (settings.proxyRotationDataMb <= 0) {
+          stringResource(R.string.settings_proxy_rotation_disabled)
+        } else {
+          stringResource(R.string.unit_mb, settings.proxyRotationDataMb)
+        }
+        Text(
+          stringResource(R.string.settings_proxy_data_rotation, dataCapLabel),
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+        )
         Slider(
           value = (settings.proxyRotationDataMb / 64).toFloat().coerceIn(0f, 32f),
           onValueChange = { step ->
@@ -595,8 +648,8 @@ fun SettingsScreen(
         )
 
         Text(
-          "Anti-flap cooldown: ${settings.proxyCooldownSeconds}s",
-          style = MaterialTheme.typography.titleSmall
+          stringResource(R.string.settings_proxy_cooldown, settings.proxyCooldownSeconds),
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
         )
         Slider(
           value = (settings.proxyCooldownSeconds / 5).toFloat().coerceIn(1f, 24f),
@@ -611,7 +664,7 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-          "Note: Existing TCP/MTProto sockets cannot seamlessly migrate mid-connection. During failover, new chunk requests hold safely, Telegram connectivity is verified on the replacement route, and incomplete chunks resume automatically without re-downloading completed chunks.",
+          stringResource(R.string.settings_proxy_failover_note),
           style = MaterialTheme.typography.bodySmall,
           color = semantic.mutedText
         )
@@ -620,10 +673,13 @@ fun SettingsScreen(
 
     // Download Policies & Automation
     item {
-      SectionHeader(title = "Download Policies & Automation")
+      SectionHeader(title = stringResource(R.string.settings_policies_section))
       Spacer(modifier = Modifier.height(6.dp))
       TelemetryCard {
-        Text("Retry interval: ${settings.retryIntervalSeconds}s", style = MaterialTheme.typography.titleSmall)
+        Text(
+          stringResource(R.string.settings_retry_interval, settings.retryIntervalSeconds),
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+        )
         Slider(
           value = settings.retryIntervalSeconds.toFloat().coerceIn(5f, 180f),
           onValueChange = { value ->
@@ -636,9 +692,12 @@ fun SettingsScreen(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-          text = if (settings.maxDailyTransferMb <= 0) "Daily transfer limit: Unlimited"
-          else "Daily transfer limit: ${settings.maxDailyTransferMb} MB (pauses until midnight)",
-          style = MaterialTheme.typography.titleSmall
+          text = if (settings.maxDailyTransferMb <= 0) {
+            stringResource(R.string.settings_daily_limit_unlimited)
+          } else {
+            stringResource(R.string.settings_daily_limit_mb, settings.maxDailyTransferMb)
+          },
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
         )
         Slider(
           value = (settings.maxDailyTransferMb / 250).toFloat().coerceIn(0f, 40f),
@@ -651,7 +710,10 @@ fun SettingsScreen(
           modifier = Modifier.testTag("settings_daily_limit_slider")
         )
         Spacer(modifier = Modifier.height(6.dp))
-        Text("Minimum free storage: ${settings.minAvailableStorageMb} MB", style = MaterialTheme.typography.titleSmall)
+        Text(
+          stringResource(R.string.settings_min_free_storage, settings.minAvailableStorageMb),
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+        )
         Slider(
           value = (settings.minAvailableStorageMb / 128).toFloat().coerceIn(1f, 32f),
           onValueChange = { step ->
@@ -669,8 +731,12 @@ fun SettingsScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Pause on Battery Saver", style = MaterialTheme.typography.bodyMedium)
-            Text("Hold active/queued downloads when power saving turns on", style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)
+            Text(stringResource(R.string.settings_battery_saver_title), style = MaterialTheme.typography.bodyMedium)
+            Text(
+              stringResource(R.string.settings_battery_saver_sub),
+              style = MaterialTheme.typography.bodySmall,
+              color = semantic.mutedText
+            )
           }
           Switch(
             checked = settings.pauseOnBatterySaver,
@@ -685,8 +751,12 @@ fun SettingsScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Resume when connectivity returns", style = MaterialTheme.typography.bodyMedium)
-            Text("Auto-resume policy-held downloads once network conditions match", style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)
+            Text(stringResource(R.string.settings_resume_conn_title), style = MaterialTheme.typography.bodyMedium)
+            Text(
+              stringResource(R.string.settings_resume_conn_sub),
+              style = MaterialTheme.typography.bodySmall,
+              color = semantic.mutedText
+            )
           }
           Switch(
             checked = settings.resumeOnConnectivityRestored,
@@ -701,8 +771,12 @@ fun SettingsScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Pause during restricted hours", style = MaterialTheme.typography.bodyMedium)
-            Text("Respect each schedule's auto-pause outside window toggle", style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)
+            Text(stringResource(R.string.settings_restricted_hours_title), style = MaterialTheme.typography.bodyMedium)
+            Text(
+              stringResource(R.string.settings_restricted_hours_sub),
+              style = MaterialTheme.typography.bodySmall,
+              color = semantic.mutedText
+            )
           }
           Switch(
             checked = settings.enforceRestrictedHoursPause,
@@ -715,24 +789,33 @@ fun SettingsScreen(
 
     // Network & Logging
     item {
-      SectionHeader(title = "Network & Retention")
+      SectionHeader(title = stringResource(R.string.settings_network_section))
       Spacer(modifier = Modifier.height(6.dp))
       TelemetryCard {
         Column(modifier = Modifier.fillMaxWidth()) {
-          Text("Proxy & Tunnel Routing", style = MaterialTheme.typography.bodyMedium)
+          Text(stringResource(R.string.settings_routing_title), style = MaterialTheme.typography.bodyMedium)
           Text(
-            "Conduit DM uses multi-sample scoring, Telegram connectivity checks, and optional fallback to a consented embedded libbox tunnel. Configure DNS & dual-stack IPv6 in the Proxies tab.",
+            stringResource(R.string.settings_routing_desc),
             style = MaterialTheme.typography.bodySmall,
             color = semantic.mutedText
           )
           Spacer(modifier = Modifier.height(6.dp))
           StatusPill(
-            text = if (settings.tunnelIpv6Enabled) "IPv4+IPv6 · CONDUIT DM ONLY" else "IPv4 ONLY · CONDUIT DM ONLY",
+            text = stringResource(
+              if (settings.tunnelIpv6Enabled) R.string.settings_tunnel_pill_dual else R.string.settings_tunnel_pill_v4
+            ),
             tone = PillTone.PRIMARY
           )
           Spacer(modifier = Modifier.height(4.dp))
+          val dnsValue = buildString {
+            append(settings.tunnelPrimaryDns)
+            if (settings.tunnelFallbackDns.isNotBlank()) {
+              append(", ")
+              append(settings.tunnelFallbackDns)
+            }
+          }
           Text(
-            "DNS: ${settings.tunnelPrimaryDns}${if (settings.tunnelFallbackDns.isNotBlank()) ", ${settings.tunnelFallbackDns}" else ""} · MTU ${settings.tunnelMtu}",
+            stringResource(R.string.settings_dns_mtu_line, dnsValue, settings.tunnelMtu),
             style = MaterialTheme.typography.labelSmall,
             color = semantic.mutedText
           )
@@ -744,8 +827,12 @@ fun SettingsScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Require Wi-Fi by default", style = MaterialTheme.typography.bodyMedium)
-            Text("Pause unmetered-only tasks on cellular", style = MaterialTheme.typography.bodySmall, color = semantic.mutedText)
+            Text(stringResource(R.string.settings_require_wifi_title), style = MaterialTheme.typography.bodyMedium)
+            Text(
+              stringResource(R.string.settings_require_wifi_sub),
+              style = MaterialTheme.typography.bodySmall,
+              color = semantic.mutedText
+            )
           }
           Switch(
             checked = settings.requireWifiDefault,
@@ -753,7 +840,10 @@ fun SettingsScreen(
           )
         }
         Spacer(modifier = Modifier.height(8.dp))
-        Text("Log retention limit: ${settings.logRetentionLimit} rows", style = MaterialTheme.typography.titleSmall)
+        Text(
+          stringResource(R.string.settings_log_retention, settings.logRetentionLimit),
+          style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+        )
         Slider(
           value = settings.logRetentionLimit.toFloat(),
           onValueChange = { value ->
@@ -767,42 +857,49 @@ fun SettingsScreen(
 
     // Diagnostics & Licenses
     item {
-      SectionHeader(title = "System Diagnostics & Licenses")
+      SectionHeader(title = stringResource(R.string.settings_diagnostics_section))
       Spacer(modifier = Modifier.height(6.dp))
       TelemetryCard {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          ConduitKeyValueRow("Version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
           ConduitKeyValueRow(
-            "Room Database",
-            if (dbReady) "OPEN (v10)" else "CHECK",
+            stringResource(R.string.settings_diag_version_label),
+            stringResource(R.string.settings_diagnostics_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+          )
+          ConduitKeyValueRow(
+            stringResource(R.string.settings_diag_room_label),
+            stringResource(if (dbReady) R.string.settings_diagnostics_db_open else R.string.settings_diagnostics_db_check),
             valueColor = if (dbReady) semantic.success else semantic.danger
           )
           ConduitKeyValueRow(
-            "Keystore Vault",
-            if (vaultHealth.isHealthy) "AES-256-GCM OK" else "ISSUE",
+            stringResource(R.string.settings_diag_vault_label),
+            stringResource(if (vaultHealth.isHealthy) R.string.settings_diagnostics_vault_ok else R.string.settings_diagnostics_vault_issue),
             valueColor = if (vaultHealth.isHealthy) semantic.success else semantic.danger
           )
-          ConduitKeyValueRow("Telegram Engine", tgReadiness.phaseLabel)
-          ConduitKeyValueRow("TDLib License", tgReadiness.licenseNote)
-          ConduitKeyValueRow("Download Engine", dlReadiness.phaseLabel)
-          ConduitKeyValueRow("Tunnel Engine", tunnelReadiness.phaseLabel)
-          ConduitKeyValueRow("libbox License", "GPLv3 (copyleft · 2.1.6)")
+          ConduitKeyValueRow(stringResource(R.string.settings_diag_tg_label), tgReadiness.phaseLabel)
+          ConduitKeyValueRow(stringResource(R.string.settings_diag_tdlib_license_label), tgReadiness.licenseNote)
+          ConduitKeyValueRow(stringResource(R.string.settings_diag_dl_label), dlReadiness.phaseLabel)
+          ConduitKeyValueRow(stringResource(R.string.settings_diag_tunnel_label), tunnelReadiness.phaseLabel)
+          ConduitKeyValueRow(
+            stringResource(R.string.settings_diag_libbox_license_label),
+            stringResource(R.string.settings_diagnostics_libbox_license)
+          )
         }
         Spacer(modifier = Modifier.height(12.dp))
+        val refreshedMsg = stringResource(R.string.settings_diagnostics_refreshed)
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          StatusPill(text = "STRICT TLS · NO DCL", tone = PillTone.SUCCESS, showDot = true)
+          StatusPill(text = stringResource(R.string.settings_security_badge), tone = PillTone.SUCCESS, showDot = true)
           OutlinedButton(
             onClick = {
               viewModel.runDiagnostics()
-              onMessage("Diagnostics refreshed")
+              onMessage(refreshedMsg)
             },
             modifier = Modifier.testTag("settings_run_diagnostics_button")
           ) {
-            Text("Verify")
+            Text(stringResource(R.string.action_verify))
           }
         }
       }

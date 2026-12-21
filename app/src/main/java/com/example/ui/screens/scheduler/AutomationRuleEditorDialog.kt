@@ -25,9 +25,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.domain.model.AutomationActionType
 import com.example.domain.model.AutomationRuleModel
 import com.example.domain.model.AutomationTriggerType
@@ -41,6 +44,7 @@ fun AutomationRuleEditorDialog(
   onDismiss: () -> Unit,
   onSave: (AutomationRuleModel) -> Unit
 ) {
+  val resources = LocalResources.current
   var label by remember(initial) { mutableStateOf(initial?.label.orEmpty()) }
   var trigger by remember(initial) { mutableStateOf(initial?.triggerType ?: AutomationTriggerType.SCHEDULE_WINDOW_START) }
   var action by remember(initial) { mutableStateOf(initial?.actionType ?: AutomationActionType.START_QUEUE) }
@@ -59,7 +63,7 @@ fun AutomationRuleEditorDialog(
     onDismissRequest = onDismiss,
     title = {
       Text(
-        text = if (initial == null) "New Automation Rule" else "Edit Automation Rule",
+        text = stringResource(if (initial == null) R.string.scheduler_rule_dialog_new else R.string.scheduler_rule_dialog_edit),
         style = MaterialTheme.typography.headlineSmall
       )
     },
@@ -74,15 +78,15 @@ fun AutomationRuleEditorDialog(
         OutlinedTextField(
           value = label,
           onValueChange = { label = it; error = null },
-          label = { Text("Rule name *") },
-          placeholder = { Text("e.g., Start queue on Wi-Fi") },
+          label = { Text(stringResource(R.string.scheduler_rule_dialog_name)) },
+          placeholder = { Text(stringResource(R.string.scheduler_rule_dialog_name_placeholder)) },
           singleLine = true,
           isError = error != null,
           supportingText = error?.let { msg -> { Text(msg) } },
           modifier = Modifier.fillMaxWidth().testTag("rule_label_input")
         )
 
-        Text("Trigger", style = MaterialTheme.typography.labelMedium)
+        Text(stringResource(R.string.scheduler_rule_dialog_trigger), style = MaterialTheme.typography.labelMedium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           items(AutomationTriggerType.entries) { item ->
             FilterChip(
@@ -94,13 +98,13 @@ fun AutomationRuleEditorDialog(
         }
 
         if (schedules.isNotEmpty() && trigger == AutomationTriggerType.SCHEDULE_WINDOW_START) {
-          Text("Link to schedule (optional)", style = MaterialTheme.typography.labelMedium)
+          Text(stringResource(R.string.scheduler_rule_dialog_link_schedule), style = MaterialTheme.typography.labelMedium)
           LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             item {
               FilterChip(
                 selected = linkedScheduleId == null,
                 onClick = { linkedScheduleId = null },
-                label = { Text("Any schedule") }
+                label = { Text(stringResource(R.string.scheduler_rule_dialog_any_schedule)) }
               )
             }
             items(schedules, key = { it.id }) { sched ->
@@ -113,7 +117,7 @@ fun AutomationRuleEditorDialog(
           }
         }
 
-        Text("Action", style = MaterialTheme.typography.labelMedium)
+        Text(stringResource(R.string.scheduler_rule_dialog_action), style = MaterialTheme.typography.labelMedium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           items(AutomationActionType.entries) { item ->
             FilterChip(
@@ -124,7 +128,7 @@ fun AutomationRuleEditorDialog(
           }
         }
 
-        Text("Network condition", style = MaterialTheme.typography.labelMedium)
+        Text(stringResource(R.string.scheduler_dialog_network), style = MaterialTheme.typography.labelMedium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           items(ScheduleNetworkMode.entries) { mode ->
             FilterChip(
@@ -140,7 +144,7 @@ fun AutomationRuleEditorDialog(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text("Require charging", style = MaterialTheme.typography.bodyMedium)
+          Text(stringResource(R.string.scheduler_dialog_require_charging), style = MaterialTheme.typography.bodyMedium)
           Switch(checked = requireCharging, onCheckedChange = { requireCharging = it })
         }
         Row(
@@ -148,7 +152,7 @@ fun AutomationRuleEditorDialog(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text("Respect Battery Saver", style = MaterialTheme.typography.bodyMedium)
+          Text(stringResource(R.string.scheduler_rule_dialog_respect_battery), style = MaterialTheme.typography.bodyMedium)
           Switch(checked = pauseInBatterySaver, onCheckedChange = { pauseInBatterySaver = it })
         }
         Row(
@@ -156,7 +160,7 @@ fun AutomationRuleEditorDialog(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text("Only during active schedule", style = MaterialTheme.typography.bodyMedium)
+          Text(stringResource(R.string.scheduler_rule_dialog_only_active), style = MaterialTheme.typography.bodyMedium)
           Switch(checked = requireActiveWindow, onCheckedChange = { requireActiveWindow = it })
         }
 
@@ -164,7 +168,7 @@ fun AutomationRuleEditorDialog(
           OutlinedTextField(
             value = minStorageMb,
             onValueChange = { minStorageMb = it },
-            label = { Text("Min free MB") },
+            label = { Text(stringResource(R.string.scheduler_dialog_min_free_mb)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
@@ -172,8 +176,8 @@ fun AutomationRuleEditorDialog(
           OutlinedTextField(
             value = maxDailyMb,
             onValueChange = { maxDailyMb = it },
-            label = { Text("Daily MB cap") },
-            placeholder = { Text("0 = off") },
+            label = { Text(stringResource(R.string.scheduler_dialog_daily_cap_mb)) },
+            placeholder = { Text(stringResource(R.string.scheduler_dialog_cap_off_hint)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
@@ -183,7 +187,7 @@ fun AutomationRuleEditorDialog(
           OutlinedTextField(
             value = maxConcurrent,
             onValueChange = { maxConcurrent = it },
-            label = { Text("Parallel (0=keep)") },
+            label = { Text(stringResource(R.string.scheduler_rule_dialog_parallel_keep)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
@@ -191,7 +195,7 @@ fun AutomationRuleEditorDialog(
           OutlinedTextField(
             value = speedCap,
             onValueChange = { speedCap = it },
-            label = { Text("KB/s (0=keep)") },
+            label = { Text(stringResource(R.string.scheduler_rule_dialog_kbps_keep)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
@@ -203,7 +207,7 @@ fun AutomationRuleEditorDialog(
       Button(
         onClick = {
           if (label.isBlank()) {
-            error = "Enter a rule name"
+            error = resources.getString(R.string.scheduler_rule_dialog_name_error)
             return@Button
           }
           onSave(
@@ -226,9 +230,9 @@ fun AutomationRuleEditorDialog(
         },
         modifier = Modifier.testTag("save_rule_button")
       ) {
-        Text(if (initial == null) "Save" else "Update")
+        Text(stringResource(if (initial == null) R.string.action_save else R.string.action_update))
       }
     },
-    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } }
   )
 }

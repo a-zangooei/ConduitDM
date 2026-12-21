@@ -1,7 +1,6 @@
 package com.example.ui.screens.files
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,14 +23,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.InsertDriveFile
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -46,9 +44,14 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,14 +62,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.domain.model.DownloadCategory
 import com.example.domain.model.ManagedFileInfo
 import com.example.domain.util.Formatters
-import com.example.storage.ExportOutcome
 import com.example.ui.components.ConduitKeyValueRow
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EmptyStatePanel
@@ -77,10 +85,10 @@ import com.example.ui.theme.ConduitThemeExtras
 import com.example.ui.theme.MonoDataStyle
 import com.example.ui.viewmodel.FileManagerViewModel
 
-private enum class FileSort(val label: String) {
-  DATE("Recent"),
-  NAME("Name"),
-  SIZE("Size")
+private enum class FileSort(@StringRes val labelRes: Int) {
+  DATE(R.string.files_sort_recent),
+  NAME(R.string.files_sort_name),
+  SIZE(R.string.files_sort_size)
 }
 
 private enum class FileFilterMode {
@@ -97,6 +105,7 @@ fun FileManagerScreen(
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
+  val resources = LocalResources.current
   val storage by viewModel.storage.collectAsStateWithLifecycle()
   val files by viewModel.files.collectAsStateWithLifecycle()
   var sort by remember { mutableStateOf(FileSort.DATE) }
@@ -134,6 +143,7 @@ fun FileManagerScreen(
   }
 
   val semantic = ConduitThemeExtras.colors
+  val cleanTooltipText = stringResource(R.string.files_clean_leftover_desc)
 
   LazyColumn(
     modifier = modifier.fillMaxSize(),
@@ -149,18 +159,18 @@ fun FileManagerScreen(
         ) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Filled.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Text("Scoped Download Directory", style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.files_directory_title), style = MaterialTheme.typography.titleSmall)
           }
           IconButton(
             onClick = { viewModel.refresh() },
             modifier = Modifier.testTag("files_refresh_button")
           ) {
-            Icon(Icons.Filled.Refresh, contentDescription = "Refresh directory listing")
+            Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.files_cd_refresh))
           }
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-          text = storage.directoryPath.ifEmpty { "Resolving path…" },
+          text = storage.directoryPath.ifEmpty { stringResource(R.string.files_resolving_path) },
           style = MaterialTheme.typography.labelSmall,
           color = semantic.mutedText,
           maxLines = 2,
@@ -182,12 +192,17 @@ fun FileManagerScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Text(
-            "${Formatters.formatBytes(storage.availableBytes)} available",
+            text = stringResource(R.string.files_available_space, Formatters.formatBytes(storage.availableBytes)),
             style = MonoDataStyle,
             color = MaterialTheme.colorScheme.onSurface
           )
           StatusPill(
-            text = "${storage.fileCount} FILES · ${Formatters.formatBytes(storage.usedByAppBytes)}",
+            text = pluralStringResource(
+              R.plurals.files_count_summary,
+              storage.fileCount,
+              storage.fileCount,
+              Formatters.formatBytes(storage.usedByAppBytes)
+            ),
             tone = PillTone.NEUTRAL
           )
         }
@@ -198,19 +213,34 @@ fun FileManagerScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Text(
-            "App-scoped category folders with FileProvider open/share and zero-permission MediaStore export.",
+            text = stringResource(R.string.files_directory_summary),
             style = MaterialTheme.typography.bodySmall,
             color = semantic.mutedText,
             modifier = Modifier.weight(1f)
           )
           Spacer(Modifier.width(8.dp))
-          TextButton(
-            onClick = { showCleanConfirm = true },
-            modifier = Modifier.testTag("files_clean_part_button")
+          TooltipBox(
+            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+            tooltip = {
+              PlainTooltip {
+                Text(cleanTooltipText)
+              }
+            },
+            state = rememberTooltipState()
           ) {
-            Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(if (partialCount > 0) "Clean .part ($partialCount)" else "Clean .part")
+            TextButton(
+              onClick = { showCleanConfirm = true },
+              modifier = Modifier
+                .testTag("files_clean_part_button")
+                .semantics { contentDescription = cleanTooltipText }
+            ) {
+              Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(4.dp))
+              Text(
+                if (partialCount > 0) stringResource(R.string.files_clean_leftover_count, partialCount)
+                else stringResource(R.string.files_clean_leftover_label)
+              )
+            }
           }
         }
       }
@@ -223,12 +253,12 @@ fun FileManagerScreen(
         modifier = Modifier
           .fillMaxWidth()
           .testTag("files_search_input"),
-        placeholder = { Text("Search files by name, path, or category") },
+        placeholder = { Text(stringResource(R.string.files_search_placeholder)) },
         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
         trailingIcon = {
           if (searchQuery.isNotEmpty()) {
             IconButton(onClick = { searchQuery = "" }) {
-              Icon(Icons.Filled.Close, contentDescription = "Clear search")
+              Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_clear_search))
             }
           }
         },
@@ -246,7 +276,7 @@ fun FileManagerScreen(
               filterMode = FileFilterMode.ALL
               selectedCategory = null
             },
-            label = { Text("All") },
+            label = { Text(stringResource(R.string.files_filter_all)) },
             modifier = Modifier.testTag("files_filter_all")
           )
         }
@@ -268,7 +298,7 @@ fun FileManagerScreen(
               filterMode = FileFilterMode.PARTIAL
               selectedCategory = null
             },
-            label = { Text("Partial") },
+            label = { Text(stringResource(R.string.files_filter_partial)) },
             modifier = Modifier.testTag("files_filter_partial")
           )
         }
@@ -281,7 +311,7 @@ fun FileManagerScreen(
           FilterChip(
             selected = sort == option,
             onClick = { sort = option },
-            label = { Text(option.label) },
+            label = { Text(stringResource(option.labelRes)) },
             modifier = Modifier.testTag("files_sort_${option.name.lowercase()}")
           )
         }
@@ -292,13 +322,13 @@ fun FileManagerScreen(
       item {
         EmptyStatePanel(
           icon = Icons.Filled.Folder,
-          title = if (files.isEmpty()) "Directory is empty" else "No matching files",
+          title = if (files.isEmpty()) stringResource(R.string.files_empty_title) else stringResource(R.string.files_empty_filtered_title),
           description = if (files.isEmpty()) {
-            "Files downloaded directly into Download/ConduitDM/ (plus any legacy saved downloads) appear here with Open, Share, and Delete controls."
+            stringResource(R.string.files_empty_desc)
           } else {
-            "Try adjusting your search query or category filter."
+            stringResource(R.string.files_empty_filtered_desc)
           },
-          actionLabel = "Refresh",
+          actionLabel = stringResource(R.string.action_refresh),
           onAction = { viewModel.refresh() }
         )
       }
@@ -313,7 +343,7 @@ fun FileManagerScreen(
             verticalAlignment = Alignment.CenterVertically
           ) {
             Icon(
-              imageVector = Icons.Filled.InsertDriveFile,
+              imageVector = Icons.AutoMirrored.Filled.InsertDriveFile,
               contentDescription = null,
               tint = if (isPartial) semantic.warning else MaterialTheme.colorScheme.primary,
               modifier = Modifier.size(22.dp)
@@ -332,11 +362,15 @@ fun FileManagerScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
               ) {
                 StatusPill(
-                  text = if (isPartial) "PARTIAL" else file.category.label.uppercase(),
+                  text = if (isPartial) stringResource(R.string.status_partial) else file.category.label,
                   tone = if (isPartial) PillTone.WARNING else PillTone.NEUTRAL
                 )
                 Text(
-                  text = "${Formatters.formatBytes(file.sizeBytes)} · ${Formatters.formatDateTime(file.lastModifiedMillis)}",
+                  text = stringResource(
+                    R.string.files_row_meta,
+                    Formatters.formatBytes(file.sizeBytes),
+                    Formatters.formatDateTime(file.lastModifiedMillis)
+                  ),
                   style = MaterialTheme.typography.labelSmall,
                   color = semantic.mutedText,
                   maxLines = 1,
@@ -355,35 +389,35 @@ fun FileManagerScreen(
               onClick = { detailFile = file },
               modifier = Modifier.testTag("file_details_${file.name}")
             ) {
-              Icon(Icons.Filled.Info, contentDescription = "File details")
+              Icon(Icons.Filled.Info, contentDescription = stringResource(R.string.files_cd_details))
             }
             if (!isPartial) {
               IconButton(
                 onClick = {
                   viewModel.openFile(context, file) { res ->
-                    res.onFailure { onMessage(it.message ?: "No compatible app found") }
+                    res.onFailure { onMessage(it.message ?: resources.getString(R.string.files_open_fail_msg)) }
                   }
                 },
                 modifier = Modifier.testTag("file_open_${file.name}")
               ) {
-                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Open file")
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.files_cd_open))
               }
               IconButton(
                 onClick = {
                   viewModel.shareFile(context, file) { res ->
-                    res.onFailure { onMessage(it.message ?: "Unable to share file") }
+                    res.onFailure { onMessage(it.message ?: resources.getString(R.string.files_share_fail_msg)) }
                   }
                 },
                 modifier = Modifier.testTag("file_share_${file.name}")
               ) {
-                Icon(Icons.Filled.Share, contentDescription = "Share file")
+                Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.files_cd_share))
               }
             }
             IconButton(
               onClick = { pendingDelete = file },
               modifier = Modifier.testTag("file_delete_${file.name}")
             ) {
-              Icon(Icons.Filled.Delete, contentDescription = "Delete file", tint = semantic.danger)
+              Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.files_cd_delete), tint = semantic.danger)
             }
           }
         }
@@ -420,27 +454,27 @@ fun FileManagerScreen(
             onClick = { detailFile = null },
             modifier = Modifier.testTag("file_detail_close_button")
           ) {
-            Icon(Icons.Filled.Close, contentDescription = "Close file details")
+            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_close_file_details))
           }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           StatusPill(
-            text = if (isPartial) "PARTIAL" else file.category.label.uppercase(),
+            text = if (isPartial) stringResource(R.string.status_partial) else file.category.label,
             tone = if (isPartial) PillTone.WARNING else PillTone.PRIMARY
           )
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          ConduitKeyValueRow("Size", Formatters.formatBytes(file.sizeBytes))
-          ConduitKeyValueRow("Category", file.category.label)
-          ConduitKeyValueRow("Relative Path", file.relativePath)
-          ConduitKeyValueRow("Modified", Formatters.formatDateTime(file.lastModifiedMillis))
+          ConduitKeyValueRow(stringResource(R.string.files_detail_size), Formatters.formatBytes(file.sizeBytes))
+          ConduitKeyValueRow(stringResource(R.string.files_detail_category), file.category.label)
+          ConduitKeyValueRow(stringResource(R.string.files_detail_path), file.relativePath)
+          ConduitKeyValueRow(stringResource(R.string.files_detail_modified), Formatters.formatDateTime(file.lastModifiedMillis))
         }
         if (!file.sha256Checksum.isNullOrBlank()) {
           HorizontalDivider()
-          Text("Local SHA-256 Checksum", style = MaterialTheme.typography.titleSmall)
+          Text(stringResource(R.string.files_sha256_title), style = MaterialTheme.typography.titleSmall)
           Text(file.sha256Checksum, style = MonoDataStyle, color = semantic.success)
           Text(
-            "Computed locally after download finalization. Telegram does not provide a source hash.",
+            stringResource(R.string.files_sha256_note),
             style = MaterialTheme.typography.bodySmall,
             color = semantic.mutedText
           )
@@ -453,7 +487,7 @@ fun FileManagerScreen(
             Button(
               onClick = {
                 viewModel.openFile(context, file) { res ->
-                  res.onFailure { onMessage(it.message ?: "No compatible app found") }
+                  res.onFailure { onMessage(it.message ?: resources.getString(R.string.files_open_fail_msg)) }
                 }
               },
               modifier = Modifier
@@ -463,12 +497,12 @@ fun FileManagerScreen(
             ) {
               Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
-              Text("Open")
+              Text(stringResource(R.string.action_open))
             }
             Button(
               onClick = {
                 viewModel.shareFile(context, file) { res ->
-                  res.onFailure { onMessage(it.message ?: "Unable to share file") }
+                  res.onFailure { onMessage(it.message ?: resources.getString(R.string.files_share_fail_msg)) }
                 }
               },
               modifier = Modifier
@@ -478,7 +512,7 @@ fun FileManagerScreen(
             ) {
               Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
-              Text("Share")
+              Text(stringResource(R.string.action_share))
             }
           }
         }
@@ -489,15 +523,15 @@ fun FileManagerScreen(
 
   if (showCleanConfirm) {
     ConfirmActionDialog(
-      title = "Clean orphaned legacy .part files?",
-      message = "Removes unused legacy .part files that are NOT linked to any queued, active, or paused task. TDLib's hidden .tdlib/ cache is never touched.",
-      confirmLabel = "Clean Up",
+      title = stringResource(R.string.files_clean_dialog_title),
+      message = stringResource(R.string.files_clean_dialog_message),
+      confirmLabel = stringResource(R.string.files_clean_action),
       onConfirm = {
         showCleanConfirm = false
         viewModel.cleanOrphanedPartFiles { count ->
           onMessage(
-            if (count == 0) "No orphaned .part files found"
-            else "Removed $count orphaned .part file${if (count == 1) "" else "s"}"
+            if (count == 0) resources.getString(R.string.files_clean_none)
+            else resources.getQuantityString(R.plurals.files_cleaned_count, count, count)
           )
         }
       },
@@ -507,13 +541,13 @@ fun FileManagerScreen(
 
   pendingDelete?.let { file ->
     ConfirmActionDialog(
-      title = "Delete file from disk?",
-      message = "Permanently delete '${file.name}' (${Formatters.formatBytes(file.sizeBytes)})?",
-      confirmLabel = "Delete",
+      title = stringResource(R.string.files_delete_title),
+      message = stringResource(R.string.files_delete_message, file.name, Formatters.formatBytes(file.sizeBytes)),
+      confirmLabel = stringResource(R.string.action_delete),
       onConfirm = {
         viewModel.deleteFile(file) { result ->
-          result.onSuccess { onMessage("Deleted '${file.name}'") }
-            .onFailure { err -> onMessage(err.message ?: "Delete failed") }
+          result.onSuccess { onMessage(resources.getString(R.string.files_deleted_msg, file.name)) }
+            .onFailure { err -> onMessage(err.message ?: resources.getString(R.string.files_delete_fail_msg)) }
         }
         pendingDelete = null
       },
